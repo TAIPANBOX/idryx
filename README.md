@@ -518,6 +518,7 @@ make build
 ./bin/idryx detect --slack <url> <log.json>         # deliver alerts to Slack
 ./bin/idryx detect --webhook <url> <log.json>       # deliver alerts to a SIEM/SOAR
 IDRYX_OTLP_ENDPOINT=<url> ./bin/idryx detect ...    # deliver alerts as OTLP/HTTP trace spans
+IDRYX_EVENTS=<file> IDRYX_TRUST_DOMAIN=acme.example ./bin/idryx detect ...  # write findings to the agent-event journal (the domain is required with the path)
 ./bin/idryx detect --min-severity critical ...      # delivery threshold (default high)
 
 # least-privilege: enrich inventory with observed usage to flag unused grants
