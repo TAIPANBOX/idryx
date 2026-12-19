@@ -37,7 +37,7 @@ jobs:
       - name: staticcheck
         # dominikh/go-tools#1832: staticcheck 2026.2.1 cannot read the export
         # data go1.27.2 writes. Lint under go1.27.1 until a fixed release ships;
-        # build, test and govulncheck run on go1.27.4 (GO-2026-6859).
+        # build, test and govulncheck run on go1.27.5.
         env:
           GOTOOLCHAIN: go1.27.1
         run: |
