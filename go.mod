@@ -5,7 +5,7 @@ go 1.27
 toolchain go1.27.5
 
 require (
-	github.com/TAIPANBOX/agent-stack-go/v2 v2.1.0
+	github.com/TAIPANBOX/agent-stack-go/v2 v2.1.1
 	github.com/cilium/ebpf v0.22.0
 	github.com/jackc/pgx/v5 v5.13.0
 	golang.org/x/sys v0.51.0
