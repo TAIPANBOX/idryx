@@ -830,3 +830,26 @@ func TestKeyryxIsHeardFromBothItsStreams(t *testing.T) {
 		}
 	}
 }
+
+// TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs: a file may carry several
+// sources, and the first line about an agent or a principal named them all.
+func TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs(t *testing.T) {
+	line := func(source string) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.1","ts":"2026-01-01T00:00:00Z","source":"` + source +
+			`","type":"run_started","agent_id":"agent://acme.example/a","on_behalf_of":["user://ann"]}` + "\n"
+	}
+	for _, file := range []string{line("tokenfuse") + line("wardryx"), line("wardryx") + line("tokenfuse")} {
+		ids, _, _ := Parse([]byte(file))
+		if len(ids) != 2 {
+			t.Fatalf("%d identities, want the agent and its principal", len(ids))
+		}
+		for _, id := range ids {
+			if id.Source != "tokenfuse" {
+				t.Errorf("%s is by %s, want tokenfuse in either order of\n%s", id.ID, id.Source, file)
+			}
+		}
+		if ids[0].Type != model.IdentityAgent || ids[1].Type != model.IdentityHuman {
+			t.Errorf("types %q and %q", ids[0].Type, ids[1].Type)
+		}
+	}
+}

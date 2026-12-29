@@ -350,7 +350,10 @@ type Identity struct {
 	Events     []Event
 
 	// NHI metadata (zero for humans).
-	Source      string       // connector that produced it, e.g. "aws_iam"
+	Source      string       // whose word its type is, e.g. "aws_iam" (Attribute)
+	Undeclared  bool         // Source is a bus file nothing declares
+	Agent       bool         // a source calls it an agent, whatever Type says (IsAgent)
+	Passport    bool         // a Passport described it, whatever Source says
 	Owner       string       // mapped owner, when known
 	Created     time.Time    // when the identity was created
 	LastUsed    time.Time    // last observed use (zero if never)
@@ -423,7 +426,9 @@ func (i *Identity) Principals() []string {
 }
 
 // IsAgent reports whether the identity is an AI agent.
-func (i *Identity) IsAgent() bool { return i.Type == IdentityAgent }
+// It is one if any source says so: an IAM user that acts on the bus as an agent
+// has the type its inventory gives, and every question asked of an agent.
+func (i *Identity) IsAgent() bool { return i.Agent || i.Type == IdentityAgent }
 
 // IsNHI reports whether the identity is non-human.
 func (i *Identity) IsNHI() bool { return i.Type != IdentityHuman }

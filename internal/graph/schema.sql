@@ -27,6 +27,21 @@ ALTER TABLE identities ADD COLUMN IF NOT EXISTS runtime TEXT NOT NULL DEFAULT ''
 ALTER TABLE identities ADD COLUMN IF NOT EXISTS parent TEXT NOT NULL DEFAULT '';
 ALTER TABLE identities ADD COLUMN IF NOT EXISTS attestation TEXT NOT NULL DEFAULT '';
 
+-- Whose word type and source are (model.Identity.Attribute). declared_source is
+-- the source the word was recorded for, unless a file nothing declares said it. So
+-- the word is an inventory's where source is the name of one, a declared stream's
+-- while the two are equal, and otherwise the least there is. A rank of its own would go stale: release
+-- 1.4.3 and earlier write source and do not know this column, and it then no
+-- longer equals it. A row from before has the least rank unless an inventory
+-- named it, so whatever is loaded next puts it right.
+ALTER TABLE identities ADD COLUMN IF NOT EXISTS declared_source TEXT NOT NULL DEFAULT '';
+
+-- A source called it an agent, whichever source its type is by.
+ALTER TABLE identities ADD COLUMN IF NOT EXISTS agent BOOLEAN NOT NULL DEFAULT FALSE;
+
+-- A Passport described the identity, whichever source its type is by.
+ALTER TABLE identities ADD COLUMN IF NOT EXISTS passport BOOLEAN NOT NULL DEFAULT FALSE;
+
 -- MCP inventory (OWASP MCP Top 10, Shadow MCP Servers): a server observed in
 -- use but absent from the sanctioned registry. Without this column the
 -- Postgres backend returned every MCP server with Shadow false, so shadow_mcp

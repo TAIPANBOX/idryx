@@ -9,6 +9,11 @@ import (
 	"time"
 )
 
+// chainLine is one event of source about agent, on behalf of PRINCIPAL.
+func chainLine(source, agent string) string {
+	return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"` + agent + `","on_behalf_of":["PRINCIPAL"]}` + "\n"
+}
+
 // chainFiles writes an inventory where agent://x/lead holds an admin tool, and
 // bus files, one line per "source>principal", all about agent://x/bot.
 func chainFiles(t *testing.T, files map[string][]string) string {

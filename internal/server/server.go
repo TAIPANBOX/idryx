@@ -146,14 +146,19 @@ type apiRecommendation struct {
 }
 
 type apiIdentity struct {
-	ID         string `json:"id"`
-	Type       string `json:"type"`
+	ID   string `json:"id"`
+	Type string `json:"type"`
+	// Agent says that some source calls it an agent. Type can say otherwise, as
+	// for an IAM user that acts on the bus, and the agent detectors go by this.
+	Agent      bool   `json:"agent,omitempty"`
 	Privileged bool   `json:"privileged"`
 	Source     string `json:"source"`
-	Owner      string `json:"owner"`
-	Created    string `json:"created,omitempty"`
-	LastUsed   string `json:"last_used,omitempty"`
-	Runtime    string `json:"runtime,omitempty"`
+	// SourceShown is Source in the form that is safe to draw (apiSource.Shown).
+	SourceShown string `json:"source_shown,omitempty"`
+	Owner       string `json:"owner"`
+	Created     string `json:"created,omitempty"`
+	LastUsed    string `json:"last_used,omitempty"`
+	Runtime     string `json:"runtime,omitempty"`
 	// OnBehalfOf is every principal any source named, as one root-first list
 	// (model.Identity.Principals). It is a union and, with more than one chain,
 	// not a chain: BySource holds the chains, and is what to draw.
@@ -357,9 +362,16 @@ func (s *Server) identitiesJSON() []apiIdentity {
 			}
 		}
 
+		shown := ""
+		if id.Source != "" {
+			shown = model.Chain{Source: id.Source, Undeclared: id.Undeclared}.Named()
+		}
+
 		out = append(out, apiIdentity{
 			ID:          id.ID,
 			Type:        typStr,
+			Agent:       id.IsAgent(),
+			SourceShown: shown,
 			Privileged:  id.Privileged,
 			Source:      id.Source,
 			Owner:       id.Owner,

@@ -737,7 +737,7 @@ fetch('api/identities')
     
     // Calculate NHIs (anything that isn't Human) and Agents
     const nhis = data.filter(i => i.type !== 'human');
-    const agents = data.filter(i => i.type === 'agent');
+    const agents = data.filter(i => i.agent);
     document.getElementById('stat-nhi-ids').textContent = nhis.length;
     document.getElementById('stat-agent-ids').textContent = agents.length;
     
@@ -753,16 +753,16 @@ function initDashboard() {
 
 // Populate Source Pills based on actual ingested identities
 function populateSourcePills(data) {
-  const sources = new Set();
+  const sources = new Map();
   data.forEach(i => {
-    if (i.source) sources.add(i.source);
+    if (i.source) sources.set(i.source, i.source_shown);
   });
   
   const container = document.getElementById('source-pills');
-  sources.forEach(src => {
+  sources.forEach((shown, src) => {
     const pill = document.createElement('div');
     pill.className = 'pill';
-    pill.textContent = src;
+    pill.textContent = shown;
     pill.dataset.source = src;
     container.appendChild(pill);
   });
@@ -805,7 +805,7 @@ function applyFiltersAndRender() {
   
   // Type
   if (currentFilters.type !== 'all') {
-    filtered = filtered.filter(i => i.type === currentFilters.type);
+    filtered = filtered.filter(i => currentFilters.type === 'agent' ? i.agent : i.type === currentFilters.type);
   }
   
   // Source
@@ -827,7 +827,8 @@ function renderIdentitiesList(list) {
   
   container.innerHTML = list.map(i => {
     const isSelected = i.id === selectedIdentityId;
-    const typeLabel = i.type === 'human' ? 'Human' : i.type === 'service_account' ? 'Service' : i.type === 'key' ? 'Key' : 'Agent';
+    const typeLabel = i.type === 'human' ? 'Human' : i.type === 'service_account' ? 'Service' : i.type === 'key' ? 'Key' : i.type === 'mcp_server' ? 'MCP server' : 'Agent';
+    const agentBadge = i.agent && i.type !== 'agent' ? '<span class="badge badge-agent">acts as an agent</span>' : '';
     const alertBadge = i.alerts > 0 ? '<span class="alert-count-pill">' + i.alerts + '</span>' : '';
     const privBadge = i.privileged ? '<span class="badge badge-priv">privileged</span>' : '';
     
@@ -838,6 +839,7 @@ function renderIdentitiesList(list) {
            '</div>' +
            '<div class="identity-row-meta">' +
            '<span class="badge badge-' + esc(i.type) + '">' + esc(typeLabel) + '</span>' +
+           agentBadge +
            privBadge +
            '<span>' + i.events + ' event(s)</span>' +
            '</div>' +
@@ -869,7 +871,7 @@ function renderDetails(id) {
   const container = document.getElementById('detail-content');
   container.style.display = 'flex';
   
-  const typeLabel = id.type === 'human' ? 'Human' : id.type === 'service_account' ? 'Service Account' : id.type === 'key' ? 'Access Key' : 'AI Agent';
+  const typeLabel = id.type === 'human' ? 'Human' : id.type === 'service_account' ? 'Service Account' : id.type === 'key' ? 'Access Key' : id.type === 'mcp_server' ? 'MCP Server' : 'AI Agent';
   
   // Build details layout
   let html = '<div class="detail-header">' +
@@ -877,8 +879,9 @@ function renderDetails(id) {
     '<h2>' + esc(id.id) + '</h2>' +
     '<div class="detail-title-badges">' +
     '<span class="badge badge-' + esc(id.type) + '">' + esc(typeLabel) + '</span>' +
+    (id.agent && id.type !== 'agent' ? '<span class="badge badge-agent">acts as an agent</span>' : '') +
     (id.privileged ? '<span class="badge badge-priv">privileged</span>' : '') +
-    (id.source ? '<span style="font-size: 0.8rem; opacity: 0.6;">source: <b>' + esc(id.source) + '</b></span>' : '') +
+    (id.source ? '<span style="font-size: 0.8rem; opacity: 0.6;">source: <b>' + esc(id.source_shown) + '</b></span>' : '') +
     '</div>' +
     '</div>' +
     '</div>' +

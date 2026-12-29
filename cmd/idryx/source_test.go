@@ -16,6 +16,7 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // These tests are the behaviour of invariant 17: an event is ingested into the
@@ -468,6 +469,11 @@ func TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt(t *testing.T) {
 	for name := range dispatched {
 		if !stream.OffBus(name) {
 			t.Errorf("%s is read by a loader of its own and is not in stream's offBus: a bus file could speak as it", name)
+		}
+	}
+	for _, name := range model.OffBusNames() {
+		if !dispatched[name] {
+			t.Errorf("%s is listed as off the bus and nothing here reads it", name)
 		}
 	}
 	for name := range agentBusSources {

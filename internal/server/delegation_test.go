@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -84,6 +85,41 @@ func TestASourceIsSaidInOneFormAndCannotPassForAnother(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("/api/identities: %+v, want %+v", got, want)
+	}
+}
+
+// TestAnIdentityJudgedAsAnAgentIsShownAsOne: an IAM user the bus calls an agent has
+// agent findings and an entry in the Agent-BOM, so the API and the dashboard say it.
+// A source with a look-alike name is quoted there as well.
+func TestAnIdentityJudgedAsAnAgentIsShownAsOne(t *testing.T) {
+	g := graph.New(nil)
+	g.AddIdentity(model.Identity{ID: "a", Type: model.IdentityServiceAccount, Source: "aws_iam"})
+	g.AddIdentity(model.Identity{ID: "a", Type: model.IdentityAgent, Source: "wardryx"})
+	g.AddIdentity(model.Identity{ID: "b", Type: model.IdentityServiceAccount, Source: "aws_iam"})
+	g.AddIdentity(model.Identity{ID: "c", Type: model.IdentityAgent, Source: "\u0430gents", Undeclared: true})
+	h := New(g, nil).Handler()
+	var got []map[string]any
+	if err := json.Unmarshal(get(t, h, "/api/identities").Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"a service_account true aws_iam aws_iam",
+		"b service_account <nil> aws_iam aws_iam",
+		"c agent true \u0430gents \"\\u0430gents\" (undeclared stream)",
+	}
+	for i, id := range got {
+		if s := fmt.Sprint(id["id"], " ", id["type"], " ", id["agent"], " ", id["source"], " ", id["source_shown"]); s != want[i] {
+			t.Errorf("%s, want %s", s, want[i])
+		}
+	}
+	page := get(t, h, "/").Body.String()
+	for _, use := range []string{"data.filter(i => i.agent)", "currentFilters.type === 'agent' ? i.agent", "esc(id.source_shown)", "pill.textContent = shown"} {
+		if !strings.Contains(page, use) {
+			t.Errorf("the dashboard does not have %q", use)
+		}
+	}
+	if strings.Contains(page, "i.type === 'agent')") {
+		t.Error("the dashboard counts agents by their type")
 	}
 }
 

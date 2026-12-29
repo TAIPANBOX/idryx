@@ -462,7 +462,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	unknown := map[string]*UnknownFile{}
 	agentAt := map[string]int{} // agent id -> its place in identities
 	chains := map[string]*model.ChainSet{}
-	seenHumans := map[string]bool{}
+	humanAt := map[string]int{}
 	var identities []model.Identity
 	var events []model.Event
 
@@ -517,7 +517,13 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			}
 		}
 
-		if _, seen := agentAt[env.AgentID]; !seen {
+		said := model.Identity{Source: env.Source, Undeclared: undeclared}
+		if i, seen := agentAt[env.AgentID]; seen {
+			// The first line about an agent does not decide whose word it is: a
+			// file may carry several sources, and a glob several files.
+			said.Type = identities[i].Type
+			identities[i].Attribute(said)
+		} else {
 			agentAt[env.AgentID] = len(identities)
 			// A CLAIMED subject is not typed as an established agent, and the
 			// same string arriving by two doors is why this branch exists.
@@ -544,14 +550,11 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			if passport.IsClaimedSubject(env.AgentID) {
 				kind = model.IdentityType("")
 			}
-			identities = append(identities, model.Identity{
-				ID:   env.AgentID,
-				Type: kind,
-				// From the envelope's own field, never a hardcoded literal
-				// (review finding L3): a wardryx/mockryx/verdryx file must
-				// not come out mislabeled "tokenfuse".
-				Source: env.Source,
-			})
+			// The source is from the envelope's own field, never a hardcoded
+			// literal (review finding L3): a wardryx/mockryx/verdryx file must
+			// not come out mislabeled "tokenfuse".
+			said.ID, said.Type = env.AgentID, kind
+			identities = append(identities, said)
 		}
 
 		// Every distinct chain the file names for the agent: an agent acts for
@@ -573,16 +576,16 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 		// Human principals named in the chain become their own identity the
 		// first time they're seen, when not already produced elsewhere.
 		for _, p := range env.OnBehalfOf {
-			if strings.HasPrefix(p, "user://") && !seenHumans[p] {
-				seenHumans[p] = true
-				identities = append(identities, model.Identity{
-					ID:   p,
-					Type: model.IdentityHuman,
-					// Same fix as the agent identity above: from the
-					// envelope, never hardcoded.
-					Source: env.Source,
-				})
+			if !strings.HasPrefix(p, "user://") {
+				continue
 			}
+			human := model.Identity{ID: p, Type: model.IdentityHuman, Source: env.Source, Undeclared: undeclared}
+			if i, seen := humanAt[p]; seen {
+				identities[i].Attribute(human)
+				continue
+			}
+			humanAt[p] = len(identities)
+			identities = append(identities, human)
 		}
 
 		evType, known := knownTypes[env.Type]
@@ -704,6 +707,7 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 				identities = append(identities, id)
 				chains[i] = &model.ChainSet{}
 			}
+			identities[i].Attribute(id)
 			// An earlier file does not know who this file's producer says it acts
 			// for.
 			chains[i].Add(id.OnBehalfOf...)

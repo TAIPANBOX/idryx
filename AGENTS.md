@@ -692,11 +692,11 @@ an absent invariant.
 
     **One set of names is never on the bus**, `@decided 2026-12-29`: the sources
     idryx reads by a loader of their own (inventories, logs, the passport),
-    listed once in `stream.offBus`. `Check` answers `Foreign` for them in every
+    listed once in `model.offBus`. `Check` answers `Foreign` for them in every
     file, the one of that name included, and `IDRYX_STREAMS` refuses to declare
     them. An undeclared `aws_iam.ndjson` used to be read as `aws_iam`: over `--db`
     it erased every grant of an identity, and `passport.ndjson` made an agent
-    look declared in the AI inventory. A new connector's name goes into `offBus`;
+    look declared in the AI inventory. A new connector's name goes into that table;
     `TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt` reads the names out of
     `parseInventory`, `parseSource` and the `--source` help, and fails until it
     does. heraldyx's copy of the table grants nothing by these names and does not
@@ -792,7 +792,8 @@ an absent invariant.
     carries a model only for a call that was retained, and is not read here, so
     an agent active on the bus is shown as `bus_only`, which is not the same as
     not seen. Whether an identity has a declaration is read from its source
-    (`passport`) or from a declared model or attestation, which is a reading of
+    (`passport`, kept as `model.Identity.Passport` when another source names it)
+    or from a declared model or attestation, which is a reading of
     the graph and not an attested fact. Attribution of a flow to an agent is
     self-declared (agent-passport SPEC 3.3), the eBPF sensor is Linux-only, and a
     process with code execution can open a socket of its own (the three limits
@@ -875,7 +876,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 148 named mutants with invariant 22's, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 172 named mutants with those of invariants 22 and 23, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1014,6 +1015,61 @@ an absent invariant.
     `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57, M66 to M89
     and M91 to M148 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/each-source-keeps-its-own-chain.feature`)*
+
+23. **What an identity is, is for the best source to say, whatever was loaded
+    last.** `@decided 2026-12-29`. The bus calls every `agent_id` an agent, and the
+    last source to describe an identity gave it its type and its source. So one
+    bus line turned a shadow MCP server into an agent and hid `shadow_mcp`, and
+    took the rotation advice from an IAM user.
+
+    **One rule, `model.Identity.Attribute`**, settles `Type`, `Source` and
+    `Undeclared` in memory, in Postgres and in the bus loader. The rank is that of
+    `stream.Order`: an inventory, then a declared stream, then a file nothing
+    declares. A better rank replaces a worse one in either order of loading; a
+    worse one only fills a type nobody gave. Between two sources of one rank the
+    name decides, and a source may correct itself with a later load. Do not set
+    these fields anywhere else, and do not write the rule in SQL: the upsert takes
+    the row lock, returns what is stored, and Go decides, so two loads at once
+    settle it as two in turn do.
+
+    **What a source calls an identity is also kept as a fact.** An IAM user that
+    acts on the bus as an agent has the type of its inventory and is still an
+    agent to every detector that asks (`IsAgent`, `model.Identity.Agent`); a
+    Passport stays on record when an inventory names the same agent. Ask
+    `IsAgent()` and not `Type`, or an inventory hides what the bus shows.
+    `shadow` is a fact of the same kind: `shadow_mcp` and `agent_shadow_tool` go
+    by it and not by the type.
+
+    **The rank is stored as `identities.declared_source`**, the source it was
+    recorded for, and not as a number. Release 1.4.3 writes `source` and knows no
+    other column, so a number would stay behind from the source before; a name that
+    is no longer equal says so. A row from before has the least rank unless an
+    inventory named it, and answers as it did until the next load.
+
+    **Named limits, not defects.** An identity known only from a log or as a
+    principal has no type of its own, so a bus line can type it an agent: that adds
+    findings and takes none. The owner, the runtime, the parent and the attestation
+    are still those of the last inventory or Passport that gave one; the bus writes
+    none of them. An inventory that stops naming an identity keeps its word on it,
+    since no load deletes a row. Between two inventories the alphabet decides, so
+    an IAM role the agent inventory names too gets the rotation advice for agents.
+    No load takes the facts `agent` and `passport` back, and a file nothing
+    declares is enough to give the first: over `--db`, run
+    `UPDATE identities SET agent = FALSE, passport = FALSE` and load every source
+    again.
+    *(test: `TestWhoseWordAnIdentityIsDoesNotDependOnTheOrder` (every order of
+    seven kinds of word), `TestASourceMayCorrectItself` (`internal/model`),
+    `TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs`
+    (`internal/ingest/tokenfuse`), `TestShadowMCP` (`internal/detect/detectors`),
+    `TestALineOnTheBusDoesNotRenameAnIdentity` (`cmd/idryx`),
+    `TestAnIdentityJudgedAsAnAgentIsShownAsOne` (`internal/server`), and with a database
+    `TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres`,
+    `TestTheDocumentedStatementTakesTheAgentFlagOff`,
+    `TestPgWhoseWordAnIdentityIsAsInMemory`,
+    `TestPgTwoLoadsAtOnceSettleWhoseWordItIs`,
+    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M172 of
+    `scripts/postgres-parity-mutants.sh`; scenarios:
+    `features/the-bus-does-not-rename-an-identity.feature`)*
 
 24. **`detect --every` delivers each finding once, loses none, and ends only on
     a signal or on what no later pass could mend.** `@decided 2026-12-29`: the
