@@ -1191,6 +1191,9 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 			if id.Undeclared {
 				said += " (least)"
 			}
+			if id.Agent {
+				said += " (agent)"
+			}
 			if id.Passport {
 				said += " (passport)"
 			}
@@ -1209,12 +1212,12 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 
 	openStore(t, dsn)
 	s = openStore(t, dsn) // a second start changes nothing
-	want("after the upgrade", "a: mcp_server by mcp", "b: agent by wardryx (least)", "c: agent by passport (passport)", "d: agent by wardryx (least)")
+	want("after the upgrade", "a: mcp_server by mcp", "b: agent by wardryx (least) (agent)", "c: agent by passport (agent) (passport)", "d: agent by wardryx (least) (agent)")
 	load("a", "wardryx", agent, false)
 	load("b", "mcp", server, false)
 	load("c", "agents", agent, false)
 	load("d", "wardryx", agent, false)
-	want("after each was loaded again", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx")
+	want("after each was loaded again", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)")
 
 	if _, err := old.Exec(schema143); err != nil {
 		t.Fatalf("1.4.3 cannot start after a rollback: %v", err)
@@ -1223,11 +1226,11 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 	write("d", "agent", "aa") // would stay if it had the rank of a declared stream
 	write("e", "agent", "zz")
 	s = openStore(t, dsn)
-	want("after 1.4.3 loaded", "a: agent by tokenfuse (least)", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by aa (least)", "e: agent by zz (least)")
+	want("after 1.4.3 loaded", "a: agent by tokenfuse (least) (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by aa (least) (agent)", "e: agent by zz (least) (agent)")
 	load("a", "mcp", server, false)
 	load("d", "wardryx", agent, false)
 	load("e", "zz", agent, true)
-	want("and forward again", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx", "e: agent by zz (least)")
+	want("and forward again", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)", "e: agent by zz (least) (agent)")
 	load("e", "zz", agent, false) // declared since
-	want("after a declaration", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx", "e: agent by zz")
+	want("after a declaration", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)", "e: agent by zz (agent)")
 }

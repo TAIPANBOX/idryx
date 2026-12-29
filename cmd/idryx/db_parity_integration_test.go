@@ -686,10 +686,71 @@ func TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres(t *testing.T) {
 		if got, want := saidOf(t, open(dsn), quiet), "agent by agents; rotation; bom_incomplete"; got != want {
 			t.Errorf("passport, inventory, bus loaded as %v: %q, want %q: a Passport took the advice away too", order, got, want)
 		}
+		gap := "no row"
 		for _, row := range aiInventoryReport(open(dsn), nil).Subjects {
-			if row.Subject == quiet && row.Gap != aiusage.GapDeclaresNoModels {
-				t.Errorf("passport, inventory, bus loaded as %v: %s, want %s", order, row.Gap, aiusage.GapDeclaresNoModels)
+			if row.Subject == quiet {
+				gap = row.Gap
 			}
+		}
+		if gap != aiusage.GapDeclaresNoModels {
+			t.Errorf("passport, inventory, bus loaded as %v: %s, want %s", order, gap, aiusage.GapDeclaresNoModels)
+		}
+	}
+}
+
+// TestTheDocumentedStatementTakesTheAgentFlagOff runs what the release note and
+// invariant 23 tell an operator to paste once a line that called an identity an
+// agent is gone, and loads the sources again.
+func TestTheDocumentedStatementTakesTheAgentFlagOff(t *testing.T) {
+	statement := regexp.MustCompile(`UPDATE identities SET [^` + "`" + `;]*agent = FALSE[^` + "`" + `;]*`)
+	dir, _ := disputes(t)
+	for _, doc := range []string{"AGENTS.md", "docs/releases/v1.5.0.md"} {
+		body, err := os.ReadFile(filepath.Join("..", "..", doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := statement.FindAllString(string(body), -1)
+		if len(statements) != 1 {
+			t.Errorf("%s: %q, want the statement once", doc, statements)
+			continue
+		}
+		dsn := emptyDSN(t)
+		load := func(source, file string) {
+			t.Helper()
+			captureStderr(t, func() {
+				if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		said := func() string {
+			t.Helper()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return saidOf(t, g, keyUser) + " | " + saidOf(t, g, planner)
+		}
+		const agent = "agent by agents; rotation; attestation_missing; bom_incomplete"
+		load("aws_iam", "aws.json")
+		load("agents", "agents.json")
+		load("tokenfuse", "000.ndjson")
+		load("aws_iam", "aws.json") // the line is gone, and the flag is not
+		if got, want := said(), "service_account by aws_iam; rotation; orphaned_nhi; attestation_missing; bom_incomplete | "+agent; got != want {
+			t.Errorf("before: %q, want %q", got, want)
+		}
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(statements[0]); err != nil {
+			t.Errorf("%s: %v", statements[0], err)
+		}
+		db.Close()
+		load("aws_iam", "aws.json")
+		load("agents", "agents.json")
+		if got, want := said(), "service_account by aws_iam; rotation; orphaned_nhi | "+agent; got != want {
+			t.Errorf("%s: after: %q, want %q", doc, got, want)
 		}
 	}
 }

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-574-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-575-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -229,7 +229,9 @@ blast radius (the de-duplicated union of every permission reachable through the
 chains) to `excessive_agency`, `runaway_agent`, the Agent-BOM, and the dashboard's
 delegation view, which asks `/api/delegation?identity=<id>`.
 
-In `/api/identities`, `on_behalf_of` is the **union** of every principal any
+In `/api/identities`, `agent` is true for every identity some source calls an
+agent, whatever its `type`: the agent detectors and the Agent-BOM go by it.
+`source_shown` is `source` in a form that is safe to draw. `on_behalf_of` is the **union** of every principal any
 source named, root first. With more than one chain it is a list and not a chain,
 so do not draw arrows through it. `on_behalf_of_by_source` holds the chains: one
 entry each, with its `principals`, the `source` as it was written (empty where a
@@ -864,7 +866,9 @@ additionally carries a producer-assigned `events.severity` column
 time each source was last loaded and how many of its records that load refused
 (`source_loads`), the Passport-derived
 `identities.parent`/`identities.attestation` columns, the MCP
-`identities.shadow` flag, an ordered `declared_models` join table for the
+`identities.shadow` flag, whose word the type of an identity is
+(`identities.declared_source`) and whether a source called it an agent or a
+Passport described it (`identities.agent`, `identities.passport`), an ordered `declared_models` join table for the
 Passport's declared LLM providers (SPEC §4.5), an ordered `permission_actions`
 join table for the cloud actions each grant allows, and an ordered
 `on_behalf_of` join table for full delegation chains (agent-passport SPEC §5),

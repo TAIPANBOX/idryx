@@ -875,7 +875,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 168 named mutants with those of invariants 22 and 23, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 172 named mutants with those of invariants 22 and 23, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1049,16 +1049,24 @@ an absent invariant.
     principal has no type of its own, so a bus line can type it an agent: that adds
     findings and takes none. The owner, the runtime, the parent and the attestation
     are still those of the last inventory or Passport that gave one; the bus writes
-    none of them.
+    none of them. An inventory that stops naming an identity keeps its word on it,
+    since no load deletes a row. Between two inventories the alphabet decides, so
+    an IAM role the agent inventory names too gets the rotation advice for agents.
+    No load takes the facts `agent` and `passport` back, and a file nothing
+    declares is enough to give the first: over `--db`, run
+    `UPDATE identities SET agent = FALSE, passport = FALSE` and load every source
+    again.
     *(test: `TestWhoseWordAnIdentityIsDoesNotDependOnTheOrder` (every order of
     seven kinds of word), `TestASourceMayCorrectItself` (`internal/model`),
     `TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs`
     (`internal/ingest/tokenfuse`), `TestShadowMCP` (`internal/detect/detectors`),
-    `TestALineOnTheBusDoesNotRenameAnIdentity` (`cmd/idryx`), and with a database
+    `TestALineOnTheBusDoesNotRenameAnIdentity` (`cmd/idryx`),
+    `TestAnIdentityJudgedAsAnAgentIsShownAsOne` (`internal/server`), and with a database
     `TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres`,
+    `TestTheDocumentedStatementTakesTheAgentFlagOff`,
     `TestPgWhoseWordAnIdentityIsAsInMemory`,
     `TestPgTwoLoadsAtOnceSettleWhoseWordItIs`,
-    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M168 of
+    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M172 of
     `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/the-bus-does-not-rename-an-identity.feature`)*
 

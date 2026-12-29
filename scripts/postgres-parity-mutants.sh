@@ -532,6 +532,14 @@ M = [
   "|| is.Agent != was.Agent ", "", GRAPH, PGWORD),
  ("M168", "a shadow server the bus calls an agent is said to use its own tools", "internal/detect/detectors/agent_shadow_tool.go",
   "if server != id.ID {", "if server != \"\" {", CLI, RENAMES),
+ ("M169", "an agent of 1.4.3 is none once its inventory is loaded", WORD,
+  "i.Agent = i.IsAgent() || said.IsAgent()", "i.Agent = i.Agent || said.IsAgent()", GRAPH, ACROSS),
+ ("M170", "in Postgres that a Passport describes it is lost", PG,
+  "|| is.Passport != was.Passport ", "", GRAPH, PGWORD),
+ ("M171", "the API says an agent only of what has that type", SERVER,
+  "id.IsAgent(),", "id.Type == model.IdentityAgent,", SERVED, "TestAnIdentityJudgedAsAnAgentIsShownAsOne"),
+ ("M172", "the documented statement leaves the flag", "docs/releases/v1.5.0.md",
+  "SET agent = FALSE, passport = FALSE", "SET passport = FALSE AND agent = FALSE", CLI, "TestTheDocumentedStatementTakesTheAgentFlagOff"),
 ]
 
 wanted = set(sys.argv[1:])

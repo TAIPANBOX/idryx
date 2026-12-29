@@ -1,6 +1,8 @@
 package model
 
 import (
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -22,6 +24,9 @@ const passport = "passport"
 // OffBus reports whether source is the name of something that is not read from
 // the bus. The case does not matter: a reader would not tell the two apart.
 func OffBus(source string) bool { return offBus[strings.ToLower(source)] }
+
+// OffBusNames is every such name, for a check that goes over all of them.
+func OffBusNames() []string { return slices.Sorted(maps.Keys(offBus)) }
 
 // The ranks of whose word something is, the best first.
 const (
