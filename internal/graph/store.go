@@ -5,6 +5,7 @@ package graph
 
 import (
 	"sort"
+	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
@@ -40,7 +41,13 @@ func New(privileged map[string]bool) *Store {
 // --load more than once) cannot double-count events and inflate threshold
 // detectors like mfa_fatigue. model.Event has only comparable fields, so it
 // can be used directly as a set key.
+//
+// The time is first reduced to what Postgres keeps of it, a UTC instant to the
+// microsecond. A time.Time also carries an offset, and the same line parsed
+// twice from "+02:00" gives two values that are not ==, so a replayed file was
+// counted twice here and once over --db.
 func (s *Store) AddEvent(e model.Event) {
+	e.Time = e.Time.Truncate(time.Microsecond).UTC()
 	if s.seenEvents[e] {
 		return
 	}

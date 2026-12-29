@@ -25,13 +25,15 @@ import (
 // returned empty, with no warning, against a backend AGENTS.md says
 // detectors "run unchanged" over.
 
-// sqlSources are the files whose SQL is checked. Both live in this package
-// and both write and read the same tables.
-var sqlSources = []string{"pgstore.go", "remediations.go"}
+// sqlSources are the files whose SQL is checked: every file of this package that
+// issues any.
+var sqlSources = []string{"pgstore.go", "remediations.go", "sourceloads.go"}
 
 var (
-	insertRe  = regexp.MustCompile(`INSERT INTO (\w+)\s*\(([^)]*)\)`)
-	selectRe  = regexp.MustCompile(`(?s)SELECT\s+(.*?)\s+FROM (\w+)`)
+	insertRe = regexp.MustCompile(`INSERT INTO (\w+)\s*\(([^)]*)\)`)
+	// Never past the backtick that ends the statement: a SELECT of a function
+	// has no FROM, and would otherwise run on into the next statement's.
+	selectRe  = regexp.MustCompile("SELECT\\s+([^`]*?)\\s+FROM (\\w+)")
 	orderByRe = regexp.MustCompile(`ORDER BY ([a-z_, ]+)`)
 	createRe  = regexp.MustCompile(`(?s)CREATE TABLE IF NOT EXISTS (\w+) \((.*?)\n\);`)
 	alterRe   = regexp.MustCompile(`ALTER TABLE (\w+) ADD COLUMN IF NOT EXISTS (\w+)`)
@@ -229,6 +231,24 @@ var declaredModelPersistence = map[string]persistence{
 	"Endpoint": {Table: "declared_models", Column: "endpoint"},
 }
 
+// eventPersistence covers every field of model.Event. It was the one model type
+// this file did not list, and Source was lost exactly there.
+var eventPersistence = map[string]persistence{
+	"Time":       {Table: "events", Column: "ts"},
+	"IdentityID": {Table: "events", Column: "identity_id"},
+	"Type":       {Table: "events", Column: "type"},
+	"Outcome":    {Table: "events", Column: "outcome"},
+	"IP":         {Table: "events", Column: "ip"},
+	"City":       {Table: "events", Column: "city"},
+	"Country":    {Table: "events", Column: "country"},
+	"Lat":        {Table: "events", Column: "lat"},
+	"Lon":        {Table: "events", Column: "lon"},
+	"Device":     {Table: "events", Column: "device"},
+	"Resource":   {Table: "events", Column: "resource"},
+	"Severity":   {Table: "events", Column: "severity"},
+	"Source":     {Table: "events", Column: "source"},
+}
+
 // TestModelFieldsAllHaveAPersistenceDecision fails when a field exists on a
 // model type that this package neither persists nor explicitly declines to
 // persist. It is the ratchet for the actual defect: Shadow and
@@ -272,6 +292,7 @@ func TestModelFieldsAllHaveAPersistenceDecision(t *testing.T) {
 	}
 
 	check("model.Identity", reflect.TypeOf(model.Identity{}), identityPersistence)
+	check("model.Event", reflect.TypeOf(model.Event{}), eventPersistence)
 	check("model.Permission", reflect.TypeOf(model.Permission{}), permissionPersistence)
 	check("model.DeclaredModel", reflect.TypeOf(model.DeclaredModel{}), declaredModelPersistence)
 }

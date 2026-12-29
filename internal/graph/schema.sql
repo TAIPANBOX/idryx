@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS on_behalf_of (
     PRIMARY KEY (identity_id, position)
 );
 
+-- Which source named the chain, so that an inventory loaded again without one
+-- takes back the chain it named and never one the bus reported. Empty for a
+-- chain written before this column existed.
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+
 -- Backfill: a legacy single-hop on_behalf_of value is exactly a chain of
 -- length one, i.e. position 0. Guarded on the old column still existing so
 -- re-running this script is a no-op (matching the additive IF NOT EXISTS
@@ -109,6 +114,15 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS resource TEXT NOT NULL DEFAULT '';
 -- tokenfuse source; empty for sources without the concept.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS severity TEXT NOT NULL DEFAULT '';
 
+-- The producer that emitted the event, from the bus envelope's own source
+-- field. Without this column every event came back with an empty source, so
+-- unrouted_egress, claimed_agent_unattested and the AI inventory's bus rows
+-- found nothing over --db. Rows written before the column existed keep an empty
+-- source, which reads as unknown; nothing here guesses one for them. The
+-- column is NOT part of events_natural_key below: loading the same file again
+-- fills it in on the row that is already there.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+
 CREATE INDEX IF NOT EXISTS events_identity_ts ON events (identity_id, ts);
 
 -- Re-running `idryx load --source okta okta.json` twice (or naming the same
@@ -140,6 +154,30 @@ WHERE a.id > b.id
 -- already get, so replaying a source file cannot double-count events.
 CREATE UNIQUE INDEX IF NOT EXISTS events_natural_key ON events
     (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity);
+
+-- Further producers that reported an event events.source already names one for:
+-- the same type for the same identity at the same instant, from two sources. The
+-- in-memory graph holds those as two events, and Snapshot returns one event per
+-- producer. They are not rows of events because the natural key would refuse
+-- them, and widening that key is not safe to roll back: an older release deletes,
+-- at start, every event equal to another on the columns it knows.
+CREATE TABLE IF NOT EXISTS event_sources (
+    event_id BIGINT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    source   TEXT   NOT NULL,
+    PRIMARY KEY (event_id, source)
+);
+
+-- When each source was last loaded by "idryx load". A graph with no event from a
+-- source looks the same whether the source was read and had nothing to say or
+-- nobody ever loaded it; this is what tells the two apart. Empty after an
+-- upgrade, because the loads before it were not recorded. malformed is how many
+-- of the source's records that load refused: a source of which one record in a
+-- hundred was readable was read, and says little.
+CREATE TABLE IF NOT EXISTS source_loads (
+    source      TEXT PRIMARY KEY,
+    last_loaded TIMESTAMPTZ NOT NULL,
+    malformed   INTEGER NOT NULL DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS permissions (
     id          BIGSERIAL PRIMARY KEY,

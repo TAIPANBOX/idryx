@@ -16,6 +16,9 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
+// everyList is a load whose source can list all there is of an identity.
+var everyList = Lists{Grants: true, Chain: true, Models: true}
+
 func testDB(t *testing.T) *PgStore {
 	t.Helper()
 	dsn := os.Getenv("DATABASE_URL")
@@ -275,7 +278,7 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 	}
 
 	// Load identities
-	if err := s.IngestIdentities(ctx, identities); err != nil {
+	if err := s.IngestIdentities(ctx, identities, everyList); err != nil {
 		t.Fatalf("ingest identities: %v", err)
 	}
 
@@ -496,7 +499,7 @@ func TestPgShadowAndDeclaredModelsRoundTrip(t *testing.T) {
 		},
 	}
 
-	if err := s.IngestIdentities(ctx, identities); err != nil {
+	if err := s.IngestIdentities(ctx, identities, everyList); err != nil {
 		t.Fatalf("ingest identities: %v", err)
 	}
 	store, err := s.Snapshot(ctx)
@@ -535,7 +538,7 @@ func TestPgShadowAndDeclaredModelsRoundTrip(t *testing.T) {
 	// Re-ingesting the same batch must be idempotent: the declaration is
 	// replaced in place, not appended to, the same way permissions and the
 	// delegation chain already are.
-	if err := s.IngestIdentities(ctx, identities); err != nil {
+	if err := s.IngestIdentities(ctx, identities, everyList); err != nil {
 		t.Fatalf("re-ingest: %v", err)
 	}
 	store, err = s.Snapshot(ctx)
@@ -561,12 +564,12 @@ func TestPgShadowFlagIsStickyLikePrivileged(t *testing.T) {
 	id := "mcp:notes-mcp@https://mcp.unknown.dev/notes"
 	if err := s.IngestIdentities(ctx, []model.Identity{
 		{ID: id, Type: model.IdentityMCPServer, Source: "mcp", Shadow: true},
-	}); err != nil {
+	}, everyList); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
 	if err := s.IngestIdentities(ctx, []model.Identity{
 		{ID: id, Type: model.IdentityMCPServer, Source: "mcp", Shadow: false},
-	}); err != nil {
+	}, everyList); err != nil {
 		t.Fatalf("re-ingest: %v", err)
 	}
 
@@ -603,7 +606,7 @@ func TestPgPermissionActionsRoundTrip(t *testing.T) {
 			},
 		},
 	}
-	if err := s.IngestIdentities(ctx, identities); err != nil {
+	if err := s.IngestIdentities(ctx, identities, everyList); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
 
@@ -635,7 +638,7 @@ func TestPgPermissionActionsRoundTrip(t *testing.T) {
 	// append to it: an operator who removed iam:PassRole yesterday cannot
 	// still be told they hold it.
 	identities[0].Permissions[0].Actions = []string{"ecs:runtask"}
-	if err := s.IngestIdentities(ctx, identities); err != nil {
+	if err := s.IngestIdentities(ctx, identities, everyList); err != nil {
 		t.Fatalf("re-ingest: %v", err)
 	}
 	got = read()

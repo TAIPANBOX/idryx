@@ -58,7 +58,7 @@ func TestDetectDBAppliesPrivilegedFlag(t *testing.T) {
 		{ID: "agent://acme.example/deployer", Type: model.IdentityAgent, Source: "agents", Owner: "platform"},
 		{ID: "agent://acme.example/reader", Type: model.IdentityAgent, Source: "agents", Owner: "platform"},
 	}
-	if err := store.IngestIdentities(ctx, ids); err != nil {
+	if err := store.IngestIdentities(ctx, ids, graph.Lists{Grants: true, Chain: true}); err != nil {
 		t.Fatalf("ingest: %v", err)
 	}
 

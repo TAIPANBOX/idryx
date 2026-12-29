@@ -605,6 +605,11 @@ func reportStreams(source, pathOrGlob string, rep tokenfuse.Report) {
 				fmt.Fprintf(os.Stderr, "idryx:   ... and %d more pair(s)\n", len(rep.Foreign)-maxReportedBreaks)
 				break
 			}
+			if stream.OffBus(f.Claimed) {
+				fmt.Fprintf(os.Stderr, "idryx:   %s claims %s %d time(s), which is not a source of the bus: idryx reads it by a loader of its own, and no bus file may carry it\n",
+					clipped(filepath.Base(f.File)), clipped(f.Claimed), f.Count)
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "idryx:   %s claims %s %d time(s); it may carry %s.%s\n",
 				clipped(filepath.Base(f.File)), clipped(f.Claimed), f.Count, strings.Join(quoteAll(f.Allowed), ", "),
 				declareHint(f.Stem, f.Claimed))
@@ -1272,15 +1277,29 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		if err := store.IngestIdentities(context.Background(), ids); err != nil {
+		// A bus file may take back nothing, whatever its lines call themselves.
+		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{}); err != nil {
 			return err
 		}
 		if err := store.Ingest(context.Background(), events, privSet); err != nil {
 			return err
 		}
+		read := busSourcesRead(*source, rep)
+		if err := store.RecordLoad(context.Background(), read); err != nil {
+			return err
+		}
+		if len(read) == 0 {
+			fmt.Fprintf(os.Stderr, "idryx: %s: no source is recorded as loaded: this input was not read to its end, or nothing in it says whose it is\n", *source)
+		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities and %d events from %s into postgres\n", len(ids), len(events), *source)
 		reportTokenFuse(*source, fs.Arg(0), rep)
-		return ingestPassportsPg(store, *passports)
+		if err := ingestPassportsPg(store, *passports); err != nil {
+			return err
+		}
+		if n := len(rep.Incomplete); n > 0 {
+			return fmt.Errorf("%s: %d file(s) not read to the end: what came before is in the database, and the load is not recorded", *source, n)
+		}
+		return nil
 	}
 
 	data, err := os.ReadFile(fs.Arg(0))
@@ -1299,7 +1318,10 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		if err := store.IngestIdentities(context.Background(), ids); err != nil {
+		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Grants: true, Chain: *source == "agents"}); err != nil {
+			return err
+		}
+		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
@@ -1315,9 +1337,70 @@ func runLoad(args []string) error {
 	if err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {
 		return err
 	}
+	if err := recordFileLoad(store, *source, len(events), rep, data); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
 	reportIngest(*source, fs.Arg(0), rep)
 	return ingestPassportsPg(store, *passports)
+}
+
+// passportSource is the name --passports is recorded under in source_loads: the
+// same one internal/ingest/passport puts on the identities it reads.
+const passportSource = "passport"
+
+// busSourcesRead names the sources a bus load read, for source_loads, each with
+// how many lines were refused in the files it was read from. A source is there
+// because an event was ingested from it, whatever name picked the loader, or
+// because its own journal was read and had no line in it.
+//
+// named is the source the operator asked for. It counts on its own only when
+// every file was an empty one of a stream nothing declares, since then nothing
+// else says whose silence that was. A file whose every line was refused vouches
+// for nobody, and its lines count against its producer if another file does.
+//
+// A file that was not read to its end vouches for nothing either, and since
+// whose events the lost lines were is unknown, it stops the whole load from
+// being recorded.
+func busSourcesRead(named string, rep tokenfuse.Report) map[string]int {
+	out := map[string]int{}
+	if len(rep.Incomplete) > 0 {
+		return out
+	}
+	nameless := true
+	for _, f := range rep.Files {
+		for _, source := range f.Sources {
+			out[source] += f.Refused
+		}
+		if f.Lines == 0 && f.Producer != "" {
+			out[f.Producer] += 0
+		}
+		if f.Lines > 0 || f.Declared {
+			nameless = false
+		}
+	}
+	if nameless {
+		out[named] = 0
+	}
+	for _, f := range rep.Files {
+		if _, read := out[f.Producer]; read && len(f.Sources) == 0 {
+			out[f.Producer] += f.Refused
+		}
+	}
+	return out
+}
+
+// recordFileLoad records a single-file source as loaded, with how many of its
+// records were refused. A file nothing was read from counts only if it is that
+// source's own document and says its list is empty: every parser here takes a
+// document of another kind as one with no records, without an error, and a file
+// whose every record was malformed is not a source with nothing to say.
+func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Report, data []byte) error {
+	if read == 0 && !ingest.ListsNoRecords(source, data) {
+		fmt.Fprintf(os.Stderr, "idryx: %s: nothing was read, and the file is not an empty %s document, so the source is not recorded as loaded\n", source, source)
+		return nil
+	}
+	return store.RecordLoad(context.Background(), map[string]int{source: rep.Malformed})
 }
 
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
@@ -1331,8 +1414,15 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	if err != nil {
 		return fmt.Errorf("load passports: %w", err)
 	}
-	if err := store.IngestIdentities(context.Background(), ids); err != nil {
+	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {
 		return err
+	}
+	// A directory with no passport in it was read; one whose every passport was
+	// refused was not.
+	if len(ids) > 0 || rep.Files == 0 {
+		if err := store.RecordLoad(context.Background(), map[string]int{passportSource: rep.Malformed}); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d identities from passports into postgres\n", len(ids))
 	reportPassports(dirOrGlob, rep)

@@ -100,6 +100,29 @@ type Report struct {
 	UnknownStream int
 	// Unknown names those files, sorted and bounded like Foreign.
 	Unknown []UnknownFile
+	// Incomplete names the files whose scan stopped before their end, which is
+	// what a line longer than maxLine does. Every line after it is neither
+	// ingested nor counted, so no other number here can show it, and a file cut
+	// at its first line looks exactly like an empty one.
+	Incomplete []string
+	// Files is what each file contributed, in the order they were read. The
+	// counts above are of the whole load, and a load of several files has to
+	// say which of them had nothing in it and whose lines were refused.
+	Files []FileTally
+}
+
+// FileTally is what one file contributed to a Report.
+type FileTally struct {
+	File string
+	// Producer is the source the file speaks for when it is empty (see
+	// stream.Policy.Producer), and Declared whether its stream is a known one.
+	Producer string
+	Declared bool
+	// Lines is how many non-blank lines were read, and Refused how many of them
+	// were not ingested: malformed, or claiming a source the file may not carry.
+	Lines, Refused int
+	// Sources is whose events were ingested from it, sorted.
+	Sources []string
 }
 
 // SourceTally is what one source contributed to a Report.
@@ -132,6 +155,10 @@ type UnknownFile struct {
 // claimed source per line cannot make a Report the size of its log; the
 // ForeignSource count stays whole.
 const maxForeignPairs = 64
+
+// maxLine is the longest line the reader takes. A longer one ends the scan of
+// its file, and Report.Incomplete says so.
+const maxLine = 4 * 1024 * 1024
 
 // ChainBreak is one genuine prev_hash violation: an event whose prev_hash is
 // present and does not match the hash of the event on the line before it. It
@@ -225,6 +252,14 @@ const (
 // line says exactly that and never calls a registered type unknown.
 func StderrSummary(rep Report) string {
 	var parts []string
+	if len(rep.Incomplete) > 0 {
+		names := make([]string, len(rep.Incomplete))
+		for i, f := range rep.Incomplete {
+			names[i] = filepath.Base(f)
+		}
+		parts = append(parts, fmt.Sprintf("%d file(s) NOT read to the end, and nothing after the line that stopped the reader was ingested: %s",
+			len(names), namesList(names)))
+	}
 	if rep.Malformed > 0 {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
 	}
@@ -281,6 +316,8 @@ func (r *Report) merge(o Report) {
 	r.Chain.merge(o.Chain)
 	r.ForeignSource += o.ForeignSource
 	r.UnknownStream += o.UnknownStream
+	r.Incomplete = append(r.Incomplete, o.Incomplete...)
+	r.Files = append(r.Files, o.Files...)
 	if room := maxForeignPairs - len(r.Foreign); room > 0 {
 		if len(o.Foreign) < room {
 			room = len(o.Foreign)
@@ -317,8 +354,8 @@ func verifyChain(data []byte, file string) Chain {
 	if err != nil {
 		// The only error VerifyChain returns is the scanner's, on a line
 		// longer than its 4 MiB buffer. Parse's own scanner has the same
-		// limit and would skip that line too, so the honest answer is
-		// "this stream was not fully checked".
+		// limit (maxLine) and stops there too, so the honest answer is
+		// "this stream was not fully checked". Report.Incomplete names the file.
 		return Chain{Verified: false}
 	}
 	c := Chain{
@@ -403,7 +440,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	var events []model.Event
 
 	sc := bufio.NewScanner(bytes.NewReader(data))
-	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	sc.Buffer(make([]byte, 0, 64*1024), maxLine)
 	for sc.Scan() {
 		line := bytes.TrimSpace(sc.Bytes())
 		if len(line) == 0 {
@@ -527,6 +564,18 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			Source: env.Source,
 		})
 	}
+	if sc.Err() != nil {
+		rep.Incomplete = append(rep.Incomplete, file)
+	}
+	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource}
+	if pol != nil {
+		tally.Producer, tally.Declared = pol.Producer(stem)
+	}
+	for source := range rep.Sources {
+		tally.Sources = append(tally.Sources, source)
+	}
+	sort.Strings(tally.Sources)
+	rep.Files = append(rep.Files, tally)
 	for _, f := range foreign {
 		rep.Foreign = append(rep.Foreign, *f)
 	}

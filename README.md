@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-521-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-529-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -598,7 +598,10 @@ planes) is not built in, because any co-tenant could create it: declare it with
 the demo. A line that claims anything else is not put in the graph: no
 identity, no event, and a stderr line says how many and which file claimed what.
 It never stops the load. A file whose name nothing declares is ingested when its
-lines claim the file's own name, and stderr names the stream.
+lines claim the file's own name, and stderr names the stream. The names of what
+is not read from the bus (`okta`, `entra`, `cloudtrail`, `egress`, `aws_iam`,
+`gcp_iam`, `azure`, `agents`, `mcp`, `passport`) are never accepted in a bus file,
+declared or not.
 
 If your files are laid out differently, say what each may carry:
 
@@ -823,18 +826,29 @@ events into Postgres; `detect` / `serve --db` read a snapshot back. The
 snapshot implements the same `graph.Reader` the in-memory store does, so
 detectors run unchanged. The schema (`internal/graph/schema.sql`)
 additionally carries a producer-assigned `events.severity` column
-(`model.Event.Severity`, used by `tokenfuse`), the Passport-derived
+(`model.Event.Severity`, used by `tokenfuse`), the producer of each event
+(`events.source`, with `event_sources` for an event two producers reported), the
+time each source was last loaded and how many of its records that load refused
+(`source_loads`), the Passport-derived
 `identities.parent`/`identities.attestation` columns, the MCP
 `identities.shadow` flag, an ordered `declared_models` join table for the
 Passport's declared LLM providers (SPEC §4.5), an ordered `permission_actions`
 join table for the cloud actions each grant allows, and an ordered
 `on_behalf_of` join table for full delegation chains (agent-passport SPEC §5),
 all applied as additive `IF NOT EXISTS` migrations, so an existing database
-upgrades in place. "Detectors run unchanged over either backend" is only
-true while every field the detectors read survives the round trip, so two
-tests hold that with no database at all: one fails when a column is written
+upgrades in place, and several instances may start on it at once. Events loaded
+before 1.4.3 have no recorded producer and read as unknown; load the same files
+again to fill it in, which adds no second copy. Load the sources one after
+another in any order: what one says of an identity is kept when the next one does
+not mention it, and a source loaded again replaces what it said before. Event
+times come back in UTC. `idryx load` exits non-zero when a bus file was not read
+to its end; what came before the line that stopped it is stored, and the load is
+not recorded. "Detectors run unchanged over either backend" is
+only true while every field the detectors read survives the round trip, so CI
+runs every detector over both and compares the findings, and two tests hold the
+columns with no database at all: one fails when a column is written
 and never read back (or read and never written, or named in SQL and never
-declared), the other when a field is added to `model.Identity`,
+declared), the other when a field is added to `model.Identity`, `model.Event`,
 `model.Permission` or `model.DeclaredModel` without a decision about where
 Postgres keeps it. Integration tests live behind the `integration` build tag
 and run in CI against a Postgres service (`make test-integration` with

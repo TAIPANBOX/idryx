@@ -1,0 +1,784 @@
+//go:build integration
+
+// The tests in this file hold one property: a graph read back from Postgres is
+// the graph the in-memory Store would have held for the same input. See the
+// header of pgstore_integration_test.go for how to run them.
+package graph
+
+import (
+	"context"
+	"database/sql"
+	_ "embed"
+	"fmt"
+	"net/url"
+	"os"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
+)
+
+// schema142 is the schema idryx 1.4.2 applied, byte for byte: the last release
+// whose events table had no source column. It is what an upgrade starts from
+// and what a rollback runs again.
+//
+//go:embed testdata/schema-1.4.2.sql
+var schema142 string
+
+// emptySchema returns a DSN whose search_path is a new, empty Postgres schema,
+// so a test can start from "no idryx tables at all", or from an old release's
+// tables, without touching the ones the other tests share.
+func emptySchema(t *testing.T) string {
+	t.Helper()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL not set")
+	}
+	admin, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	name := fmt.Sprintf("idryx_test_%d", time.Now().UnixNano())
+	if _, err := admin.Exec(`CREATE SCHEMA ` + name); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(`DROP SCHEMA ` + name + ` CASCADE`); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+		admin.Close()
+	})
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatalf("DATABASE_URL must be a URL: %v", err)
+	}
+	q := u.Query()
+	q.Set("search_path", name)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+func openRaw(t *testing.T, dsn string) *sql.DB {
+	t.Helper()
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	return db
+}
+
+func openStore(t *testing.T, dsn string) *PgStore {
+	t.Helper()
+	s, err := OpenPg(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func snapshotIdentities(t *testing.T, s *PgStore) []model.Identity {
+	t.Helper()
+	store, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatalf("snapshot: %v", err)
+	}
+	return comparable(store)
+}
+
+// comparableGraph renders a graph in a form two backends can be compared in with
+// reflect.DeepEqual: permissions by name, events by every field they have.
+func comparable(r Reader) []model.Identity {
+	var out []model.Identity
+	for _, id := range r.Identities() {
+		c := *id
+		c.Created, c.LastUsed = c.Created.UTC(), c.LastUsed.UTC()
+		c.Permissions = append([]model.Permission(nil), id.Permissions...)
+		sortPermissions(c.Permissions)
+		c.Events = append([]model.Event(nil), id.Events...)
+		sort.Slice(c.Events, func(i, j int) bool {
+			return fmt.Sprintf("%#v", c.Events[i]) < fmt.Sprintf("%#v", c.Events[j])
+		})
+		out = append(out, c)
+	}
+	return out
+}
+
+// fill sets every exported field of a struct to a non-zero value derived from
+// seed, walking the type rather than a list of names, so a field added to the
+// model later is filled here without anybody remembering to. A kind it does not
+// know fails the test: that field needs a decision, not a silent zero.
+func fill(t *testing.T, v reflect.Value, path string, seed int) {
+	t.Helper()
+	if v.Type() == reflect.TypeOf(time.Time{}) {
+		v.Set(reflect.ValueOf(time.Date(2026, 5, 30, 9, 0, seed, 123456000, time.UTC)))
+		return
+	}
+	switch v.Kind() {
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			fill(t, v.Field(i), path+"."+v.Type().Field(i).Name, seed+i)
+		}
+	case reflect.Slice:
+		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
+		for i := 0; i < 2; i++ {
+			fill(t, v.Index(i), fmt.Sprintf("%s[%d]", path, i), seed+100*(i+1))
+		}
+	case reflect.String:
+		v.SetString(fmt.Sprintf("%s#%d", path, seed))
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Float64:
+		v.SetFloat(float64(seed) + 0.25)
+	case reflect.Int, reflect.Int64:
+		v.SetInt(int64(seed) + 1)
+	default:
+		t.Fatalf("%s is a %s, which this test cannot fill: teach it to, or the field is not compared at all", path, v.Kind())
+	}
+}
+
+// TestPgSnapshotKeepsEverythingADetectorReads puts one identity with every
+// field set, and events with every field set, through both backends and
+// compares what comes back field by field. Event.Source had no column: every
+// event came back with an empty one, so unrouted_egress found no enforcement
+// point, claimed_agent_unattested found no bus, and the AI inventory called the
+// bus absent, each of them silently and only over --db.
+func TestPgSnapshotKeepsEverythingADetectorReads(t *testing.T) {
+	s := openStore(t, emptySchema(t))
+	ctx := context.Background()
+
+	var id model.Identity
+	fill(t, reflect.ValueOf(&id).Elem(), "Identity", 1)
+	events := id.Events
+	id.Events = nil
+	for i := range events {
+		events[i].IdentityID = id.ID
+	}
+
+	mem := New(nil)
+	mem.AddIdentity(id)
+	for _, e := range events {
+		mem.AddEvent(e)
+	}
+	if err := s.IngestIdentities(ctx, []model.Identity{id}, everyList); err != nil {
+		t.Fatalf("ingest identities: %v", err)
+	}
+	if err := s.Ingest(ctx, events, nil); err != nil {
+		t.Fatalf("ingest events: %v", err)
+	}
+
+	want, got := comparable(mem), snapshotIdentities(t, s)
+	if len(want) != 1 || len(got) != 1 {
+		t.Fatalf("got %d identities from Postgres and %d in memory, want 1 each", len(got), len(want))
+	}
+	compareFields(t, "Identity", reflect.ValueOf(got[0]), reflect.ValueOf(want[0]))
+}
+
+func compareFields(t *testing.T, path string, got, want reflect.Value) {
+	t.Helper()
+	_, isTime := want.Interface().(time.Time)
+	switch {
+	case want.Kind() == reflect.Struct && !isTime:
+		for i := 0; i < want.NumField(); i++ {
+			compareFields(t, path+"."+want.Type().Field(i).Name, got.Field(i), want.Field(i))
+		}
+	case want.Kind() == reflect.Slice && got.Len() == want.Len():
+		for i := 0; i < want.Len(); i++ {
+			compareFields(t, fmt.Sprintf("%s[%d]", path, i), got.Index(i), want.Index(i))
+		}
+	default:
+		if want.IsZero() {
+			t.Errorf("%s is zero in memory, so this comparison proves nothing about it", path)
+		}
+		if !reflect.DeepEqual(got.Interface(), want.Interface()) {
+			t.Errorf("%s came back from Postgres as %v, and the in-memory store holds %v", path, got.Interface(), want.Interface())
+		}
+	}
+}
+
+// TestPgKeepsEventsThatDifferInOneField takes each field of model.Event in turn
+// and stores two events that agree on everything else. The in-memory store
+// keeps both, because its key is the whole event. Postgres has a named natural
+// key, so a field missing from it folds two observations into one, and a
+// threshold detector counts fewer than there were. Two producers reporting the
+// same type at the same instant for one agent is the Source case.
+func TestPgKeepsEventsThatDifferInOneField(t *testing.T) {
+	typ := reflect.TypeOf(model.Event{})
+	for i := 0; i < typ.NumField(); i++ {
+		t.Run(typ.Field(i).Name, func(t *testing.T) {
+			s := testDB(t)
+			var a, other model.Event
+			fill(t, reflect.ValueOf(&a).Elem(), "Event", 1)
+			fill(t, reflect.ValueOf(&other).Elem(), "Event", 30)
+			b := a
+			reflect.ValueOf(&b).Elem().Field(i).Set(reflect.ValueOf(other).Field(i))
+
+			mem := New(nil)
+			for _, e := range []model.Event{a, b, a, b} { // and a replay adds nothing
+				mem.AddEvent(e)
+				if err := s.Ingest(context.Background(), []model.Event{e}, nil); err != nil {
+					t.Fatalf("ingest: %v", err)
+				}
+			}
+			want, got := comparable(mem), snapshotIdentities(t, s)
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("two events that differ only in %s:\n  Postgres  %+v\n  in memory %+v", typ.Field(i).Name, got, want)
+			}
+		})
+	}
+}
+
+// TestPgAndMemoryAgreeOnWhichInstantsAreOne: a timestamp has an offset and
+// nanoseconds, TIMESTAMPTZ keeps neither, and both stores decide "the same
+// event again" by it. The in-memory store used to compare time.Time values,
+// where one instant written with two offsets is two values.
+func TestPgAndMemoryAgreeOnWhichInstantsAreOne(t *testing.T) {
+	s := testDB(t)
+	base := time.Date(2026, 5, 30, 9, 0, 0, 123456100, time.UTC)
+	var events []model.Event
+	for _, ts := range []time.Time{
+		base,
+		base.In(time.FixedZone("", 2*60*60)),
+		base.In(time.FixedZone("", 2*60*60)), // a second parse is a second *Location
+		base.Add(300 * time.Nanosecond),
+		base.Add(time.Microsecond),
+	} {
+		events = append(events, model.Event{IdentityID: "agent://x/bot", Time: ts, Type: model.EventDLPBlock, Source: "tokenfuse"})
+	}
+	mem := New(nil)
+	for _, e := range events {
+		mem.AddEvent(e)
+	}
+	if err := s.Ingest(context.Background(), events, nil); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+	want, got := comparable(mem), snapshotIdentities(t, s)
+	if n := len(got[0].Events); n != 2 {
+		t.Errorf("Postgres holds %d events, want 2: two instants one microsecond apart", n)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("the stores disagree:\n  Postgres  %+v\n  in memory %+v", got, want)
+	}
+}
+
+// TestPgReplayStoresNothingTwice counts rows rather than events: the snapshot
+// folds a repeated producer away, so a table that grows with every reload of the
+// same file would not show in any answer until it was the size of a problem.
+func TestPgReplayStoresNothingTwice(t *testing.T) {
+	s := openStore(t, emptySchema(t))
+	events := []model.Event{oldEvent(model.EventDLPBlock, "tokenfuse"), oldEvent(model.EventDLPBlock, "wardryx"), oldEvent(model.EventDLPBlock, "typryx")}
+	for i := 0; i < 3; i++ {
+		if err := s.Ingest(context.Background(), events, nil); err != nil {
+			t.Fatalf("ingest: %v", err)
+		}
+	}
+	var rows, further int
+	if err := s.db.QueryRow(`SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM event_sources)`).Scan(&rows, &further); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 1 || further != 2 {
+		t.Errorf("three producers of one event, loaded three times, left %d row(s) in events and %d in event_sources, want 1 and 2", rows, further)
+	}
+}
+
+const insert142 = `INSERT INTO events (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity)
+	 VALUES ($1,$2,$3,'','','','',0,0,'','','high')
+	 ON CONFLICT (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity) DO NOTHING`
+
+var oldTS = time.Date(2026, 5, 30, 9, 0, 0, 0, time.UTC)
+
+// database142 builds what an idryx 1.4.2 install leaves behind: its schema and
+// two events whose producer it did not record.
+func database142(t *testing.T) (dsn string, db *sql.DB) {
+	t.Helper()
+	dsn = emptySchema(t)
+	db = openRaw(t, dsn)
+	if _, err := db.Exec(schema142); err != nil {
+		t.Fatalf("apply the 1.4.2 schema: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO identities (id, type, source, owner) VALUES ('agent://x/bot', 'agent', 'tokenfuse', 'platform')`); err != nil {
+		t.Fatalf("insert identity: %v", err)
+	}
+	for _, typ := range []string{"web_blocked", "dlp_block"} {
+		if _, err := db.Exec(insert142, "agent://x/bot", oldTS, typ); err != nil {
+			t.Fatalf("insert event: %v", err)
+		}
+	}
+	return dsn, db
+}
+
+// sourcesByType reads the graph's events as "type" -> sorted sources.
+func sourcesByType(t *testing.T, s *PgStore) map[string][]string {
+	t.Helper()
+	out := map[string][]string{}
+	for _, id := range snapshotIdentities(t, s) {
+		for _, e := range id.Events {
+			out[string(e.Type)] = append(out[string(e.Type)], e.Source)
+		}
+	}
+	for _, v := range out {
+		sort.Strings(v)
+	}
+	return out
+}
+
+func wantSources(t *testing.T, when string, s *PgStore, want map[string][]string) {
+	t.Helper()
+	if got := sourcesByType(t, s); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: sources by type = %q, want %q", when, got, want)
+	}
+}
+
+func oldEvent(typ model.EventType, source string) model.Event {
+	return model.Event{IdentityID: "agent://x/bot", Time: oldTS, Type: typ, Severity: "high", Source: source}
+}
+
+// TestPgUpgradeFrom142KeepsRowsAndInventsNoSource upgrades a real 1.4.2 shape in
+// place. An old row's producer is unknown and has to read as unknown: the
+// identity's own source is not evidence of who wrote one event. Loading the
+// file again is what names it, once, without a second copy of the event.
+func TestPgUpgradeFrom142KeepsRowsAndInventsNoSource(t *testing.T) {
+	dsn, _ := database142(t)
+	s := openStore(t, dsn)
+	ctx := context.Background()
+
+	wantSources(t, "after the upgrade", s, map[string][]string{"web_blocked": {""}, "dlp_block": {""}})
+	ids := snapshotIdentities(t, s)
+	if len(ids) != 1 || ids[0].Owner != "platform" || ids[0].Source != "tokenfuse" {
+		t.Errorf("the identity did not survive the upgrade: %+v", ids)
+	}
+	if loads, err := s.SourceLoads(ctx); err != nil || len(loads) != 0 {
+		t.Errorf("SourceLoads after an upgrade = %v, %v: nothing recorded when the old rows were loaded, so nothing may be claimed", loads, err)
+	}
+
+	for i := 0; i < 2; i++ {
+		if err := s.Ingest(ctx, []model.Event{oldEvent(model.EventWebBlocked, "scopyx")}, nil); err != nil {
+			t.Fatalf("reload: %v", err)
+		}
+	}
+	wantSources(t, "after loading scopyx's file again", s, map[string][]string{"web_blocked": {"scopyx"}, "dlp_block": {""}})
+
+	// An event with no producer must not erase one that is known.
+	if err := s.Ingest(ctx, []model.Event{oldEvent(model.EventWebBlocked, "")}, nil); err != nil {
+		t.Fatalf("ingest without a source: %v", err)
+	}
+	wantSources(t, "after the same event with no source", s, map[string][]string{"web_blocked": {"scopyx"}, "dlp_block": {""}})
+}
+
+// TestPgRollbackTo142AndForwardAgain: 1.4.2 applies its own schema at start, and
+// that schema deletes events equal on the twelve columns it knows. A second
+// producer's copy must not be a row it would delete.
+func TestPgRollbackTo142AndForwardAgain(t *testing.T) {
+	dsn, old := database142(t)
+	ctx := context.Background()
+	s := openStore(t, dsn)
+	if err := s.Ingest(ctx, []model.Event{
+		oldEvent(model.EventDLPBlock, "tokenfuse"),
+		oldEvent(model.EventDLPBlock, "wardryx"),
+	}, nil); err != nil {
+		t.Fatalf("ingest: %v", err)
+	}
+
+	if _, err := old.Exec(schema142); err != nil {
+		t.Fatalf("1.4.2 cannot start on the upgraded database: %v", err)
+	}
+	for _, typ := range []string{"dlp_block", "taint_block"} {
+		if _, err := old.Exec(insert142, "agent://x/bot", oldTS, typ); err != nil {
+			t.Fatalf("1.4.2 cannot load into the upgraded database: %v", err)
+		}
+	}
+
+	wantSources(t, "after a rollback and an upgrade", openStore(t, dsn), map[string][]string{
+		"web_blocked": {""},
+		"dlp_block":   {"tokenfuse", "wardryx"},
+		"taint_block": {""},
+	})
+}
+
+// TestPgManyInstancesMigrateAtOnce starts several instances on one database in
+// the same moment, on an empty one and on a 1.4.2 one. CREATE TABLE IF NOT
+// EXISTS is not safe against itself: two sessions can both find no table, and
+// the slower one fails on the catalog's own unique index.
+func TestPgManyInstancesMigrateAtOnce(t *testing.T) {
+	const instances = 6
+	start := func(t *testing.T, dsn string) {
+		t.Helper()
+		var wg sync.WaitGroup
+		gate := make(chan struct{})
+		errs := make(chan error, instances)
+		for i := 0; i < instances; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-gate
+				s, err := OpenPg(context.Background(), dsn)
+				if err != nil {
+					errs <- err
+					return
+				}
+				errs <- s.Close()
+			}()
+		}
+		close(gate)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Errorf("an instance failed to start: %v", err)
+			}
+		}
+	}
+	for round := 0; round < 5; round++ {
+		t.Run(fmt.Sprintf("empty/%d", round), func(t *testing.T) {
+			dsn := emptySchema(t)
+			start(t, dsn)
+			start(t, dsn) // and again over a migrated database
+		})
+		t.Run(fmt.Sprintf("from-1.4.2/%d", round), func(t *testing.T) {
+			dsn, _ := database142(t)
+			start(t, dsn)
+			wantSources(t, "after the start", openStore(t, dsn), map[string][]string{"web_blocked": {""}, "dlp_block": {""}})
+		})
+	}
+}
+
+// TestPgSourceLoadsKeepsTheLatestLoadOfEach: what was loaded, when, and how much
+// of it was refused is the only way a reader of the database can tell "this
+// source found nothing" from "nobody has loaded this source" and from "most of
+// it could not be read".
+func TestPgSourceLoadsKeepsTheLatestLoadOfEach(t *testing.T) {
+	s := openStore(t, emptySchema(t))
+	ctx := context.Background()
+	record := func(malformed map[string]int) map[string]SourceLoad {
+		t.Helper()
+		if err := s.RecordLoad(ctx, malformed); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+		loads, err := s.SourceLoads(ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return loads
+	}
+	var now time.Time
+	if err := s.db.QueryRow(`SELECT now()`).Scan(&now); err != nil {
+		t.Fatal(err)
+	}
+
+	first := record(map[string]int{"agents": 99, "mcp": 3})
+	if len(first) != 2 || first["agents"].At.Before(now) || first["mcp"].At.Before(now) {
+		t.Fatalf("SourceLoads = %v, want agents and mcp at or after %v", first, now)
+	}
+	if first["agents"].Malformed != 99 || first["mcp"].Malformed != 3 {
+		t.Errorf("SourceLoads = %v, want 99 refused records of agents and 3 of mcp", first)
+	}
+
+	second := record(map[string]int{"agents": 0})
+	if len(second) != 2 || !second["agents"].At.After(first["agents"].At) || second["mcp"] != first["mcp"] {
+		t.Errorf("after loading agents again: %v, was %v; only agents may move, and forward", second, first)
+	}
+	if n := second["agents"].Malformed; n != 0 {
+		t.Errorf("the latest load of agents refused nothing, and %d is recorded: that is an earlier load's number", n)
+	}
+
+	// A clock that stepped back must not make a source look older than it is.
+	future := now.Add(time.Hour)
+	if _, err := s.db.Exec(`UPDATE source_loads SET last_loaded = $1 WHERE source = 'mcp'`, future); err != nil {
+		t.Fatal(err)
+	}
+	if third := record(map[string]int{"mcp": 0}); !third["mcp"].At.Equal(future.Truncate(time.Microsecond)) {
+		t.Errorf("mcp moved back from %v to %v", future, third["mcp"].At)
+	}
+
+	if err := s.RecordLoad(ctx, map[string]int{"": 0}); err == nil || !strings.Contains(err.Error(), "source") {
+		t.Errorf("RecordLoad with an empty name returned %v, want a refusal: a row nobody can match is not a record", err)
+	}
+}
+
+// waitsForALock returns once a session named app waits for a lock in Postgres,
+// and fails if done is closed first: whatever was to be blocked went past.
+func waitsForALock(t *testing.T, db *sql.DB, app string, done <-chan struct{}) {
+	t.Helper()
+	for start := time.Now(); time.Since(start) < 30*time.Second; time.Sleep(5 * time.Millisecond) {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, app).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		select {
+		case <-done:
+			t.Fatalf("%s finished without waiting for the lock another session holds", app)
+		default:
+		}
+	}
+	t.Fatalf("%s neither waited for the lock nor finished", app)
+}
+
+// named returns dsn with its sessions named app.
+func named(t *testing.T, dsn, app string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("application_name", app)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// TestPgAnInstanceWaitsForAnothersMigration is the lock itself, with no race in
+// it: while another session holds the migration lock an instance may not touch
+// the schema, and once it is released the instance starts.
+func TestPgAnInstanceWaitsForAnothersMigration(t *testing.T) {
+	dsn := emptySchema(t)
+	db := openRaw(t, dsn)
+	other, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := other.Exec(`SELECT pg_advisory_xact_lock($1)`, migrationLock); err != nil {
+		t.Fatal(err)
+	}
+
+	app := fmt.Sprintf("idryx_wait_%d", time.Now().UnixNano())
+	done := make(chan struct{})
+	var opened error
+	go func() {
+		defer close(done)
+		s, err := OpenPg(context.Background(), named(t, dsn, app))
+		if err != nil {
+			opened = err
+			return
+		}
+		opened = s.Close()
+	}()
+	waitsForALock(t, db, app, done)
+	var tables int
+	if err := db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	if tables != 0 {
+		t.Errorf("%d tables exist while another instance holds the migration lock", tables)
+	}
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if opened != nil {
+		t.Errorf("the instance did not start once the lock was free: %v", opened)
+	}
+}
+
+// TestPgSnapshotIsOneMoment: a load that commits while a snapshot is being read
+// is in it whole or not at all. Read statement by statement, a snapshot that had
+// already read event_sources returned the new event for one of its two
+// producers, which neither store ever held.
+func TestPgSnapshotIsOneMoment(t *testing.T) {
+	dsn := emptySchema(t)
+	loader := openStore(t, dsn)
+	app := fmt.Sprintf("idryx_snapshot_%d", time.Now().UnixNano())
+	reader := openStore(t, named(t, dsn, app))
+
+	load, err := loader.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer load.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := load.Exec(`LOCK TABLE events IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load.Exec(`INSERT INTO identities (id) VALUES ('agent://x/bot')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"tokenfuse", "wardryx"} {
+		if err := insertEvent(context.Background(), load, oldEvent(model.EventDLPBlock, source)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done := make(chan struct{})
+	var got *Store
+	var failed error
+	go func() {
+		defer close(done)
+		got, failed = reader.Snapshot(context.Background())
+	}()
+	waitsForALock(t, loader.db, app, done)
+	if err := load.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if failed != nil {
+		t.Fatalf("snapshot: %v", failed)
+	}
+	if ids := comparable(got); len(ids) != 0 {
+		t.Errorf("a snapshot begun before the load holds a part of it: %+v", ids)
+	}
+	wantSources(t, "a snapshot after the load", loader, map[string][]string{"dlp_block": {"tokenfuse", "wardryx"}})
+}
+
+// reports are what four connectors say about one agent: only the inventory can
+// name its grants, only the passport its models, and two of the four its chain.
+func reports() map[string]model.Identity {
+	id := "agent://x/bot"
+	return map[string]model.Identity{
+		"agents": {ID: id, Type: model.IdentityAgent, Source: "agents", Owner: "platform", OnBehalfOf: []string{"agent://x/lead"},
+			Permissions: []model.Permission{{Name: "shell_exec", Admin: true}, {Name: "plan", Actions: []string{"a:B"}}, {Name: "ci"}}},
+		"tokenfuse": {ID: id, Type: model.IdentityAgent, Source: "tokenfuse"},
+		"wardryx":   {ID: id, Type: model.IdentityAgent, Source: "wardryx", OnBehalfOf: []string{"user://ann", "agent://x/lead"}},
+		"passport": {ID: id, Type: model.IdentityAgent, Source: "passport", Runtime: "langgraph",
+			DeclaredModels: []model.DeclaredModel{{Provider: "anthropic"}, {Provider: "openai"}}},
+	}
+}
+
+// listedBy is what the loader of each of those sources may take back. A source of
+// the bus is not in it: its loader may take back nothing.
+var listedBy = map[string]Lists{"agents": {Grants: true, Chain: true}, "passport": {Models: true}}
+
+// TestPgARecordCannotClaimTheRightToEraseAList: the source inside a record is a
+// name its writer chose. Whether an empty list means "none" is for the loader
+// to say, so a record that calls itself an inventory takes back nothing.
+func TestPgARecordCannotClaimTheRightToEraseAList(t *testing.T) {
+	s := testDB(t)
+	ctx := context.Background()
+	for _, source := range []string{"agents", "passport"} {
+		if err := s.IngestIdentities(ctx, []model.Identity{reports()[source]}, listedBy[source]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, claim := range []string{"agents", "mcp", "aws_iam", "gcp_iam", "azure", "passport"} {
+		if err := s.IngestIdentities(ctx, []model.Identity{{ID: "agent://x/bot", Source: claim}}, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+		id := snapshotIdentities(t, s)[0]
+		if len(id.Permissions) != 3 || len(id.OnBehalfOf) != 1 || len(id.DeclaredModels) != 2 {
+			t.Errorf("after a record that calls itself %s: %d grants, %d principals, %d models, want 3, 1 and 2",
+				claim, len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels))
+		}
+	}
+}
+
+// TestPgSourcesLoadedInTurnMergeAsInMemory loads the four in every order, one
+// load each, as "idryx load" does. A load used to replace the grants, the chain
+// and the declared models with its own, so a bus load after the inventory
+// erased every grant of the agent.
+func TestPgSourcesLoadedInTurnMergeAsInMemory(t *testing.T) {
+	var orders [][]string
+	var walk func(done, rest []string)
+	walk = func(done, rest []string) {
+		if len(rest) == 0 {
+			orders = append(orders, done)
+		}
+		for i := range rest {
+			left := append(append([]string{}, rest[:i]...), rest[i+1:]...)
+			walk(append(append([]string{}, done...), rest[i]), left)
+		}
+	}
+	walk(nil, []string{"agents", "tokenfuse", "wardryx", "passport"})
+	if len(orders) != 24 {
+		t.Fatalf("%d orders, want 24", len(orders))
+	}
+	for _, order := range orders {
+		t.Run(strings.Join(order, "-"), func(t *testing.T) {
+			s, mem := testDB(t), New(nil)
+			for _, source := range order {
+				mem.AddIdentity(reports()[source])
+				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}, listedBy[source]); err != nil {
+					t.Fatalf("load %s: %v", source, err)
+				}
+			}
+			// Not through comparable: the order of the grants counts too, since
+			// it is the order they are printed in.
+			got, err := s.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Identities(), mem.Identities()) {
+				t.Errorf("Postgres  %+v\nin memory %+v", *got.Identities()[0], *mem.Identities()[0])
+			}
+		})
+	}
+}
+
+// TestPgOneLoadMergesTheIdentityItNamesTwice: one load can describe an identity
+// more than once (a claimed subject in two files of a glob, a role listed
+// twice), and the in-memory store merges those too.
+func TestPgOneLoadMergesTheIdentityItNamesTwice(t *testing.T) {
+	s, mem := testDB(t), New(nil)
+	twice := []model.Identity{
+		{ID: "a", Source: "aws_iam", OnBehalfOf: []string{"root"}, Permissions: []model.Permission{{Name: "p", Admin: true, Actions: []string{"iam:PassRole"}}, {Name: "q"}}},
+		{ID: "a", Source: "aws_iam", Permissions: []model.Permission{{Name: "p", Used: true, ARN: "arn:p"}}},
+	}
+	for _, id := range twice {
+		mem.AddIdentity(id)
+	}
+	if err := s.IngestIdentities(context.Background(), twice, listedBy["agents"]); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := snapshotIdentities(t, s), comparable(mem); !reflect.DeepEqual(got, want) {
+		t.Errorf("Postgres  %+v\nin memory %+v", got, want)
+	}
+}
+
+// TestPgAReloadTakesBackOnlyWhatItsSourceSaid: a source loaded again replaces
+// what it said before, so a grant, a principal or a model it no longer names
+// goes away, and nothing another source said does.
+func TestPgAReloadTakesBackOnlyWhatItsSourceSaid(t *testing.T) {
+	load := func(s *PgStore, id model.Identity) {
+		t.Helper()
+		if err := s.IngestIdentities(context.Background(), []model.Identity{id}, listedBy[id.Source]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare := func(source string) model.Identity {
+		id := reports()[source]
+		id.Permissions, id.OnBehalfOf, id.DeclaredModels = nil, nil, nil
+		return id
+	}
+	has := func(when string, s *PgStore, grants, principals, models int) {
+		t.Helper()
+		id := snapshotIdentities(t, s)[0]
+		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
+				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+		}
+	}
+
+	s := testDB(t)
+	load(s, reports()["agents"])
+	load(s, reports()["passport"])
+	has("both loaded", s, 3, 1, 2)
+	fewer := reports()["agents"]
+	fewer.Permissions = fewer.Permissions[:1]
+	load(s, fewer)
+	has("an inventory with one grant left", s, 1, 1, 2)
+	load(s, bare("agents"))
+	has("an inventory with no grant and no principal left", s, 0, 0, 2)
+	load(s, bare("passport"))
+	has("a passport with no model left", s, 0, 0, 0)
+
+	s = testDB(t)
+	load(s, reports()["agents"])
+	load(s, reports()["wardryx"])
+	load(s, bare("agents"))
+	has("an inventory with no principal, after a bus that named two", s, 0, 2, 0)
+
+	// A row written before the chain had an owner is taken back by the one
+	// source that can say an agent acts for nobody.
+	if _, err := s.db.Exec(`UPDATE on_behalf_of SET source = ''`); err != nil {
+		t.Fatal(err)
+	}
+	load(s, bare("tokenfuse"))
+	has("an old chain, after a bus that named none", s, 0, 2, 0)
+	load(s, bare("agents"))
+	has("an old chain, after an inventory that named none", s, 0, 0, 0)
+}

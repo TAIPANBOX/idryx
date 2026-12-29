@@ -2,12 +2,19 @@ package main
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
 )
 
@@ -378,5 +385,106 @@ func TestACleanIngestSaysNothingAboutStreams(t *testing.T) {
 	out := captureStderr(t, func() { reportStreams("tokenfuse", "x", tokenfuse.Report{Lines: 5}) })
 	if out != "" {
 		t.Errorf("a clean ingest printed %q", out)
+	}
+}
+
+// The names of what is not read from the bus: an inventory, a log or a passport.
+// A file nothing declares used to carry its own name whatever that name was, so
+// passport.ndjson made an agent nobody issued a passport look declared.
+func TestABusFileCannotCarryTheNameOfASourceThatIsNotOnTheBus(t *testing.T) {
+	for _, name := range []string{"okta", "entra", "cloudtrail", "egress", "aws_iam", "gcp_iam", "azure", "agents", "mcp", "passport", "Passport"} {
+		dir := busDir(t, map[string]string{
+			name + ".ndjson":   busLine(name, "forged"),
+			"tokenfuse.ndjson": busLine("tokenfuse", "legit") + busLine(name, "forged-too"),
+		})
+		g, out := loadBus(t, "tokenfuse", filepath.Join(dir, "*.ndjson"))
+		if hasAgent(g, "forged") || hasAgent(g, "forged-too") {
+			t.Errorf("%s: an agent only a bus line claiming that source named is in the graph", name)
+		}
+		if !hasAgent(g, "legit") {
+			t.Errorf("%s: the legitimate line's agent was lost", name)
+		}
+		if !strings.Contains(out, "2 event(s) not ingested") || !strings.Contains(out, "is not a source of the bus") {
+			t.Errorf("%s: stderr does not say the two lines were refused and why:\n%s", name, out)
+		}
+		if strings.Contains(out, streamsEnv+"=") {
+			t.Errorf("%s: stderr offers a declaration that would be refused:\n%s", name, out)
+		}
+	}
+}
+
+// An operator cannot declare it either: what the declaration would open is the
+// right to pass for an inventory, which no bus file has.
+func TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad(t *testing.T) {
+	dir := busDir(t, map[string]string{"tokenfuse.ndjson": busLine("tokenfuse", "legit")})
+	t.Setenv(streamsEnv, "events=tokenfuse|aws_iam")
+	_, err := buildGraph("", "", "", "", "", "", "", loadList{{Source: "tokenfuse", Path: filepath.Join(dir, "tokenfuse.ndjson")}})
+	if err == nil || !strings.Contains(err.Error(), streamsEnv) || !strings.Contains(err.Error(), `"aws_iam" is not a source of the bus`) {
+		t.Errorf("a declaration of aws_iam for a bus file: %v, want a refusal that names the variable, the source and the reason", err)
+	}
+}
+
+// Every source a load accepts is either read from the bus or named in
+// stream.OffBus, so a connector added later cannot leave its name open to a bus
+// file. The accepted names are read out of the code that dispatches on them
+// (parseInventory and parseSource) and out of the help text of --source.
+func TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt(t *testing.T) {
+	src, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatched := map[string]bool{passportSource: true}
+	perFunc := map[string]int{}
+	for _, d := range file.Decls {
+		f, ok := d.(*ast.FuncDecl)
+		if !ok || (f.Name.Name != "parseInventory" && f.Name.Name != "parseSource") {
+			continue
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			if c, ok := n.(*ast.CaseClause); ok {
+				for _, e := range c.List {
+					lit, ok := e.(*ast.BasicLit)
+					if !ok {
+						t.Fatalf("%s has a case that is not a plain string, which this test cannot read", f.Name.Name)
+					}
+					name, err := strconv.Unquote(lit.Value)
+					if err != nil {
+						t.Fatal(err)
+					}
+					dispatched[name] = true
+					perFunc[f.Name.Name]++
+				}
+			}
+			return true
+		})
+	}
+	if perFunc["parseInventory"] == 0 || perFunc["parseSource"] == 0 {
+		t.Fatalf("found no source in parseInventory or parseSource (%v), so this measured nothing", perFunc)
+	}
+	for name := range dispatched {
+		if !stream.OffBus(name) {
+			t.Errorf("%s is read by a loader of its own and is not in stream's offBus: a bus file could speak as it", name)
+		}
+	}
+	for name := range agentBusSources {
+		if stream.OffBus(name) {
+			t.Errorf("%s is read from the bus and is listed as off it", name)
+		}
+	}
+
+	helped := map[string]bool{passportSource: true}
+	for _, m := range regexp.MustCompile(`"source: ([a-z_|]+)"`).FindAllStringSubmatch(string(src), -1) {
+		for _, name := range strings.Split(m[1], "|") {
+			if !agentBusSources[name] {
+				helped[name] = true
+			}
+		}
+	}
+	if !reflect.DeepEqual(helped, dispatched) {
+		t.Errorf("the help of --source names %v beside the bus, and the code reads %v", helped, dispatched)
 	}
 }

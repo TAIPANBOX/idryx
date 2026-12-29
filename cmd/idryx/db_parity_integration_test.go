@@ -1,0 +1,439 @@
+//go:build integration
+
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/graph"
+)
+
+// emptyDSN returns a DSN whose search_path is a new, empty Postgres schema, so
+// a test here sees only what it loaded itself.
+func emptyDSN(t *testing.T) string {
+	t.Helper()
+	dsn := testDSN(t)
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("idryx_cli_%d", time.Now().UnixNano())
+	if _, err := db.Exec(`CREATE SCHEMA ` + name); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := db.Exec(`DROP SCHEMA ` + name + ` CASCADE`); err != nil {
+			t.Errorf("drop schema: %v", err)
+		}
+		db.Close()
+	})
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := u.Query()
+	q.Set("search_path", name)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// busFile writes one <source>.ndjson into dir: one event of each type at each
+// of the given ages.
+func busFile(t *testing.T, dir, source string, types []string, ages ...time.Duration) string {
+	t.Helper()
+	var b strings.Builder
+	now := time.Now().UTC().Truncate(time.Hour)
+	for _, typ := range types {
+		for _, age := range ages {
+			fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":%q,"source":%q,"type":%q,"agent_id":"agent://acme.example/planner","severity":"high"}`+"\n",
+				now.Add(-age).Format(time.RFC3339Nano), source, typ)
+		}
+	}
+	path := filepath.Join(dir, source+".ndjson")
+	if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// answers renders everything a graph is asked for: each detector's findings
+// (without the moment they were computed) and the AI inventory.
+func answers(t *testing.T, g graph.Reader) []string {
+	t.Helper()
+	var out []string
+	for _, a := range runDetectors(g) {
+		out = append(out, fmt.Sprintf("%s | %s | %s | %s", a.Detector, a.IdentityID, a.Severity, a.Summary))
+	}
+	sort.Strings(out)
+	rep, err := json.Marshal(aiInventoryReport(g, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(out, "ai-inventory | "+string(rep))
+}
+
+// TestEveryDetectorAnswersTheSameOverPostgres runs every registered detector and
+// the AI inventory over the same input twice: read from the files, and loaded
+// with `idryx load --db` and read back. `must` names a detector the input is
+// there to make fire, so a case cannot pass by both sides finding nothing.
+func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
+	dir := t.TempDir()
+	hours := []time.Duration{time.Hour, 2 * time.Hour}
+	scopyx := busFile(t, dir, "scopyx", []string{"web_fetch", "web_blocked"}, hours...)
+	// The same type at the same instant from two producers: two observations.
+	tokenfuse := busFile(t, dir, "tokenfuse", []string{"dlp_block", "budget_exhausted"}, hours...)
+	wardryx := busFile(t, dir, "wardryx", []string{"dlp_block"}, hours...)
+	// One agent described by several sources: its grants by the inventory, its
+	// declared models by its passport, its behaviour by the bus and by egress.
+	own := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(own, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	planner := "agent://acme.example/planner"
+	agents := "agents:" + write("agents.json", `{"agents":[
+		{"id":"`+planner+`","runtime":"langgraph","owner":"platform","onBehalfOf":"agent://acme.example/lead","tools":["plan","read","post","search","fetch","shell_exec"]},
+		{"id":"agent://acme.example/lead","runtime":"langgraph","owner":"platform","tools":["deploy","approve"]}]}`)
+	flows := "egress:" + write("flows.json", `{"flows":[{"time":"2026-05-29T11:00:00Z","identity":"`+planner+`","destination":"api.openai.com:443","bytes":1}]}`)
+	passports := filepath.Dir(write("passports/planner.json", `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"`+planner+`","owner":"platform","runtime":"langgraph",
+		"attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`))
+	bus := "tokenfuse:" + tokenfuse
+
+	for _, c := range []struct {
+		name  string
+		loads []string
+		must  string
+	}{
+		{"an inventory, then the bus", []string{agents, bus}, "over_privileged_nhi"},
+		{"the bus, then an inventory", []string{bus, agents}, "over_privileged_nhi"},
+		{"an inventory, then two of the bus", []string{agents, bus, "wardryx:" + wardryx}, "runaway_agent"},
+		{"an inventory, the bus and egress", []string{agents, bus, flows}, "undeclared_llm"},
+		{"egress, the bus and an inventory", []string{flows, bus, agents}, "undeclared_llm"},
+		{"an agent that goes round its web plane", []string{"scopyx:" + scopyx, "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
+		{"two producers at one instant", []string{"tokenfuse:" + tokenfuse, "wardryx:" + wardryx}, "data_exfiltration"},
+		{"one glob over the bus", []string{"tokenfuse:" + filepath.Join(dir, "*.ndjson"), "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
+		{"okta", []string{"okta:../../testdata/events.json"}, "mfa_fatigue"},
+		{"okta baseline", []string{"okta:../../testdata/baseline_events.json"}, ""},
+		{"egress", []string{"egress:../../testdata/egress.json"}, "shadow_ai"},
+		{"aws_iam", []string{"aws_iam:../../testdata/aws_iam.json"}, "over_privileged_nhi"},
+		{"gcp_iam", []string{"gcp_iam:../../testdata/gcp_iam.json"}, "over_privileged_nhi"},
+		{"azure", []string{"azure:../../testdata/azure.json"}, "over_privileged_nhi"},
+		{"agents", []string{"agents:../../testdata/agents.json"}, "excessive_agency"},
+		{"mcp", []string{"mcp:../../testdata/mcp.json"}, "shadow_mcp"},
+		{"demo agents and mcp", []string{"agents:../../testdata/demo_agents.json", "mcp:../../testdata/demo_mcp.json"}, "agent_shadow_tool"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dsn := emptyDSN(t)
+			var loads loadList
+			for _, l := range c.loads {
+				if err := loads.Set(l); err != nil {
+					t.Fatal(err)
+				}
+				source, path, _ := strings.Cut(l, ":")
+				args := []string{"load", "--db", dsn, "--source", source}
+				if len(loads) == 1 { // with the first, so every later load comes after them
+					args = append(args, "--passports", passports)
+				}
+				if err := run(append(args, path)); err != nil {
+					t.Fatalf("load %s: %v", l, err)
+				}
+			}
+			mem, err := buildGraph("", "", "", "", "", "", passports, loads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			pg, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, got := answers(t, mem), answers(t, pg)
+			if c.must != "" && !strings.Contains("\n"+strings.Join(want, "\n"), "\n"+c.must+" |") {
+				t.Fatalf("%s did not fire from the files, so this case compares nothing it is here for:\n%s", c.must, strings.Join(want, "\n"))
+			}
+			inGot, inWant := map[string]bool{}, map[string]bool{}
+			for _, a := range got {
+				inGot[a] = true
+			}
+			for _, a := range want {
+				inWant[a] = true
+				if !inGot[a] {
+					t.Errorf("only from the files:  %s", a)
+				}
+			}
+			for _, a := range got {
+				if !inWant[a] {
+					t.Errorf("only over Postgres:   %s", a)
+				}
+			}
+			if len(got) != len(want) {
+				t.Errorf("%d answers over Postgres, %d from the files", len(got), len(want))
+			}
+		})
+	}
+}
+
+// TestLoadRecordsWhichSourcesItRead: source_loads has to say what was read, not
+// what was asked for, and how much of it was refused. A name recorded for a
+// source nothing was read from makes "nobody looked" read as "nothing was
+// found", and so does one good record among ninety-nine nobody could parse.
+func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
+	dir := t.TempDir()
+	busFile(t, dir, "tokenfuse", []string{"dlp_block"}, time.Hour)
+	busFile(t, dir, "wardryx", []string{"dlp_block"}, time.Hour)
+	write := func(name, body string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	empty := write("scopyx.ndjson", "")
+	garbage := write("mockryx.ndjson", "not an event\n")
+	badTimes := write("okta-bad.json", `[{"published":"yesterday","actor":{"alternateId":"a@x.com"}}]`)
+	// One line past the reader's 4 MiB buffer ends the scan of that file: with
+	// nothing before it, and with a good event before it.
+	long := strings.Repeat("a", 5<<20) + "\n"
+	cutDir := t.TempDir()
+	busFile(t, cutDir, "tokenfuse", []string{"dlp_block"}, time.Hour)
+	cutAtOnce := filepath.Join(cutDir, "scopyx.ndjson")
+	if err := os.WriteFile(cutAtOnce, []byte(long), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cutLater := busFile(t, cutDir, "wardryx", []string{"dlp_block"}, time.Hour)
+	good, err := os.ReadFile(cutLater)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cutLater, append(append(good, long...), good...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	noDocs := filepath.Join(dir, "no-passports-*.json")
+
+	// folder writes files into a directory of its own: name, body, name, body...
+	folder := func(files ...string) string {
+		d := t.TempDir()
+		for i := 0; i < len(files); i += 2 {
+			if err := os.WriteFile(filepath.Join(d, files[i]), []byte(files[i+1]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d
+	}
+	line := func(source, typ string) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"` + typ + `","agent_id":"agent://acme.example/planner","severity":"high"}` + "\n"
+	}
+	ours := line("tokenfuse", "dlp_block")
+	glob := func(files ...string) string { return filepath.Join(folder(files...), "*.ndjson") }
+	pass := func(id, owner string) string {
+		return `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + id + `","owner":"` + owner + `","attestation":{"method":"none"}}`
+	}
+	const nul = `\u0000` // valid JSON, and a character Postgres refuses to store
+
+	type loaded = map[string]int // source: how many of its records were refused
+	for _, c := range []struct {
+		name string
+		args []string
+		want loaded
+		fail string // what the error of the command says; "" for a load that must succeed
+	}{
+		{"an event source", []string{"--source", "okta", "../../testdata/events.json"}, loaded{"okta": 0}, ""},
+		{"the default source", []string{"../../testdata/events.json"}, loaded{"okta": 0}, ""},
+		{"an inventory source", []string{"--source", "mcp", "../../testdata/mcp.json"}, loaded{"mcp": 0}, ""},
+		{"a bus glob names every producer it read", []string{"--source", "tokenfuse", filepath.Join(dir, "[tw]*.ndjson")}, loaded{"tokenfuse": 0, "wardryx": 0}, ""},
+		{"a bus file of another producer", []string{"--source", "tokenfuse", filepath.Join(dir, "wardryx.ndjson")}, loaded{"wardryx": 0}, ""},
+
+		{"an empty journal was read and said nothing", []string{"--source", "scopyx", empty}, loaded{"scopyx": 0}, ""},
+		{"an empty journal speaks for its own stream", []string{"--source", "tokenfuse", empty}, loaded{"scopyx": 0}, ""},
+		{"an empty journal beside a filled one", []string{"--source", "tokenfuse", glob("scopyx.ndjson", "", "tokenfuse.ndjson", ours)}, loaded{"scopyx": 0, "tokenfuse": 0}, ""},
+		{"a glob of empty journals", []string{"--source", "tokenfuse", glob("scopyx.ndjson", "", "wardryx.ndjson", "\n\n")}, loaded{"scopyx": 0, "wardryx": 0}, ""},
+		{"an empty journal of a second gateway is its producer's", []string{"--source", "wardryx", glob("tokenfuse-openai.ndjson", "")}, loaded{"tokenfuse": 0}, ""},
+		{"an empty journal of no declared stream is the source named", []string{"--source", "scopyx", glob("events.ndjson", "")}, loaded{"scopyx": 0}, ""},
+		{"an undeclared empty file vouches for nobody beside a real journal", []string{"--source", "scopyx", glob("events.ndjson", "", "tokenfuse.ndjson", ours)}, loaded{"tokenfuse": 0}, ""},
+
+		{"a journal with no readable line was not read", []string{"--source", "mockryx", garbage}, nil, ""},
+		{"a journal cut short at its first line was not read", []string{"--source", "scopyx", cutAtOnce}, nil, "not read to the end"},
+		{"a journal cut short after a good line was not read", []string{"--source", "wardryx", cutLater}, nil, "not read to the end"},
+		{"one journal of a glob cut short vouches for none", []string{"--source", "tokenfuse", filepath.Join(cutDir, "*.ndjson")}, nil, "not read to the end"},
+		{"passports beside a journal cut short are still read", []string{"--source", "wardryx", "--passports", "../../testdata/passports", cutLater}, loaded{"passport": 0}, "not read to the end"},
+		{"a log with no readable record was not read", []string{"--source", "okta", badTimes}, nil, ""},
+
+		{"one good line and 99 bad", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+strings.Repeat("not an event\n", 99))}, loaded{"tokenfuse": 99}, ""},
+		{"a journal that ends in half a line", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+ours[:60])}, loaded{"tokenfuse": 1}, ""},
+		{"a line that claims another producer is refused", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+line("wardryx", "dlp_block"))}, loaded{"tokenfuse": 1}, ""},
+		{"each producer has its own count", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+"bad\n", "tokenfuse-mcp.ndjson", ours+"bad\nbad\n", "wardryx.ndjson", line("wardryx", "dlp_block"))}, loaded{"tokenfuse": 3, "wardryx": 0}, ""},
+		{"a second journal nobody could read counts against its producer", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours, "tokenfuse-mcp.ndjson", "bad\n")}, loaded{"tokenfuse": 1}, ""},
+		{"okta, one of three unreadable", []string{"--source", "okta", write("okta-part.json", `[{"published":"2026-12-29T09:00:00Z","actor":{"alternateId":"a@x.com"}},{"published":"x"},{"published":"2026-12-29T09:01:00Z","actor":{"alternateId":"a@x.com"}}]`)}, loaded{"okta": 1}, ""},
+		{"entra, one of two unreadable", []string{"--source", "entra", write("entra-part.json", `{"value":[{"createdDateTime":"2026-12-29T09:00:00Z","userPrincipalName":"a@x.com"},{"createdDateTime":"x"}]}`)}, loaded{"entra": 1}, ""},
+		{"cloudtrail, one of two unreadable", []string{"--source", "cloudtrail", write("ct-part.json", `{"Records":[{"eventTime":"2026-12-29T09:00:00Z","userIdentity":{"arn":"arn:x"}},{"eventTime":"x"}]}`)}, loaded{"cloudtrail": 1}, ""},
+		{"egress, one of two unreadable", []string{"--source", "egress", write("egress-part.json", `{"flows":[{"time":"2026-12-29T09:00:00Z","identity":"a","destination":"b:443"},{"time":"x"}]}`)}, loaded{"egress": 1}, ""},
+		{"an inventory with one date nobody could read", []string{"--source", "agents", write("agents-part.json", `{"agents":[{"id":"agent:a","created":"x"},{"id":"agent:b"}]}`)}, loaded{"agents": 1}, ""},
+
+		{"an export that lists nothing was read", []string{"--source", "egress", write("no-flows.json", `{"flows":[]}`)}, loaded{"egress": 0}, ""},
+		{"an export that spells its key another way was read", []string{"--source", "egress", write("no-flows-key.json", `{"Flows":[]}`)}, loaded{"egress": 0}, ""},
+		{"an empty list was read", []string{"--source", "okta", write("no-okta.json", `[]`)}, loaded{"okta": 0}, ""},
+		{"a document of another kind was not read", []string{"--source", "egress", "../../testdata/agents.json"}, nil, ""},
+		{"an inventory of another kind was not read", []string{"--source", "aws_iam", "../../testdata/mcp.json"}, nil, ""},
+		{"a null document was not read", []string{"--source", "okta", write("null.json", `null`)}, nil, ""},
+
+		{"passports are a source of their own", []string{"--source", "agents", "--passports", "../../testdata/passports", "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 0}, ""},
+		{"a passport glob that matched nothing", []string{"--source", "agents", "--passports", noDocs, "../../testdata/agents.json"}, loaded{"agents": 0}, "no such file"},
+		{"a passport directory with nothing in it was read", []string{"--source", "agents", "--passports", folder(), "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 0}, ""},
+		{"passports nobody could read were not", []string{"--source", "agents", "--passports", folder("a.json", "{}", "b.json", "x"), "../../testdata/agents.json"}, loaded{"agents": 0}, ""},
+		{"one passport of three read", []string{"--source", "agents", "--passports", folder("a.json", "{}", "b.json", "x", "c.json", pass("agent://acme.example/planner", "platform")), "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 2}, ""},
+
+		// The data did not arrive, so the load may not be recorded. In the bus
+		// case the identities are stored and the events are what fails.
+		{"a bus load Postgres refused", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", line("tokenfuse", "x"+nul))}, nil, "insert event"},
+		{"a log Postgres refused", []string{"--source", "okta", write("okta-nul.json", `[{"published":"2026-12-29T09:00:00Z","actor":{"alternateId":"a`+nul+`"}}]`)}, nil, "upsert identity"},
+		{"an inventory Postgres refused", []string{"--source", "agents", write("agents-nul.json", `{"agents":[{"id":"agent:a`+nul+`"}]}`)}, nil, "upsert identity"},
+		{"passports Postgres refused", []string{"--source", "agents", "--passports", folder("a.json", pass("agent://acme.example/planner", "p"+nul)), "../../testdata/agents.json"}, loaded{"agents": 0}, "upsert identity"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dsn := emptyDSN(t)
+			err := run(append([]string{"load", "--db", dsn}, c.args...))
+			if c.fail == "" && err != nil {
+				t.Errorf("load failed: %v", err)
+			}
+			if c.fail != "" && (err == nil || !strings.Contains(err.Error(), c.fail)) {
+				t.Errorf("load returned %v, want an error that says %q", err, c.fail)
+			}
+			store, err := graph.OpenPg(context.Background(), dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			loads, err := store.SourceLoads(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := loaded{}
+			for source, load := range loads {
+				if time.Since(load.At).Abs() > time.Hour {
+					t.Errorf("%s is recorded as loaded at %v", source, load.At)
+				}
+				got[source] = load.Malformed
+			}
+			if len(got) != len(c.want) || (len(got) > 0 && !reflect.DeepEqual(got, c.want)) {
+				t.Errorf("recorded %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+// TestABusFileCannotSpeakForAnInventory: every writer of the bus directory can
+// create a file there, and a file nothing declares is read when its lines claim
+// its own name. One named aws_iam.ndjson could so pass for the AWS inventory: it
+// took back every grant of an identity over --db, silenced over_privileged_nhi,
+// and had aws_iam recorded as freshly loaded.
+func TestABusFileCannotSpeakForAnInventory(t *testing.T) {
+	const planner = "agent://acme.example/planner"
+	const role = "arn:aws:iam::123456789012:user/ci-legacy"
+	dir := busDir(t, map[string]string{
+		"agents.json": `{"agents":[{"id":"` + planner + `","owner":"platform","onBehalfOf":"agent://acme.example/lead","tools":["shell_exec"]}]}`,
+		"aws.json":    `{"UserDetailList":[{"Arn":"` + role + `","AttachedManagedPolicies":[{"PolicyName":"AdministratorAccess","PolicyArn":"arn:aws:iam::aws:policy/AdministratorAccess"}]}]}`,
+	})
+	passports := busDir(t, map[string]string{"p.json": `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + planner + `","owner":"platform","attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`})
+
+	load := func(t *testing.T, dsn string, args ...string) {
+		t.Helper()
+		if err := run(append([]string{"load", "--db", dsn}, args...)); err != nil {
+			t.Fatalf("load %v: %v", args, err)
+		}
+	}
+	state := func(t *testing.T, dsn string) ([]string, map[string]graph.SourceLoad) {
+		t.Helper()
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := graph.OpenPg(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		loads, err := store.SourceLoads(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := answers(t, g)
+		for _, id := range g.Identities() {
+			out = append(out, fmt.Sprintf("%s | %v | %v | %v | %s", id.ID, id.Permissions, id.OnBehalfOf, id.DeclaredModels, id.Source))
+		}
+		return out, loads
+	}
+
+	for _, name := range []string{"okta", "entra", "cloudtrail", "egress", "aws_iam", "gcp_iam", "azure", "agents", "mcp", "passport"} {
+		t.Run(name, func(t *testing.T) {
+			dsn := emptyDSN(t)
+			load(t, dsn, "--source", "aws_iam", filepath.Join(dir, "aws.json"))
+			load(t, dsn, "--source", "agents", "--passports", passports, filepath.Join(dir, "agents.json"))
+			before, loadsBefore := state(t, dsn)
+			if !strings.Contains(strings.Join(before, "\n"), "over_privileged_nhi | "+role) {
+				t.Fatalf("over_privileged_nhi does not fire before the forgery, so this proves nothing:\n%s", strings.Join(before, "\n"))
+			}
+
+			line := func(id string) string {
+				return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + name + `","type":"spend_spike","agent_id":"` + id + `"}` + "\n"
+			}
+			forged := filepath.Join(busDir(t, map[string]string{name + ".ndjson": line(role) + line(planner)}), name+".ndjson")
+			load(t, dsn, "--source", "tokenfuse", forged)
+
+			after, loadsAfter := state(t, dsn)
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("a bus file named %s.ndjson changed the graph:\nbefore\n%s\nafter\n%s", name, strings.Join(before, "\n"), strings.Join(after, "\n"))
+			}
+			if !reflect.DeepEqual(loadsAfter, loadsBefore) {
+				t.Errorf("a bus file named %s.ndjson changed what is recorded as loaded: %v, was %v", name, loadsAfter, loadsBefore)
+			}
+		})
+	}
+}
+
+// TestLoadingASourceAgainTakesBackWhatItNoLongerSays goes through the command,
+// because the loader is what tells the store which lists its source names in
+// full: a grant, a principal and a model the new file no longer names are gone.
+func TestLoadingASourceAgainTakesBackWhatItNoLongerSays(t *testing.T) {
+	const planner = "agent://acme.example/planner"
+	dsn := emptyDSN(t)
+	load := func(agent, models string) {
+		t.Helper()
+		dir := busDir(t, map[string]string{"agents.json": `{"agents":[{"id":"` + planner + `"` + agent + `}]}`})
+		passports := busDir(t, map[string]string{"p.json": `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + planner + `","owner":"p","attestation":{"method":"none"}` + models + `}`})
+		if err := run([]string{"load", "--db", dsn, "--source", "agents", "--passports", passports, filepath.Join(dir, "agents.json")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := func(when string, grants, principals, models int) {
+		t.Helper()
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := g.Identities()[0]
+		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
+				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+		}
+	}
+	load(`,"onBehalfOf":"agent://acme.example/lead","tools":["shell_exec","plan"]`, `,"models":[{"provider":"anthropic"}]`)
+	has("loaded", 2, 1, 1)
+	load("", "")
+	has("loaded again with nothing in it", 0, 0, 0)
+}

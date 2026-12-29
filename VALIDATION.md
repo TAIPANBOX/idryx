@@ -302,6 +302,14 @@ today's CLI: `idryx load --db` takes exactly one source file per invocation and 
 list, so cross-source stitching exists only on the in-memory path. It becomes reachable the moment
 `load` grows one. @claude, from reading `runLoad` and `IngestIdentities`, not from a run.
 
+**Correction, 2026-12-29: it is reachable, by running `idryx load` twice.** @measured on Postgres 18.3
+with the built binary: `load --source agents` of an agent with six tools, then `load --source
+tokenfuse` of one `budget_exhausted` event for the same agent. Over the files the graph gives 4
+alerts, `over_privileged_nhi` among them, and `runaway_agent` says "blast radius 6 permission(s)".
+Over `--db` it gives 3, without `over_privileged_nhi`, and "blast radius 0 permission(s)": the bus
+load describes the agent with no permissions, and that replaced the six. Fixed the same day: see
+"The Postgres graph lost who said it" below.
+
 **What this did not establish.** No Postgres was involved: `internal/graph/pgstore_integration_test.go`
 sits behind the `integration` build tag and needs a live database, so the claim that the Postgres
 backend never had this bug is read off the schema and the upsert, not measured against a server. The
@@ -611,3 +619,66 @@ did NOT run here: this machine has no Postgres and no running container runtime.
 `integration` job now covers `./cmd/idryx/` as well as `./internal/graph/`, so that is where it
 first executes. Nothing here changes what `idryx load --db --privileged` does; it already applied
 the set, and it still does.
+
+## The Postgres graph lost who said it
+
+2026-12-29. `model.Event.Source`, the producer of a bus event, had no column. Over `--db` every event
+came back with an empty one. The same input was read from the files and loaded with `idryx load --db`,
+and every detector run over both (@measured `go test -tags integration ./cmd/idryx -run
+TestEveryDetectorAnswersTheSameOverPostgres`, Postgres 18.3, unfixed tree):
+
+```
+an_agent_that_goes_round_its_web_plane: only from the files:  unrouted_egress | claimed:agent://acme.example/planner | high
+two_producers_at_one_instant:           only from the files:  data_exfiltration | agent://acme.example/planner | high | 4 DLP-blocked action(s)
+```
+
+The second one is not only the missing column. Two producers that report one type for one agent at one
+instant are two events in memory and were one row in Postgres, so a threshold detector counted two
+where there were four. A `source` column alone leaves that as it is, because the natural key does not
+include the producer; `event_sources` holds the further producers.
+
+Two more differences came out of the same comparison. Several instances starting on an empty database
+at once failed with `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`; the
+schema is now applied under an advisory lock. And the in-memory store took one instant written with an
+offset other than `Z` as a new event on every replay, where Postgres did not; both now hold UTC
+instants to the microsecond.
+
+The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
+is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
+no producer. `scripts/postgres-parity-mutants.sh` puts 65 faults back one at a time, and each is
+caught (@measured Postgres 18.3, 2026-12-29).
+
+**Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
+agent's grants, delegation chain and declared models with its own, which for a bus or a passport are
+none. @measured on the unfixed tree by the same detector comparison, an inventory and a passport and
+then the bus and egress: `over_privileged_nhi` and `undeclared_llm` answered only from the files, and
+`runaway_agent` was critical with "blast radius 8 permission(s)" from the files and high with 0 over
+`--db`. A load now takes back only what its own source can list. Four sources of one agent, loaded in
+each of the 24 orders, give the identity the in-memory graph holds
+(`TestPgSourcesLoadedInTurnMergeAsInMemory`).
+
+**A name on the bus is not a right.** Which source may take a list back was first decided by the
+source inside the record, which on the bus is a name its writer picks. @measured on that tree
+(`TestABusFileCannotSpeakForAnInventory`, Postgres 18.3): one line in `aws_iam.ndjson` that claimed
+`aws_iam`, loaded as a bus file after the AWS inventory, erased the administrator grant,
+`over_privileged_nhi` went silent, and `aws_iam` was recorded as freshly loaded. The same held for
+`agents`, `mcp`, `gcp_iam`, `azure` and `passport`. The loader now states the right, and the bus
+refuses the names. In memory nothing could be erased, but a `passport.ndjson` made an agent look
+declared; the same refusal closes it.
+
+**The migration lock is tested without a race.** The test that starts six instances at once was red
+20 times of 20 on Postgres 18.3 with the lock removed, all of them on the empty database: starting
+from the 1.4.2 schema it was red 0 times of 20. That is a rate, on one version. So a second test holds
+the lock itself and requires an opening instance to wait for it: also 20 of 20, and by construction.
+
+**What `source_loads` can be trusted with.** An empty journal was recorded under the name on the
+command line, so `load --source tokenfuse bus/scopyx.ndjson` vouched for tokenfuse. One good line
+among 99 bad ones was recorded like a clean load. Both are closed, the second by the `malformed`
+count. Each of the four places that record a load has a case in which Postgres refuses the data (a
+NUL in a name) and nothing may be recorded.
+
+A line over 4 MiB ends the scan of a bus file, and no count in the report showed it: a journal cut at
+its first line read as an empty one, and what followed the line was lost without a word. The file is
+now named on stderr as not read to the end, in every subcommand, and `idryx load` records no source as
+loaded from a load that contains one, and exits non-zero. A JSON document of another kind, which every connector parses as
+"no records", is not recorded either.

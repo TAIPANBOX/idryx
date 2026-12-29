@@ -48,6 +48,11 @@ together with its own cases from `gates-have-teeth.sh`, and that job is a
 required check. If you touched `connect.c`, you changed that object and CI will
 say so; the container the job uses is the way to settle it locally.
 
+**`./scripts/postgres-parity-mutants.sh` (invariant 21) is not on it either**,
+because it needs a Postgres: set `DATABASE_URL` and run it after
+`make test-integration`. It refuses to start without one. CI runs both in the
+`integration` job, with the script's own cases from `gates-have-teeth.sh`.
+
 **This list was three commands short until 2026-08-08, and the omission cost
 two red CI runs in one day.** It named `gofmt`, `go vet`, `go test` and
 `detectors-complete.sh`, while the `build` job runs nine things: staticcheck
@@ -682,6 +687,18 @@ an absent invariant.
     `Report.UnknownStream`, and the file is named on stderr; a line in it
     claiming any other source is refused like any other.
 
+    **One set of names is never on the bus**, `@decided 2026-12-29`: the sources
+    idryx reads by a loader of their own (inventories, logs, the passport),
+    listed once in `stream.offBus`. `Check` answers `Foreign` for them in every
+    file, the one of that name included, and `IDRYX_STREAMS` refuses to declare
+    them. An undeclared `aws_iam.ndjson` used to be read as `aws_iam`: over `--db`
+    it erased every grant of an identity, and `passport.ndjson` made an agent
+    look declared in the AI inventory. A new connector's name goes into `offBus`;
+    `TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt` reads the names out of
+    `parseInventory`, `parseSource` and the `--source` help, and fails until it
+    does. heraldyx's copy of the table grants nothing by these names and does not
+    have the rule.
+
     **What it does not cover.** A writer that is compromised in its own uid can
     still forge its own stream; only signing closes that. A process that
     creates `wardryx.ndjson` before wardryx does, and writes `source: wardryx`
@@ -690,8 +707,8 @@ an absent invariant.
     by checking the owning uid of each stream file, neither of which is done
     here. The table is a copy that idryx and heraldyx each carry (agent-stack-go
     is the shared module, and moving it there is a release of that module), and
-    nothing holds the two equal. `idryx load` reaches the same door and is not
-    covered by an integration test against Postgres here.
+    nothing holds the two equal. `idryx load` reaches the same door
+    (`TestABusFileCannotSpeakForAnInventory`, invariant 21).
     *(test: `TestALineClaimingAnotherSourceIsNotIngestedAsThatSource`,
     `TestARefusalIsReportedAndNeverFatal`, `TestAGlobAppliesTheRuleFileByFile`,
     `TestADeclaredMultiSourceFileIsIngestedWhole`,
@@ -699,7 +716,10 @@ an absent invariant.
     `TestACoTenantsDemoFileIsRefusedByDefault`,
     `TestAnUnknownStreamIsIngestedAndNamedNotTrustedInSilence`,
     `TestHostileLinesAreUnchangedAndAHostileClaimStaysOnOneLine`,
-    `TestARefusedLineStillTakesPartInTheChainVerdict`, all in
+    `TestARefusedLineStillTakesPartInTheChainVerdict`,
+    `TestABusFileCannotCarryTheNameOfASourceThatIsNotOnTheBus`,
+    `TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad`,
+    `TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt`, all in
     `cmd/idryx/source_test.go`, and `TestLoadRefusesAForeignSourceAndCountsIt`
     in `internal/ingest/tokenfuse`; scenarios:
     `features/source-must-match-its-stream.feature`, each bound to a named test
@@ -789,6 +809,82 @@ an absent invariant.
     bound both ways by `scripts/features-are-bound.sh`)*
 20. **A check says what the text holds, not which of a writer and its reader finished first.** `@claude 2026-11-06`, carried from stack-k8s#226 and stack-single#167; it records no decision of the owner. Under `set -o pipefail` a pipe into `grep -q` reports the writer too: grep leaves at its first match, a writer with more to write takes SIGPIPE, the pipeline returns 141, and a line that is there reads as missing. In the negative form, `if ... | grep -q bad`, the 141 reads as clean and a refused line passes. The rate follows the load on the machine. @measured forge, 4 cores, bash 5.2.37, GNU grep 3.11, 2026-11-06, `gate-loop.sh` beside six busy loops (estate-gates `evidence/pipe-readers-2026-11-06/`): `scripts/ebpf-optional.sh` at `d8ab1e6` failed 0 of 20 runs, and 0 of 20 once fixed, so this repository had not gone red; the rule is held before a text here outgrows one write. Every such pipe in live shell code here moved, 6 in 2 files: to a here-string, `grep -q x <<<"$text"`, or to a pipe into `grep -c x >/dev/null`.
     *(gate: `scripts/no-reader-leaves-a-pipe-early.sh`: a control that breaks a real pipe, known lines through the reader, then every tracked shell file and workflow `run:` step masked down to live code. It refuses to report OK on no shell file, no pipe, no step or a file it lost its place in. Eighteen cases in `scripts/gates-have-teeth.sh`. Not held: `| head`, the same race, which here takes a few lines from a writer of a few lines.)*
+
+21. **A graph read back from Postgres holds every field of the model, and
+    answers as the in-memory graph would for the same load.** `@decided
+    2026-12-29`: the store keeps the producer of every event and the time each
+    source was last loaded. `Event.Source` had no column, so over `--db`
+    `unrouted_egress` found no enforcement point, `claimed_agent_unattested`
+    found no bus and the AI inventory called the bus absent, each in silence.
+
+    A new model field needs a column: the parity test fills the types by
+    reflection, so a field nobody stored fails it with no edit to the test. A
+    producer that was never recorded reads as empty, and nothing derives one
+    from the identity. `source` is not in `events_natural_key`: loading a file
+    again names the producer on the old row instead of adding a copy. A second
+    producer of the same event goes to `event_sources`, and Snapshot returns one
+    event per producer. Do not widen the key instead: release 1.4.2 deletes, at
+    start, events equal on the twelve columns it knows. The schema is applied
+    under an advisory lock, because `CREATE TABLE IF NOT EXISTS` fails when two
+    sessions race it. Snapshot reads every table in one REPEATABLE READ
+    transaction, so a load is in it whole or not at all.
+
+    **Sources are loaded one at a time and merge as they do in memory.** A list
+    a source did not report is left as another source reported it; a source
+    loaded again replaces what it said itself, so a removed grant goes away. An
+    empty list means "none" only from a source that lists them: grants from an
+    inventory, the chain from `agents` (and only a chain it named,
+    `on_behalf_of.source`), models from the passport. **The loader says so,
+    through the `Lists` argument of `IngestIdentities`, and never the record**:
+    `@decided 2026-12-29`, because the source of a bus event is a name the writer
+    of the file picks. A bus load passes the empty `Lists`. Do not decide it from
+    `id.Source`; `TestPgARecordCannotClaimTheRightToEraseAList` fails if you do.
+
+    **`source_loads` names what was read to its end, not what was asked for, and
+    how much of it was refused.** `@decided 2026-12-29`: a partly accepted source
+    is recorded, with `malformed` = the records its latest load refused (for the
+    bus, malformed lines plus lines claiming a source the file may not carry), so
+    a reader must look at the number before it takes silence for an answer. It is
+    written after the data is committed. An empty journal is recorded for its own
+    stream, whatever name picked the loader. A file cut mid last line counts that
+    line as malformed. A bus file the scanner stopped in is named in
+    `Report.Incomplete`, keeps its whole load out and makes `idryx load` exit
+    non-zero. A document of another kind, and a file whose every record was
+    refused, is not an empty source. Absence means nobody can say the source was
+    read.
+
+    **Named limits, not defects.** An event with no producer and the same event
+    with one are a single row, since an old row cannot be told from a source
+    that has none. Times are UTC to the microsecond in both stores. Two files of
+    one inventory source that name the same identity merge in memory, and over
+    `--db` the later one replaces the earlier, because that is what loading a
+    source again means. `privileged` and `shadow` are never taken back by a load.
+    **An agent has one delegation chain, and the last source that named one
+    wins**, in both stores alike. So a bus event that names a principal hides the
+    one the agent inventory declares: with an admin principal in the inventory
+    and `user://ann` on the bus, `excessive_agency` fires or not by which was
+    loaded last. A chain from the bus goes away only when another one replaces
+    it, since an event with no chain speaks for one request. Neither side may
+    simply win: the declared chain and the one seen in operation are two facts,
+    and dropping either hides an admin. The way out is to keep a chain per source
+    and let `WalkDelegationChain` walk all of them, which changes what every
+    detector that reads a chain counts.
+    *(test: `TestPgSnapshotKeepsEverythingADetectorReads`,
+    `TestPgKeepsEventsThatDifferInOneField`,
+    `TestPgUpgradeFrom142KeepsRowsAndInventsNoSource`,
+    `TestPgRollbackTo142AndForwardAgain`, `TestPgManyInstancesMigrateAtOnce`,
+    `TestPgAnInstanceWaitsForAnothersMigration`, `TestPgSnapshotIsOneMoment`,
+    `TestPgSourcesLoadedInTurnMergeAsInMemory`,
+    `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
+    `TestPgARecordCannotClaimTheRightToEraseAList`,
+    `TestPgSourceLoadsKeepsTheLatestLoadOfEach`
+    (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres`,
+    `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
+    `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
+    without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
+    `scripts/postgres-parity-mutants.sh`, 65 named mutants, in the same job, with
+    four cases in `gates-have-teeth.sh`;
+    scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
 ## Decisions that have no gate yet
 

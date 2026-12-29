@@ -109,6 +109,7 @@ trap cleanup EXIT INT TERM
 failures=0
 cases=0
 skipped_toolchain=0
+skipped_database=0
 
 # An optional name filter, so one gate's cases can be run on their own. This
 # exists for object-matches-its-source.sh, whose cases need clang, llvm-strip
@@ -264,6 +265,20 @@ run_case_bpf() {
 	# compiler, and the message gave a reader no way to see that.
 	printf 'NOT RUN  %s\n         looked for %s (clang %s) and %s with libbpf headers;\n         ci.yml runs it in the `ebpf` job\n' \
 		"$1" "$probe_cc" "$probe_pin" "$probe_strip"
+}
+
+# The same again, for cases that cannot run without a Postgres. Their gate
+# refuses to start without one, so they would all come back UNJUDGEABLE.
+run_case_db() {
+	if [ -n "${DATABASE_URL:-}" ]; then
+		run_case "$@"
+		return
+	fi
+	if [ -n "$FILTER" ] && ! grep -qF -- "$FILTER" <<<"$1"; then
+		return
+	fi
+	skipped_database=$((skipped_database + 1))
+	printf 'NOT RUN  %s\n         DATABASE_URL is not set; ci.yml runs it in the `integration` job\n' "$1"
 }
 
 echo "=== faults each gate must catch ==="
@@ -626,6 +641,32 @@ run_case "no-reader-leaves-a-pipe-early: no workflow step is read" fail \
 	"$(py 'edit("scripts/no-reader-leaves-a-pipe-early.sh", "elif path.startswith(\".github/workflows/\") and", "elif path.startswith(\".github/flows/\") and")')" \
 	'measured NOTHING'
 
+# --- ./scripts/postgres-parity-mutants.sh -----------------------------------
+# A mutant is judged by a test run, and each way that run can say nothing looks
+# like an answer: no database, so every test skips; a test that skips on its
+# own; a test that no longer asserts; a mutant whose text has moved.
+echo
+echo "=== postgres-parity-mutants: a mutant nothing judged is not a killed one ==="
+run_case "postgres-parity-mutants: no database to measure against" fail_env \
+	'env -u DATABASE_URL ./scripts/postgres-parity-mutants.sh M18' \
+	"$(py 'pass')" \
+	'nothing would be measured'
+
+run_case_db "postgres-parity-mutants: a test that no longer asserts what its mutant breaks" fail \
+	'./scripts/postgres-parity-mutants.sh M18' \
+	"$(py 'edit("internal/graph/pgstore_parity_integration_test.go", "map[string]int{\"\": 0}); err == nil ||", "map[string]int{\"\": 0}); err != nil &&")')" \
+	'SURVIVED'
+
+run_case_db "postgres-parity-mutants: a test that skips" fail \
+	'./scripts/postgres-parity-mutants.sh M18' \
+	"$(py 'edit("internal/graph/pgstore_parity_integration_test.go", "func TestPgSourceLoadsKeepsTheLatestLoadOfEach(t *testing.T) {", "func TestPgSourceLoadsKeepsTheLatestLoadOfEach(t *testing.T) {\n\tt.Skip()")')" \
+	'does not pass on the unchanged tree'
+
+run_case_db "postgres-parity-mutants: a mutant whose text has moved" fail \
+	'./scripts/postgres-parity-mutants.sh M18' \
+	"$(py 'edit("internal/graph/sourceloads.go", "if source == \"\" {", "if len(source) == 0 {")')" \
+	'STALE'
+
 echo
 if [ -n "$(git status --porcelain)" ]; then
 	printf 'FAIL: this script left the tree dirty, so it cannot be trusted about anything above\n'
@@ -637,6 +678,12 @@ if [ "$skipped_toolchain" -gt 0 ]; then
 	printf '%d case(s) above did not run on this machine, which is not the same as\n' "$skipped_toolchain"
 	printf 'passing. They need a compiler that emits BPF, and ci.yml runs them in the\n'
 	printf '`ebpf` job:  ./scripts/gates-have-teeth.sh object-matches-its-source\n'
+	printf '\n'
+fi
+
+if [ "$skipped_database" -gt 0 ]; then
+	printf '%d case(s) above need a Postgres and did not run on this machine. ci.yml\n' "$skipped_database"
+	printf 'runs them in the `integration` job:  ./scripts/gates-have-teeth.sh postgres-parity-mutants\n'
 	printf '\n'
 fi
 

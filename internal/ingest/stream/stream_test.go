@@ -121,6 +121,36 @@ func TestAnUndeclaredStemIsMarkedNotTrusted(t *testing.T) {
 	}
 }
 
+// What idryx reads by a loader of its own is never spoken on the bus: not by an
+// undeclared file of that name, not in another plane's file, and not where a
+// policy was extended with it past ParseExtra.
+func TestNoStreamMayCarryASourceThatIsNotOnTheBus(t *testing.T) {
+	for name := range offBus {
+		p := Default().Extend(map[string][]string{"events": {name}, name: {name}})
+		for _, stem := range []string{name, "tokenfuse", "events"} {
+			for _, claim := range []string{name, strings.ToUpper(name)} {
+				if got := p.Check(stem, claim); got != Foreign {
+					t.Errorf("%s.ndjson carrying %s, declared: %v, want Foreign", stem, claim, got)
+				}
+				if got := Default().Check(claim, claim); got != Foreign {
+					t.Errorf("%s.ndjson carrying its own name: %v, want Foreign", claim, got)
+				}
+			}
+		}
+		if got := Default().AllowedFor(name); len(got) != 0 {
+			t.Errorf("an undeclared %s.ndjson is said to be allowed %v, want nothing", name, got)
+		}
+		if _, err := ParseExtra("events=tokenfuse|" + name); err == nil || !strings.Contains(err.Error(), "not a source of the bus") {
+			t.Errorf("a declaration of %s: %v, want a refusal that says why", name, err)
+		}
+	}
+	for _, s := range knownSources {
+		if OffBus(s) {
+			t.Errorf("%s is registered as a producer of the bus and listed as off it", s)
+		}
+	}
+}
+
 // The operator's declaration widens what a stem may carry and never narrows
 // what the table already knows.
 func TestADeclarationWidensAndNeverNarrows(t *testing.T) {
@@ -157,6 +187,27 @@ func TestAllowedForNamesWhatWouldHaveBeenAccepted(t *testing.T) {
 	}
 	if got, want := p.AllowedFor("newplane"), []string{"newplane"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("an undeclared stem: %v, want %v", got, want)
+	}
+}
+
+// TestProducerNamesWhoseSilenceAnEmptyStreamIs: an empty file has no line to say
+// who wrote it, so its stream does, and a stream several may write says nobody.
+func TestProducerNamesWhoseSilenceAnEmptyStreamIs(t *testing.T) {
+	p := Default().Extend(map[string][]string{"demo": {"tokenfuse", "wardryx"}, "tokenfuse": {"wardryx"}, "events": {"scopyx"}})
+	for _, c := range []struct {
+		stem, want string
+		declared   bool
+	}{
+		{"scopyx", "scopyx", true},
+		{"tokenfuse-openai", "tokenfuse", true}, // a second process, never a source of its own
+		{"tokenfuse", "tokenfuse", true},        // an added source does not make its own name doubtful
+		{"events", "scopyx", true},
+		{"demo", "", true},
+		{"nobody", "", false},
+	} {
+		if got, declared := p.Producer(c.stem); got != c.want || declared != c.declared {
+			t.Errorf("Producer(%q) = %q, %v, want %q, %v", c.stem, got, declared, c.want, c.declared)
+		}
 	}
 }
 
