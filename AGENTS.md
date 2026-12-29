@@ -1167,7 +1167,11 @@ an absent invariant.
     not asked for proof, and does not vouch for a claim in `claimed_agent_unknown`
     either: that asks `model.Identity.Known`, a positive word. Never read "not
     undeclared" as "somebody vouches": a row is left with no source by the statement
-    that removes what a file said, and its events stay.
+    that removes what a file said, and its events stay. An event 1.4.2 or earlier
+    stored has no source, as one of a log has none, and a word of an earlier release
+    has no file: such rows count as known until their source is loaded again, and one
+    whose file is gone from the bus stays so until the operator removes it, by the
+    statements in the release note of 1.5.0.
 
     The answer is kept with the event (`model.Event.Proven`, `events.proven`,
     `event_sources.proven`) and is no part of the event's natural key: two copies of
@@ -1180,8 +1184,8 @@ an absent invariant.
     (`internal/ingest/tokenfuse`), and with a database
     `TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres`,
     `TestPgAProvenEventAsInMemory`; for the claim nobody has on record,
-    `TestAnUndeclaredFileDoesNotVouchForAClaim`, `TestACleanUpDoesNotVouchForAClaim`
-    (`cmd/idryx`) and `TestOnlyAPositiveWordMakesAnIdentityKnown` (`internal/model`);
+    `TestAnUndeclaredFileDoesNotVouchForAClaim`, `TestACleanUpDoesNotVouchForAClaim`,
+    `TestARowOfAnEarlierReleaseVouchesUntilItsFileIsLoadedAgain` (`cmd/idryx`) and `TestOnlyAPositiveWordMakesAnIdentityKnown` (`internal/model`);
     gate: M190 to M204, M220, M221 and M224 to M226 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/an-event-is-not-an-attestation.feature`)*
 

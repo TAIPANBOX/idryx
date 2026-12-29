@@ -152,6 +152,12 @@ func (i *Identity) TypeByWord() {
 // statement that removes what the file said leaves it, and its events, with no source.
 // Every event of a bus file has a source, and its file, if declared, has described the
 // identity too; one of a log has none.
+//
+// The limit: 1.4.2 and earlier stored an event of the bus with no source as well, and a
+// word of an earlier release has no file (graph.UnownedWords), which TypeByWord may
+// give back as the source. Such a row counts as known until its source is loaded again,
+// and where the file is gone, until the operator removes it. The other way round every
+// claim of such an agent would be a finding between the upgrade and that load.
 func (i *Identity) Known() bool {
 	return i.Source != "" && !i.Undeclared ||
 		slices.ContainsFunc(i.CalledAgentBy, func(w Word) bool { return !w.Undeclared && (w.Stream != "" || OffBus(w.Source)) }) ||

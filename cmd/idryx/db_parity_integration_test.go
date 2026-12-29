@@ -957,3 +957,73 @@ func TestACleanUpDoesNotVouchForAClaim(t *testing.T) {
 		}
 	}
 }
+
+// TestARowOfAnEarlierReleaseVouchesUntilItsFileIsLoadedAgain: 1.4.2 and earlier stored
+// an event of the bus with no source, as one of a log has none, so it counts. A load of
+// the file says whose it is, and for a file that is gone the release note has the
+// statement. 1.4.3 stored the source and not whether the file was declared.
+func TestARowOfAnEarlierReleaseVouchesUntilItsFileIsLoadedAgain(t *testing.T) {
+	note, err := os.ReadFile("../../docs/releases/v1.5.0.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := regexp.MustCompile(`DELETE FROM events WHERE source = '' AND [^;]+;`).FindString(string(note))
+	if remove == "" {
+		t.Error("the release note has no statement for events with no source")
+	}
+	for _, c := range []struct {
+		name, source, eventSource string
+		gone                      bool
+		before, after             bool // whether the claim is known
+	}{
+		{"1.4.2, undeclared, loaded again", "zz", "", false, true, false},
+		{"1.4.2, undeclared, gone", "zz", "", true, true, false},
+		{"1.4.2, declared, loaded again", "wardryx", "", false, true, true},
+		{"1.4.3, undeclared, loaded again", "zz", "zz", false, false, false},
+		{"1.4.3, declared, loaded again", "wardryx", "wardryx", false, false, true},
+	} {
+		dir := busDir(t, map[string]string{c.source + ".ndjson": witnessLine(c.source, "run_started", "")})
+		dsn := emptyDSN(t)
+		load := func() {
+			captureStderr(t, func() {
+				if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, c.source+".ndjson")}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		load()
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := db.Exec(q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		// The rows as the earlier release left them.
+		exec(`UPDATE events SET source = '` + c.eventSource + `'; UPDATE identities SET declared_source = ''; DELETE FROM called_agent_by; DELETE FROM source_loads;
+			INSERT INTO identities (id) VALUES ('claimed:` + planner + `')`)
+		known := func() bool {
+			t.Helper()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !slices.ContainsFunc(runDetectors(g), func(a model.Alert) bool { return a.Detector == "claimed_agent_unknown" })
+		}
+		if got := known(); got != c.before {
+			t.Errorf("%s: known %v before, want %v", c.name, got, c.before)
+		}
+		if c.gone {
+			exec(remove)
+		} else {
+			load()
+		}
+		if got := known(); got != c.after {
+			t.Errorf("%s: known %v after, want %v", c.name, got, c.after)
+		}
+	}
+}
