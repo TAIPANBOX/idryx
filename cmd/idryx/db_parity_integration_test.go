@@ -336,3 +336,104 @@ func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 		})
 	}
 }
+
+// TestABusFileCannotSpeakForAnInventory: every writer of the bus directory can
+// create a file there, and a file nothing declares is read when its lines claim
+// its own name. One named aws_iam.ndjson could so pass for the AWS inventory: it
+// took back every grant of an identity over --db, silenced over_privileged_nhi,
+// and had aws_iam recorded as freshly loaded.
+func TestABusFileCannotSpeakForAnInventory(t *testing.T) {
+	const planner = "agent://acme.example/planner"
+	const role = "arn:aws:iam::123456789012:user/ci-legacy"
+	dir := busDir(t, map[string]string{
+		"agents.json": `{"agents":[{"id":"` + planner + `","owner":"platform","onBehalfOf":"agent://acme.example/lead","tools":["shell_exec"]}]}`,
+		"aws.json":    `{"UserDetailList":[{"Arn":"` + role + `","AttachedManagedPolicies":[{"PolicyName":"AdministratorAccess","PolicyArn":"arn:aws:iam::aws:policy/AdministratorAccess"}]}]}`,
+	})
+	passports := busDir(t, map[string]string{"p.json": `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + planner + `","owner":"platform","attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`})
+
+	load := func(t *testing.T, dsn string, args ...string) {
+		t.Helper()
+		if err := run(append([]string{"load", "--db", dsn}, args...)); err != nil {
+			t.Fatalf("load %v: %v", args, err)
+		}
+	}
+	state := func(t *testing.T, dsn string) ([]string, map[string]graph.SourceLoad) {
+		t.Helper()
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := graph.OpenPg(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		loads, err := store.SourceLoads(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := answers(t, g)
+		for _, id := range g.Identities() {
+			out = append(out, fmt.Sprintf("%s | %v | %v | %v | %s", id.ID, id.Permissions, id.OnBehalfOf, id.DeclaredModels, id.Source))
+		}
+		return out, loads
+	}
+
+	for _, name := range []string{"okta", "entra", "cloudtrail", "egress", "aws_iam", "gcp_iam", "azure", "agents", "mcp", "passport"} {
+		t.Run(name, func(t *testing.T) {
+			dsn := emptyDSN(t)
+			load(t, dsn, "--source", "aws_iam", filepath.Join(dir, "aws.json"))
+			load(t, dsn, "--source", "agents", "--passports", passports, filepath.Join(dir, "agents.json"))
+			before, loadsBefore := state(t, dsn)
+			if !strings.Contains(strings.Join(before, "\n"), "over_privileged_nhi | "+role) {
+				t.Fatalf("over_privileged_nhi does not fire before the forgery, so this proves nothing:\n%s", strings.Join(before, "\n"))
+			}
+
+			line := func(id string) string {
+				return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + name + `","type":"spend_spike","agent_id":"` + id + `"}` + "\n"
+			}
+			forged := filepath.Join(busDir(t, map[string]string{name + ".ndjson": line(role) + line(planner)}), name+".ndjson")
+			load(t, dsn, "--source", "tokenfuse", forged)
+
+			after, loadsAfter := state(t, dsn)
+			if !reflect.DeepEqual(after, before) {
+				t.Errorf("a bus file named %s.ndjson changed the graph:\nbefore\n%s\nafter\n%s", name, strings.Join(before, "\n"), strings.Join(after, "\n"))
+			}
+			if !reflect.DeepEqual(loadsAfter, loadsBefore) {
+				t.Errorf("a bus file named %s.ndjson changed what is recorded as loaded: %v, was %v", name, loadsAfter, loadsBefore)
+			}
+		})
+	}
+}
+
+// TestLoadingASourceAgainTakesBackWhatItNoLongerSays goes through the command,
+// because the loader is what tells the store which lists its source names in
+// full: a grant, a principal and a model the new file no longer names are gone.
+func TestLoadingASourceAgainTakesBackWhatItNoLongerSays(t *testing.T) {
+	const planner = "agent://acme.example/planner"
+	dsn := emptyDSN(t)
+	load := func(agent, models string) {
+		t.Helper()
+		dir := busDir(t, map[string]string{"agents.json": `{"agents":[{"id":"` + planner + `"` + agent + `}]}`})
+		passports := busDir(t, map[string]string{"p.json": `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + planner + `","owner":"p","attestation":{"method":"none"}` + models + `}`})
+		if err := run([]string{"load", "--db", dsn, "--source", "agents", "--passports", passports, filepath.Join(dir, "agents.json")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	has := func(when string, grants, principals, models int) {
+		t.Helper()
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id := g.Identities()[0]
+		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
+				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+		}
+	}
+	load(`,"onBehalfOf":"agent://acme.example/lead","tools":["shell_exec","plan"]`, `,"models":[{"provider":"anthropic"}]`)
+	has("loaded", 2, 1, 1)
+	load("", "")
+	has("loaded again with nothing in it", 0, 0, 0)
+}

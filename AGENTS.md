@@ -687,6 +687,18 @@ an absent invariant.
     `Report.UnknownStream`, and the file is named on stderr; a line in it
     claiming any other source is refused like any other.
 
+    **One set of names is never on the bus**, `@decided 2026-12-29`: the sources
+    idryx reads by a loader of their own (inventories, logs, the passport),
+    listed once in `stream.offBus`. `Check` answers `Foreign` for them in every
+    file, the one of that name included, and `IDRYX_STREAMS` refuses to declare
+    them. An undeclared `aws_iam.ndjson` used to be read as `aws_iam`: over `--db`
+    it erased every grant of an identity, and `passport.ndjson` made an agent
+    look declared in the AI inventory. A new connector's name goes into `offBus`;
+    `TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt` reads the names out of
+    `parseInventory`, `parseSource` and the `--source` help, and fails until it
+    does. heraldyx's copy of the table grants nothing by these names and does not
+    have the rule.
+
     **What it does not cover.** A writer that is compromised in its own uid can
     still forge its own stream; only signing closes that. A process that
     creates `wardryx.ndjson` before wardryx does, and writes `source: wardryx`
@@ -695,8 +707,8 @@ an absent invariant.
     by checking the owning uid of each stream file, neither of which is done
     here. The table is a copy that idryx and heraldyx each carry (agent-stack-go
     is the shared module, and moving it there is a release of that module), and
-    nothing holds the two equal. `idryx load` reaches the same door and is not
-    covered by an integration test against Postgres here.
+    nothing holds the two equal. `idryx load` reaches the same door
+    (`TestABusFileCannotSpeakForAnInventory`, invariant 21).
     *(test: `TestALineClaimingAnotherSourceIsNotIngestedAsThatSource`,
     `TestARefusalIsReportedAndNeverFatal`, `TestAGlobAppliesTheRuleFileByFile`,
     `TestADeclaredMultiSourceFileIsIngestedWhole`,
@@ -704,7 +716,10 @@ an absent invariant.
     `TestACoTenantsDemoFileIsRefusedByDefault`,
     `TestAnUnknownStreamIsIngestedAndNamedNotTrustedInSilence`,
     `TestHostileLinesAreUnchangedAndAHostileClaimStaysOnOneLine`,
-    `TestARefusedLineStillTakesPartInTheChainVerdict`, all in
+    `TestARefusedLineStillTakesPartInTheChainVerdict`,
+    `TestABusFileCannotCarryTheNameOfASourceThatIsNotOnTheBus`,
+    `TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad`,
+    `TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt`, all in
     `cmd/idryx/source_test.go`, and `TestLoadRefusesAForeignSourceAndCountsIt`
     in `internal/ingest/tokenfuse`; scenarios:
     `features/source-must-match-its-stream.feature`, each bound to a named test
@@ -817,11 +832,13 @@ an absent invariant.
     **Sources are loaded one at a time and merge as they do in memory.** A list
     a source did not report is left as another source reported it; a source
     loaded again replaces what it said itself, so a removed grant goes away. An
-    empty list means "none" only from a source that lists them: grants from the
-    inventories in `takesBackGrants`, the chain from `agents` (and only a chain
-    it named, `on_behalf_of.source`), models from the passport. A new connector
-    that reports grants goes into `takesBackGrants`; left out, its removed grants
-    stay, which is visible.
+    empty list means "none" only from a source that lists them: grants from an
+    inventory, the chain from `agents` (and only a chain it named,
+    `on_behalf_of.source`), models from the passport. **The loader says so,
+    through the `Lists` argument of `IngestIdentities`, and never the record**:
+    `@decided 2026-12-29`, because the source of a bus event is a name the writer
+    of the file picks. A bus load passes the empty `Lists`. Do not decide it from
+    `id.Source`; `TestPgARecordCannotClaimTheRightToEraseAList` fails if you do.
 
     **`source_loads` names what was read to its end, not what was asked for, and
     how much of it was refused.** `@decided 2026-12-29`: a partly accepted source
@@ -842,6 +859,16 @@ an absent invariant.
     one inventory source that name the same identity merge in memory, and over
     `--db` the later one replaces the earlier, because that is what loading a
     source again means. `privileged` and `shadow` are never taken back by a load.
+    **An agent has one delegation chain, and the last source that named one
+    wins**, in both stores alike. So a bus event that names a principal hides the
+    one the agent inventory declares: with an admin principal in the inventory
+    and `user://ann` on the bus, `excessive_agency` fires or not by which was
+    loaded last. A chain from the bus goes away only when another one replaces
+    it, since an event with no chain speaks for one request. Neither side may
+    simply win: the declared chain and the one seen in operation are two facts,
+    and dropping either hides an admin. The way out is to keep a chain per source
+    and let `WalkDelegationChain` walk all of them, which changes what every
+    detector that reads a chain counts.
     *(test: `TestPgSnapshotKeepsEverythingADetectorReads`,
     `TestPgKeepsEventsThatDifferInOneField`,
     `TestPgUpgradeFrom142KeepsRowsAndInventsNoSource`,
@@ -849,11 +876,13 @@ an absent invariant.
     `TestPgAnInstanceWaitsForAnothersMigration`, `TestPgSnapshotIsOneMoment`,
     `TestPgSourcesLoadedInTurnMergeAsInMemory`,
     `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
+    `TestPgARecordCannotClaimTheRightToEraseAList`,
     `TestPgSourceLoadsKeepsTheLatestLoadOfEach`
-    (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres` and
-    `TestLoadRecordsWhichSourcesItRead` (`cmd/idryx`), in CI's `integration` job;
+    (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres`,
+    `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
+    `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 54 named mutants, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 65 named mutants, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 

@@ -54,6 +54,12 @@ Feature: A graph kept in Postgres gives the same answers as the files it was loa
     Then that is gone, and what the other sources said is still there
   # @test:TestPgAReloadTakesBackOnlyWhatItsSourceSaid
 
+  Scenario: a file on the bus cannot take back what an inventory said
+    Given an identity whose grants, principal and models came from an inventory and a passport
+    When a bus file named after an inventory, a log or the passport, whose lines claim that name, is loaded
+    Then the identity and the findings about it are unchanged, and no load of that name is recorded
+  # @test:TestABusFileCannotSpeakForAnInventory
+
   Scenario: a graph read during a load is not half of it
     Given a load that commits while the graph is being read
     When the graph is returned

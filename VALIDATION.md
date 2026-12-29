@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 54 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 65 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -656,6 +656,15 @@ then the bus and egress: `over_privileged_nhi` and `undeclared_llm` answered onl
 `--db`. A load now takes back only what its own source can list. Four sources of one agent, loaded in
 each of the 24 orders, give the identity the in-memory graph holds
 (`TestPgSourcesLoadedInTurnMergeAsInMemory`).
+
+**A name on the bus is not a right.** Which source may take a list back was first decided by the
+source inside the record, which on the bus is a name its writer picks. @measured on that tree
+(`TestABusFileCannotSpeakForAnInventory`, Postgres 18.3): one line in `aws_iam.ndjson` that claimed
+`aws_iam`, loaded as a bus file after the AWS inventory, erased the administrator grant,
+`over_privileged_nhi` went silent, and `aws_iam` was recorded as freshly loaded. The same held for
+`agents`, `mcp`, `gcp_iam`, `azure` and `passport`. The loader now states the right, and the bus
+refuses the names. In memory nothing could be erased, but a `passport.ndjson` made an agent look
+declared; the same refusal closes it.
 
 **The migration lock is tested without a race.** The test that starts six instances at once was red
 20 times of 20 on Postgres 18.3 with the lock removed, all of them on the empty database: starting

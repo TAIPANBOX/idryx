@@ -605,6 +605,11 @@ func reportStreams(source, pathOrGlob string, rep tokenfuse.Report) {
 				fmt.Fprintf(os.Stderr, "idryx:   ... and %d more pair(s)\n", len(rep.Foreign)-maxReportedBreaks)
 				break
 			}
+			if stream.OffBus(f.Claimed) {
+				fmt.Fprintf(os.Stderr, "idryx:   %s claims %s %d time(s), which is not a source of the bus: idryx reads it by a loader of its own, and no bus file may carry it\n",
+					clipped(filepath.Base(f.File)), clipped(f.Claimed), f.Count)
+				continue
+			}
 			fmt.Fprintf(os.Stderr, "idryx:   %s claims %s %d time(s); it may carry %s.%s\n",
 				clipped(filepath.Base(f.File)), clipped(f.Claimed), f.Count, strings.Join(quoteAll(f.Allowed), ", "),
 				declareHint(f.Stem, f.Claimed))
@@ -1272,7 +1277,8 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		if err := store.IngestIdentities(context.Background(), ids); err != nil {
+		// A bus file may take back nothing, whatever its lines call themselves.
+		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{}); err != nil {
 			return err
 		}
 		if err := store.Ingest(context.Background(), events, privSet); err != nil {
@@ -1312,7 +1318,7 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		if err := store.IngestIdentities(context.Background(), ids); err != nil {
+		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Grants: true, Chain: *source == "agents"}); err != nil {
 			return err
 		}
 		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
@@ -1408,7 +1414,7 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	if err != nil {
 		return fmt.Errorf("load passports: %w", err)
 	}
-	if err := store.IngestIdentities(context.Background(), ids); err != nil {
+	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {
 		return err
 	}
 	// A directory with no passport in it was read; one whose every passport was

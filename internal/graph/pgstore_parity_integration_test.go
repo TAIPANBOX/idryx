@@ -165,7 +165,7 @@ func TestPgSnapshotKeepsEverythingADetectorReads(t *testing.T) {
 	for _, e := range events {
 		mem.AddEvent(e)
 	}
-	if err := s.IngestIdentities(ctx, []model.Identity{id}); err != nil {
+	if err := s.IngestIdentities(ctx, []model.Identity{id}, everyList); err != nil {
 		t.Fatalf("ingest identities: %v", err)
 	}
 	if err := s.Ingest(ctx, events, nil); err != nil {
@@ -640,6 +640,33 @@ func reports() map[string]model.Identity {
 	}
 }
 
+// listedBy is what the loader of each of those sources may take back. A source of
+// the bus is not in it: its loader may take back nothing.
+var listedBy = map[string]Lists{"agents": {Grants: true, Chain: true}, "passport": {Models: true}}
+
+// TestPgARecordCannotClaimTheRightToEraseAList: the source inside a record is a
+// name its writer chose. Whether an empty list means "none" is for the loader
+// to say, so a record that calls itself an inventory takes back nothing.
+func TestPgARecordCannotClaimTheRightToEraseAList(t *testing.T) {
+	s := testDB(t)
+	ctx := context.Background()
+	for _, source := range []string{"agents", "passport"} {
+		if err := s.IngestIdentities(ctx, []model.Identity{reports()[source]}, listedBy[source]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, claim := range []string{"agents", "mcp", "aws_iam", "gcp_iam", "azure", "passport"} {
+		if err := s.IngestIdentities(ctx, []model.Identity{{ID: "agent://x/bot", Source: claim}}, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+		id := snapshotIdentities(t, s)[0]
+		if len(id.Permissions) != 3 || len(id.OnBehalfOf) != 1 || len(id.DeclaredModels) != 2 {
+			t.Errorf("after a record that calls itself %s: %d grants, %d principals, %d models, want 3, 1 and 2",
+				claim, len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels))
+		}
+	}
+}
+
 // TestPgSourcesLoadedInTurnMergeAsInMemory loads the four in every order, one
 // load each, as "idryx load" does. A load used to replace the grants, the chain
 // and the declared models with its own, so a bus load after the inventory
@@ -665,7 +692,7 @@ func TestPgSourcesLoadedInTurnMergeAsInMemory(t *testing.T) {
 			s, mem := testDB(t), New(nil)
 			for _, source := range order {
 				mem.AddIdentity(reports()[source])
-				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}); err != nil {
+				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}, listedBy[source]); err != nil {
 					t.Fatalf("load %s: %v", source, err)
 				}
 			}
@@ -694,7 +721,7 @@ func TestPgOneLoadMergesTheIdentityItNamesTwice(t *testing.T) {
 	for _, id := range twice {
 		mem.AddIdentity(id)
 	}
-	if err := s.IngestIdentities(context.Background(), twice); err != nil {
+	if err := s.IngestIdentities(context.Background(), twice, listedBy["agents"]); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := snapshotIdentities(t, s), comparable(mem); !reflect.DeepEqual(got, want) {
@@ -708,7 +735,7 @@ func TestPgOneLoadMergesTheIdentityItNamesTwice(t *testing.T) {
 func TestPgAReloadTakesBackOnlyWhatItsSourceSaid(t *testing.T) {
 	load := func(s *PgStore, id model.Identity) {
 		t.Helper()
-		if err := s.IngestIdentities(context.Background(), []model.Identity{id}); err != nil {
+		if err := s.IngestIdentities(context.Background(), []model.Identity{id}, listedBy[id.Source]); err != nil {
 			t.Fatal(err)
 		}
 	}

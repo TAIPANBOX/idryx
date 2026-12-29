@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-525-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-529-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -598,7 +598,10 @@ planes) is not built in, because any co-tenant could create it: declare it with
 the demo. A line that claims anything else is not put in the graph: no
 identity, no event, and a stderr line says how many and which file claimed what.
 It never stops the load. A file whose name nothing declares is ingested when its
-lines claim the file's own name, and stderr names the stream.
+lines claim the file's own name, and stderr names the stream. The names of what
+is not read from the bus (`okta`, `entra`, `cloudtrail`, `egress`, `aws_iam`,
+`gcp_iam`, `azure`, `agents`, `mcp`, `passport`) are never accepted in a bus file,
+declared or not.
 
 If your files are laid out differently, say what each may carry:
 

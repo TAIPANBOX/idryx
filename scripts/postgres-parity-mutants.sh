@@ -46,6 +46,9 @@ TAKEBACK = "TestPgAReloadTakesBackOnlyWhatItsSourceSaid"
 LATEST = "TestPgSourceLoadsKeepsTheLatestLoadOfEach"
 SAME = "TestEveryDetectorAnswersTheSameOverPostgres"
 RECORDS = "TestLoadRecordsWhichSourcesItRead"
+CLAIM = "TestPgARecordCannotClaimTheRightToEraseAList"
+FORGED = "TestABusFileCannotSpeakForAnInventory"
+AGAIN = "TestLoadingASourceAgainTakesBackWhatItNoLongerSays"
 
 M = [
  # id, what the mutant does, file, text, replacement, package, killing test
@@ -138,10 +141,10 @@ M = [
   "\t\tif err := store.RecordLoad(context.Background(), busSourcesRead(*source, rep)); err != nil {\n\t\t\treturn err\n\t\t}\n"
   "\t\tif err := store.Ingest(context.Background(), events, privSet); err != nil {", CLI, RECORDS),
  ("M40", "an inventory is recorded before it is stored", MAIN,
-  "\t\tif err := store.IngestIdentities(context.Background(), ids); err != nil {\n\t\t\treturn err\n\t\t}\n"
+  "\t\tif err := store.IngestIdentities(context.Background(), ids, graph.Lists{Grants: true, Chain: *source == \"agents\"}); err != nil {\n\t\t\treturn err\n\t\t}\n"
   "\t\tif err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {",
   "\t\tif err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {\n\t\t\treturn err\n\t\t}\n"
-  "\t\tif err := store.IngestIdentities(context.Background(), ids); err != nil {", CLI, RECORDS),
+  "\t\tif err := store.IngestIdentities(context.Background(), ids, graph.Lists{Grants: true, Chain: *source == \"agents\"}); err != nil {", CLI, RECORDS),
  ("M41", "a log is recorded before its events are stored", MAIN,
   "\tif err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {\n\t\treturn err\n\t}\n"
   "\tif err := recordFileLoad(store, *source, len(events), rep, data); err != nil {",
@@ -155,15 +158,15 @@ M = [
 
  # Sources of one identity, loaded one after another.
  ("M43", "a bus load erases the grants the inventory listed", PG,
-  "if len(id.Permissions) > 0 || takesBackGrants[id.Source] {", "if id.ID != \"\" {", CLI, SAME),
+  "if len(id.Permissions) > 0 || lists.Grants {", "if id.ID != \"\" {", CLI, SAME),
  ("M44", "a removed grant stays", PG,
-  "if len(id.Permissions) > 0 || takesBackGrants[id.Source] {", "if len(id.Permissions) > 0 {", GRAPH, TAKEBACK),
+  "if len(id.Permissions) > 0 || lists.Grants {", "if len(id.Permissions) > 0 {", GRAPH, TAKEBACK),
  ("M45", "a source with no chain erases the one another named", PG,
   "replace := len(id.OnBehalfOf) > 0", "replace := true", GRAPH, TURN),
  ("M46", "an inventory takes back the chain the bus named", PG,
-  "return owner == chainInventory || owner == \"\", err", "return true, err", GRAPH, TAKEBACK),
+  "return owner == id.Source || owner == \"\", err", "return true, err", GRAPH, TAKEBACK),
  ("M47", "a load erases the models the passport declared", PG,
-  "if len(id.DeclaredModels) > 0 || id.Source == modelsSource {", "if id.ID != \"\" {", CLI, SAME),
+  "if len(id.DeclaredModels) > 0 || lists.Models {", "if id.ID != \"\" {", CLI, SAME),
  ("M48", "one load keeps only its last word on an identity", PG,
   "identities := batch.Identities()\n",
   "identities := batch.Identities()[:0]\n\tfor i := range reported {\n\t\tidentities = append(identities, &reported[i])\n\t}\n", GRAPH, TWICE),
@@ -180,6 +183,32 @@ M = [
   "if len(ids) > 0 || rep.Files == 0 {", "if len(ids) >= 0 {", CLI, RECORDS),
  ("M54", "an empty document whose key is spelled another way is not one", REPORT,
   "strings.EqualFold(name, key)", "strings.Compare(name, key) == 0", "./internal/ingest", "TestAnEmptyDocumentIsToldFromADocumentOfAnotherKind"),
+
+ # The right to take a list back comes from the loader, never from the record.
+ ("M55", "a bus load may take lists back", MAIN,
+  "graph.Lists{})", "graph.Lists{Grants: true, Chain: true, Models: true})", CLI, SAME),
+ ("M56", "a record that calls itself an inventory erases the grants", PG,
+  "|| lists.Grants {", "|| lists.Grants || id.Source == \"aws_iam\" {", GRAPH, CLAIM),
+ ("M57", "a record that calls itself the agent inventory erases the chain", PG,
+  "if !replace && lists.Chain {", "if !replace && (lists.Chain || id.Source == \"agents\") {", GRAPH, CLAIM),
+ ("M58", "a record that calls itself a passport erases the models", PG,
+  "|| lists.Models {", "|| lists.Models || id.Source == \"passport\" {", GRAPH, CLAIM),
+ ("M59", "an inventory loaded again keeps a removed grant", MAIN,
+  "graph.Lists{Grants: true, Chain: *source == \"agents\"}", "graph.Lists{Chain: *source == \"agents\"}", CLI, AGAIN),
+ ("M60", "an inventory loaded again keeps a removed principal", MAIN,
+  "graph.Lists{Grants: true, Chain: *source == \"agents\"}", "graph.Lists{Grants: true}", CLI, AGAIN),
+ ("M61", "a passport loaded again keeps a removed model", MAIN,
+  "graph.Lists{Models: true}", "graph.Lists{}", CLI, AGAIN),
+
+ # No bus file speaks for what is not on the bus.
+ ("M62", "an undeclared bus file named after an inventory speaks for it", STREAM,
+  "if OffBus(source) {", "if OffBus(source) && source != stem {", CLI, FORGED),
+ ("M63", "an operator may declare an inventory's name for a bus file", STREAM,
+  "if OffBus(s) {", "if false {", CLI, "TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad"),
+ ("M64", "a connector's name is left open to the bus", STREAM,
+  "\"agents\": true, \"mcp\": true,", "\"agents\": true,", CLI, "TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt"),
+ ("M65", "the name spelled in another case is let through", STREAM,
+  "offBus[strings.ToLower(source)]", "offBus[source]", "./internal/ingest/stream", "TestNoStreamMayCarryASourceThatIsNotOnTheBus"),
 ]
 
 wanted = set(sys.argv[1:])

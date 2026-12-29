@@ -121,6 +121,36 @@ func TestAnUndeclaredStemIsMarkedNotTrusted(t *testing.T) {
 	}
 }
 
+// What idryx reads by a loader of its own is never spoken on the bus: not by an
+// undeclared file of that name, not in another plane's file, and not where a
+// policy was extended with it past ParseExtra.
+func TestNoStreamMayCarryASourceThatIsNotOnTheBus(t *testing.T) {
+	for name := range offBus {
+		p := Default().Extend(map[string][]string{"events": {name}, name: {name}})
+		for _, stem := range []string{name, "tokenfuse", "events"} {
+			for _, claim := range []string{name, strings.ToUpper(name)} {
+				if got := p.Check(stem, claim); got != Foreign {
+					t.Errorf("%s.ndjson carrying %s, declared: %v, want Foreign", stem, claim, got)
+				}
+				if got := Default().Check(claim, claim); got != Foreign {
+					t.Errorf("%s.ndjson carrying its own name: %v, want Foreign", claim, got)
+				}
+			}
+		}
+		if got := Default().AllowedFor(name); len(got) != 0 {
+			t.Errorf("an undeclared %s.ndjson is said to be allowed %v, want nothing", name, got)
+		}
+		if _, err := ParseExtra("events=tokenfuse|" + name); err == nil || !strings.Contains(err.Error(), "not a source of the bus") {
+			t.Errorf("a declaration of %s: %v, want a refusal that says why", name, err)
+		}
+	}
+	for _, s := range knownSources {
+		if OffBus(s) {
+			t.Errorf("%s is registered as a producer of the bus and listed as off it", s)
+		}
+	}
+}
+
 // The operator's declaration widens what a stem may carry and never narrows
 // what the table already knows.
 func TestADeclarationWidensAndNeverNarrows(t *testing.T) {

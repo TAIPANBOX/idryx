@@ -24,6 +24,8 @@
 // trusted and it is not silently dropped either: a line whose source equals
 // the stem is still read, because a new plane must not go deaf the day it is
 // deployed, and the caller is told once that the box does not know the stream.
+// The names idryx reads by other loaders are the exception (see [OffBus]): no
+// file of the bus carries them, declared or not.
 // A line in an unknown stream that claims any OTHER source is refused, which
 // is the forgery case.
 //
@@ -104,6 +106,23 @@ var exceptions = map[string][]string{
 	"tokenfuse-openai": {"tokenfuse"},
 }
 
+// offBus are the sources idryx reads by a loader of their own: inventories, logs
+// and passports. They are never on the bus, so no bus file may carry their
+// names, not one nothing declares and not one an operator declares. An
+// inventory is trusted to say an identity has no grants left, and its name in
+// source_loads says that somebody read it; a co-tenant that could speak it would
+// have both. The names are held equal to what the command line accepts by
+// TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt in cmd/idryx.
+var offBus = map[string]bool{
+	"okta": true, "entra": true, "cloudtrail": true, "egress": true,
+	"aws_iam": true, "gcp_iam": true, "azure": true, "agents": true, "mcp": true,
+	"passport": true,
+}
+
+// OffBus reports whether source is the name of something that is not read from
+// the bus. The case does not matter: a reader would not tell the two apart.
+func OffBus(source string) bool { return offBus[strings.ToLower(source)] }
+
 // Policy maps a stream stem to the sources it may carry.
 type Policy struct {
 	allowed map[string]map[string]bool
@@ -155,6 +174,9 @@ func (p Policy) Extend(extra map[string][]string) Policy {
 // Check decides one line: the stem of the file it was read from, and the
 // source it claims.
 func (p Policy) Check(stem, source string) Verdict {
+	if OffBus(source) {
+		return Foreign
+	}
 	if set, declared := p.allowed[stem]; declared {
 		if set[source] {
 			return Allowed
@@ -173,6 +195,9 @@ func (p Policy) Check(stem, source string) Verdict {
 func (p Policy) AllowedFor(stem string) []string {
 	set, declared := p.allowed[stem]
 	if !declared {
+		if OffBus(stem) {
+			return nil
+		}
 		return []string{stem}
 	}
 	out := make([]string, 0, len(set))
@@ -250,6 +275,9 @@ func ParseExtra(spec string) (map[string][]string, error) {
 			s = strings.TrimSpace(s)
 			if !name.MatchString(s) {
 				return nil, fmt.Errorf("stream declaration %q: %q is not a source name", entry, s)
+			}
+			if OffBus(s) {
+				return nil, fmt.Errorf("stream declaration %q: %q is not a source of the bus: idryx reads it by a loader of its own, and a bus file that carried it could pass for an inventory, a log or a passport", entry, s)
 			}
 			sources = append(sources, s)
 		}

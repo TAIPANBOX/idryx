@@ -73,6 +73,18 @@ Feature: An event is ingested as the source it claims only when its file may car
     Then the declaration is the only thing that changes the outcome
   # @test:TestAFileNamedEventsIsRefusedUntilItsSourcesAreDeclared
 
+  Scenario: no bus file carries the name of a source that is not on the bus
+    Given a file named after an inventory, a log or the passport, whose lines claim that name
+    When idryx loads it
+    Then nothing in it is ingested, and stderr says the name is not a source of the bus and offers no declaration
+  # @test:TestABusFileCannotCarryTheNameOfASourceThatIsNotOnTheBus
+
+  Scenario: an operator cannot declare such a name either
+    Given IDRYX_STREAMS declares events=tokenfuse|aws_iam
+    When idryx loads any bus file
+    Then the load fails with an error that names the variable, the source and the reason
+  # @test:TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad
+
   Scenario: a malformed declaration refuses the load and names the variable
     Given IDRYX_STREAMS holds an entry with no sources
     When idryx loads any bus file

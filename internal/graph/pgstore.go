@@ -153,37 +153,33 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 	return err
 }
 
-// takesBackGrants names the sources whose record of an identity lists its
-// grants. Only from one of them does an empty list mean "no grants"; from any
-// other it means the source does not know. A source missing here keeps a removed
-// grant until one that is here is loaded, which is visible. The other mistake,
-// letting a source that does not know erase them, is silent.
-var takesBackGrants = map[string]bool{
-	"agents": true, "mcp": true, "aws_iam": true, "gcp_iam": true, "azure": true,
+// Lists says which lists of an identity the source being loaded names in full,
+// so that an empty one means "none" and takes back what the source said before.
+// From any other source an empty list means it does not know, and the stored
+// one stays.
+//
+// The caller says so, because the caller chose the loader. The source inside a
+// record cannot: on the bus it is a name the writer of the file picked, and a
+// line that called itself an inventory used to erase every grant of an identity.
+// A loader that forgets to say so leaves a removed grant in place, which is
+// visible; erasing one is silent.
+type Lists struct {
+	Grants bool // the permissions: every inventory
+	Chain  bool // the delegation chain: the agent inventory
+	Models bool // the declared models: the passport
 }
 
-const (
-	// chainInventory is the one source whose record can say an identity acts
-	// for nobody. A bus event with no chain says only that this event had none.
-	chainInventory = "agents"
-	// modelsSource is the one source that declares models.
-	modelsSource = "passport"
-)
-
-// takesBackChain reports whether id, which names no principal, takes back the
-// stored chain: only the inventory can say so, and only of a chain it named
-// itself or one stored before the chain had an owner.
-func takesBackChain(ctx context.Context, tx *sql.Tx, id *model.Identity) (bool, error) {
-	if id.Source != chainInventory {
-		return false, nil
-	}
+// chainIsOwn reports whether the stored chain of id was named by id's own
+// source, or stored before a chain had an owner. Only that chain is taken back:
+// an inventory that names no principal says nothing of one the bus reported.
+func chainIsOwn(ctx context.Context, tx *sql.Tx, id *model.Identity) (bool, error) {
 	var owner string
 	err := tx.QueryRowContext(ctx,
 		`SELECT source FROM on_behalf_of WHERE identity_id = $1 ORDER BY position LIMIT 1`, id.ID).Scan(&owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
-	return owner == chainInventory || owner == "", err
+	return owner == id.Source || owner == "", err
 }
 
 // IngestIdentities writes fully-described identities and their permissions to the database.
@@ -191,14 +187,15 @@ func takesBackChain(ctx context.Context, tx *sql.Tx, id *model.Identity) (bool, 
 // Sources are loaded one at a time, and the result has to be the graph the
 // in-memory Store holds after reading them all. So a list a source did not
 // report is left as another source reported it. A source loaded again replaces
-// what it reported before, which is how a removed grant goes away.
+// what it reported before, which is how a removed grant goes away; lists says
+// what it may replace with nothing.
 //
 // To handle the recursive self-reference the delegation chain can create (an
 // agent's principal is often another agent row in the same batch), we
 // insert/upsert the base identity fields first, then write each identity's
 // on_behalf_of chain in a second pass. This avoids ordering issues if a
 // principal referenced by ID isn't inserted yet.
-func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identity) error {
+func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identity, lists Lists) error {
 	// One load may describe an identity more than once. The in-memory Store has
 	// the rules for that, so it applies them here too.
 	batch := New(nil)
@@ -242,7 +239,7 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 		}
 
 		// Delete existing permissions and insert the new ones.
-		if len(id.Permissions) > 0 || takesBackGrants[id.Source] {
+		if len(id.Permissions) > 0 || lists.Grants {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE identity_id = $1", id.ID); err != nil {
 				return fmt.Errorf("clear permissions for %q: %w", id.ID, err)
 			}
@@ -280,8 +277,8 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	// idempotent, same as the permissions handling above.
 	for _, id := range identities {
 		replace := len(id.OnBehalfOf) > 0
-		if !replace {
-			if replace, err = takesBackChain(ctx, tx, id); err != nil {
+		if !replace && lists.Chain {
+			if replace, err = chainIsOwn(ctx, tx, id); err != nil {
 				return fmt.Errorf("read on_behalf_of for %q: %w", id.ID, err)
 			}
 		}
@@ -301,7 +298,7 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 		// The Passport's declared models (SPEC §4.5), same replace-in-place
 		// treatment and same reason: a re-ingest must refresh the
 		// declaration, never append a second copy of it.
-		if len(id.DeclaredModels) > 0 || id.Source == modelsSource {
+		if len(id.DeclaredModels) > 0 || lists.Models {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM declared_models WHERE identity_id = $1", id.ID); err != nil {
 				return fmt.Errorf("clear declared_models for %q: %w", id.ID, err)
 			}
