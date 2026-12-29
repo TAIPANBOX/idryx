@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Invariant 21's mutants: each one puts back a way for the Postgres graph to
-# answer differently from the in-memory one, and each must be caught by the test
+# The mutants of invariants 21 and 22: each one puts back a way for the Postgres
+# graph to answer differently from the in-memory one, or for one source's
+# delegation chain to hide another's, and each must be caught by the test
 # named beside it, failing on its assertions. A build failure or a panic does not
 # count. The named tests run first against the unchanged tree and must pass there,
 # so a red result means the mutant and not the tree.
@@ -33,7 +34,11 @@ MAIN = "cmd/idryx/main.go"
 BUS = "internal/ingest/tokenfuse/tokenfuse.go"
 REPORT = "internal/ingest/report.go"
 STREAM = "internal/ingest/stream/stream.go"
+WALK = "internal/graph/delegation.go"
+AGENCY = "internal/detect/detectors/excessive_agency.go"
+MODEL = "internal/model/identity.go"
 GRAPH, CLI = "./internal/graph", "./cmd/idryx"
+DETECT, TOKENFUSE = "./internal/detect/detectors", "./internal/ingest/tokenfuse"
 
 KEEPS = "TestPgSnapshotKeepsEverythingADetectorReads"
 ONE = "TestPgKeepsEventsThatDifferInOneField"
@@ -49,6 +54,13 @@ RECORDS = "TestLoadRecordsWhichSourcesItRead"
 CLAIM = "TestPgARecordCannotClaimTheRightToEraseAList"
 FORGED = "TestABusFileCannotSpeakForAnInventory"
 AGAIN = "TestLoadingASourceAgainTakesBackWhatItNoLongerSays"
+OWN = "TestEachSourceKeepsItsOwnChain"
+UNOWNED = "TestPgAChainWithNoRecordedSourceIsKeptAndCounted"
+NEVER = "TestAnotherSourceNeverTakesFromAWalk"
+DEPTH = "TestDepthIsOfOneChain"
+HOPS = "TestDelegationSourcesNamesEveryHopOfTheWay"
+ADMIN = "TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays"
+PRODUCERS = "TestEveryProducersChainIsRead"
 
 M = [
  # id, what the mutant does, file, text, replacement, package, killing test
@@ -161,10 +173,10 @@ M = [
   "if len(id.Permissions) > 0 || lists.Grants {", "if id.ID != \"\" {", CLI, SAME),
  ("M44", "a removed grant stays", PG,
   "if len(id.Permissions) > 0 || lists.Grants {", "if len(id.Permissions) > 0 {", GRAPH, TAKEBACK),
- ("M45", "a source with no chain erases the one another named", PG,
-  "replace := len(id.OnBehalfOf) > 0", "replace := true", GRAPH, TURN),
- ("M46", "an inventory takes back the chain the bus named", PG,
-  "return owner == id.Source || owner == \"\", err", "return true, err", GRAPH, TAKEBACK),
+ ("M45", "a source that names a chain erases the one another named", PG,
+  "WHERE identity_id = $1 AND source = $2\"", "WHERE identity_id = $1 AND (source = $2 OR source <> '')\"", GRAPH, TURN),
+ ("M46", "an inventory takes back a chain nobody is recorded for", PG,
+  "WHERE identity_id = $1 AND source = $2\"", "WHERE identity_id = $1 AND source IN ($2, '')\"", GRAPH, UNOWNED),
  ("M47", "a load erases the models the passport declared", PG,
   "if len(id.DeclaredModels) > 0 || lists.Models {", "if id.ID != \"\" {", CLI, SAME),
  ("M48", "one load keeps only its last word on an identity", PG,
@@ -190,7 +202,7 @@ M = [
  ("M56", "a record that calls itself an inventory erases the grants", PG,
   "|| lists.Grants {", "|| lists.Grants || id.Source == \"aws_iam\" {", GRAPH, CLAIM),
  ("M57", "a record that calls itself the agent inventory erases the chain", PG,
-  "if !replace && lists.Chain {", "if !replace && (lists.Chain || id.Source == \"agents\") {", GRAPH, CLAIM),
+  "if lists.Chain {", "if lists.Chain || id.Source == \"agents\" {", GRAPH, CLAIM),
  ("M58", "a record that calls itself a passport erases the models", PG,
   "|| lists.Models {", "|| lists.Models || id.Source == \"passport\" {", GRAPH, CLAIM),
  ("M59", "an inventory loaded again keeps a removed grant", MAIN,
@@ -209,6 +221,68 @@ M = [
   "\"agents\": true, \"mcp\": true,", "\"agents\": true,", CLI, "TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt"),
  ("M65", "the name spelled in another case is let through", STREAM,
   "offBus[strings.ToLower(source)]", "offBus[source]", "./internal/ingest/stream", "TestNoStreamMayCarryASourceThatIsNotOnTheBus"),
+
+ # A delegation chain per source, in both stores.
+ ("M66", "an inventory that names nobody keeps the principal it named", PG,
+  "if lists.Chain {", "if false && lists.Chain {", GRAPH, TAKEBACK),
+ ("M67", "in memory a source replaces another's chain", WALK,
+  "if i < len(id.OnBehalfOf) && id.OnBehalfOf[i].Source == source {", "if i < len(id.OnBehalfOf) {", GRAPH, OWN),
+ ("M68", "chains stand in the order they were loaded", WALK,
+  "return id.OnBehalfOf[i].Source >= source", "return id.OnBehalfOf[i].Source == source", GRAPH, OWN),
+ ("M69", "the chains of two sources come back as one of nobody's", PG,
+  "SELECT identity_id, source, principal FROM", "SELECT identity_id, '', principal FROM", GRAPH, KEEPS),
+ ("M70", "a chain comes back in another order", PG,
+  "ORDER BY identity_id, source, position", "ORDER BY identity_id, source, position DESC", GRAPH, KEEPS),
+ ("M71", "an upgrade leaves room for one chain only", SQL,
+  "array_length(conkey, 1) = 2", "array_length(conkey, 1) = 9", GRAPH, UNOWNED),
+ ("M72", "chains with no recorded source are not counted", PG,
+  "FROM on_behalf_of WHERE source = ''`", "FROM on_behalf_of WHERE source = '-'`", GRAPH, UNOWNED),
+ ("M73", "a load says nothing of chains with no recorded source", MAIN,
+  "\tif n > 0 {\n\t\tfmt.Fprintf(os.Stderr, \"idryx: %d identity(ies)", "\tif n < 0 {\n\t\tfmt.Fprintf(os.Stderr, \"idryx: %d identity(ies)", CLI, "TestLoadSaysWhichChainsNobodyOwns"),
+
+ # The walk over all of them.
+ ("M74", "past the first hop only one source is followed", WALK,
+  "\t\t\tadd(node.OnBehalfOf)", "\t\t\tadd(node.OnBehalfOf[:min(1, len(node.OnBehalfOf))])", GRAPH, NEVER),
+ ("M75", "only one source of the identity itself is followed", WALK,
+  "reach(index, start, \"\", chainsOf(index, start))", "reach(index, start, \"\", chainsOf(index, start)[:min(1, len(chainsOf(index, start)))])", GRAPH, NEVER),
+ ("M76", "the walk stops at the principals a chain names", WALK,
+  "if node, ok := index[out[i]]; ok && out[i] != end {", "if node, ok := index[out[i]]; ok && out[i] != end && i < 0 {", GRAPH, NEVER),
+ ("M77", "depth counts what two sources name as one chain", WALK,
+  "reach(index, start, \"\", []model.Chain{c})", "reach(index, start, \"\", append([]model.Chain{c}, chainsOf(index, start)...))", GRAPH, DEPTH),
+ ("M78", "depth is of any chain, wherever it leads", WALK,
+  "(only == nil || slices.ContainsFunc(line, only))", "(only == nil || slices.ContainsFunc(line, only) || true)", GRAPH, DEPTH),
+ ("M79", "a source further up the way is not named", WALK,
+  "back = append(back, c.by)", "_ = c.by", GRAPH, HOPS),
+ ("M80", "a source past the target is named", WALK,
+  "if id == target {", "if id == target && id == start {", GRAPH, HOPS),
+ ("M81", "a plain grant nearer by hides an admin one of the same name", WALK,
+  "case p.Admin && !out[i].Admin:", "case false && p.Admin && !out[i].Admin:", GRAPH, "TestBlastRadiusDedupesByName"),
+
+ # What reads it.
+ ("M82", "a finding names the nearest admin only", AGENCY,
+  "if i == maxAdminsNamed {", "if i == 1 {", DETECT, "TestEveryAdminReachedIsNamed"),
+ ("M83", "a chain that leads to no admin raises the severity", AGENCY,
+  "graph.DepthSources(index, id.ID, isAdmin)", "graph.DepthSources(index, id.ID, nil)", DETECT, ADMIN),
+ ("M84", "the Agent-BOM calls the number of principals a depth", "internal/bom/bom.go",
+  "graph.DelegationDepth(index, id.ID, nil)", "len(chain) - 1", "./internal/bom", "TestBuildTakesEverySourcesChain"),
+ ("M85", "a principal from the bus is written into Terraform as it came", "internal/remediation/remediate.go",
+  "delegates from %q (named by", "delegates from %s (named by", "./internal/remediation", "TestRotationNamesEachSourcesPrincipal"),
+ ("M86", "the one list of principals loses its order", MODEL,
+  "slices.Reverse(out)", "slices.Reverse(out[:0])", "./internal/server", "TestIdentitiesKeepOneListAndAddEachSources"),
+
+ # The bus, where one agent is described by many events, producers and files.
+ ("M87", "in one file the first producer's chain stands for all", BUS,
+  "chainKey{env.AgentID, env.Source}", "chainKey{env.AgentID, \"\"}", TOKENFUSE, PRODUCERS),
+ ("M88", "a producer whose first event names nobody has no chain", BUS,
+  "len(env.OnBehalfOf) > 0 && !seenChains[by]", "!seenChains[by]", TOKENFUSE, PRODUCERS),
+ ("M89", "in a glob a later file's chain is dropped", BUS,
+  "if !slices.ContainsFunc(", "if false && !slices.ContainsFunc(", TOKENFUSE, PRODUCERS),
+ ("M90", "keyryx's custody stream is refused", STREAM,
+  "\"keyryx-custody\":   {\"keyryx\"},", "\"keyryx-custody\":   {},", TOKENFUSE, "TestKeyryxIsHeardFromBothItsStreams"),
+ ("M91", "a source reached only through the target is named", WALK,
+  "reach(index, start, target, chainsOf(index, start))", "reach(index, start, \"\"+target[:0], chainsOf(index, start))", GRAPH, HOPS),
+ ("M92", "the source that raised the severity is not named", AGENCY,
+  "if !slices.Contains(sources, s) {", "if false && !slices.Contains(sources, s) {", DETECT, "TestTheSourceThatRaisedTheSeverityIsNamed"),
 ]
 
 wanted = set(sys.argv[1:])

@@ -56,17 +56,34 @@ CREATE TABLE IF NOT EXISTS declared_models (
 -- table. Principals are opaque strings (agent://, user://, or legacy plain
 -- IDs) that may not (yet) have their own identities row, so this table
 -- intentionally has no FK on principal — only on the owning identity.
+--
+-- One chain per source that named one. source is empty for a chain written
+-- before the column existed: nobody can say whose it is, so it is kept beside
+-- the others and no load replaces it.
 CREATE TABLE IF NOT EXISTS on_behalf_of (
     identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL DEFAULT '',
     position    INT  NOT NULL,
     principal   TEXT NOT NULL,
-    PRIMARY KEY (identity_id, position)
+    PRIMARY KEY (identity_id, source, position)
 );
 
--- Which source named the chain, so that an inventory loaded again without one
--- takes back the chain it named and never one the bus reported. Empty for a
--- chain written before this column existed.
+-- Earlier releases had no source, and then a source outside the key: one chain
+-- per identity, the last source to name one replacing the others. Release 1.4.3
+-- and earlier still start on the wider key and load into it, since they never
+-- insert ON CONFLICT here; what they load replaces every source's chain.
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+DO $$
+DECLARE
+    narrow TEXT;
+BEGIN
+    SELECT conname INTO narrow FROM pg_constraint
+    WHERE conrelid = 'on_behalf_of'::regclass AND contype = 'p' AND array_length(conkey, 1) = 2;
+    IF narrow IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE on_behalf_of DROP CONSTRAINT %I', narrow);
+        ALTER TABLE on_behalf_of ADD PRIMARY KEY (identity_id, source, position);
+    END IF;
+END $$;
 
 -- Backfill: a legacy single-hop on_behalf_of value is exactly a chain of
 -- length one, i.e. position 0. Guarded on the old column still existing so
@@ -85,7 +102,7 @@ BEGIN
         INSERT INTO on_behalf_of (identity_id, position, principal)
         SELECT id, 0, on_behalf_of FROM identities
         WHERE on_behalf_of IS NOT NULL AND on_behalf_of <> ''
-        ON CONFLICT (identity_id, position) DO NOTHING;
+        ON CONFLICT (identity_id, source, position) DO NOTHING;
     END IF;
 END $$;
 

@@ -90,9 +90,9 @@ var spendEventTypes = map[model.EventType]bool{
 // Corroborating facts (each contributes at most one to the count, order
 // fixed for a deterministic summary):
 //  1. privileged/admin permission present: id.Privileged || id.HasAdmin()
-//  2. delegation chain length >= 2 (graph.WalkDelegationChain(id) has more
-//     than the identity itself): the agent is acting on behalf of at least
-//     one principal, not autonomous
+//  2. delegation depth >= 1 (graph.DelegationDepth): the agent is acting on
+//     behalf of at least one principal, on the word of any source, not
+//     autonomous. It is one fact however many sources name one
 //  3. unattested identity: Attestation is "" or "none" (agent-passport SPEC
 //     §4.3 — "none" is the honest default, but still worth flagging on an
 //     agent already showing a spend incident)
@@ -130,7 +130,11 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			continue
 		}
 
-		chain := graph.WalkDelegationChain(index, id.ID)
+		depth := graph.DelegationDepth(index, id.ID, nil)
+		delegation := fmt.Sprintf("delegation depth %d", depth)
+		if depth > 0 {
+			delegation += " (named by " + namedBy(graph.DelegationSources(index, id.ID, "")) + ")"
+		}
 		blast := graph.BlastRadius(index, id.ID)
 		unattested := id.Attestation == "" || id.Attestation == "none"
 
@@ -140,9 +144,9 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			facts++
 			reasons = append(reasons, "privileged")
 		}
-		if len(chain) >= 2 {
+		if depth >= 1 {
 			facts++
-			reasons = append(reasons, fmt.Sprintf("delegation depth %d", len(chain)-1))
+			reasons = append(reasons, fmt.Sprintf("delegation depth %d", depth))
 		}
 		if unattested {
 			facts++
@@ -191,8 +195,8 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			Severity:   sev,
 			Time:       now(),
 			Summary: fmt.Sprintf(
-				"agent spend incident: %s; delegation depth %d; attestation=%s; blast radius %d permission(s); corroborating: %s",
-				formatEventCounts(counts), len(chain)-1, attestationLabel(id.Attestation), len(blast), strings.Join(reasons, ", ")),
+				"agent spend incident: %s; %s; attestation=%s; blast radius %d permission(s); corroborating: %s",
+				formatEventCounts(counts), delegation, attestationLabel(id.Attestation), len(blast), strings.Join(reasons, ", ")),
 		})
 	}
 	// g.Identities() is documented to return identities sorted by ID for

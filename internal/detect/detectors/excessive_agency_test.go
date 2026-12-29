@@ -1,6 +1,8 @@
 package detectors
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -22,21 +24,21 @@ func agentGraph() *graph.Store {
 	// agent one hop from admin -> high
 	g.AddIdentity(model.Identity{
 		ID: "agent:direct", Type: model.IdentityAgent, Source: "agents",
-		OnBehalfOf: []string{"role:admin"}, Owner: "x",
+		OnBehalfOf: model.ChainFrom("agents", "role:admin"), Owner: "x",
 	})
 	// agent two hops from admin via a sub-agent -> critical
 	g.AddIdentity(model.Identity{
 		ID: "agent:sub", Type: model.IdentityAgent, Source: "agents",
-		OnBehalfOf: []string{"role:admin"}, Owner: "x",
+		OnBehalfOf: model.ChainFrom("agents", "role:admin"), Owner: "x",
 	})
 	g.AddIdentity(model.Identity{
 		ID: "agent:deep", Type: model.IdentityAgent, Source: "agents",
-		OnBehalfOf: []string{"agent:sub"}, Owner: "x",
+		OnBehalfOf: model.ChainFrom("agents", "agent:sub"), Owner: "x",
 	})
 	// agent that only reaches a reader -> no alert
 	g.AddIdentity(model.Identity{
 		ID: "agent:safe", Type: model.IdentityAgent, Source: "agents",
-		OnBehalfOf: []string{"role:reader"}, Owner: "x",
+		OnBehalfOf: model.ChainFrom("agents", "role:reader"), Owner: "x",
 	})
 	// agent whose OnBehalfOf already carries a full flattened chain (as an
 	// event source that never truncates would produce, agent-passport SPEC
@@ -44,7 +46,7 @@ func agentGraph() *graph.Store {
 	// reachable even though it isn't the last (immediate) hop.
 	g.AddIdentity(model.Identity{
 		ID: "agent:flat-chain", Type: model.IdentityAgent, Source: "tokenfuse",
-		OnBehalfOf: []string{"role:admin", "role:reader"}, Owner: "x",
+		OnBehalfOf: model.ChainFrom("agents", "role:admin", "role:reader"), Owner: "x",
 	})
 	return g
 }
@@ -125,5 +127,93 @@ func TestDelegationChainFlattenedArray(t *testing.T) {
 	}
 	if !admin {
 		t.Error("agent:flat-chain effective permissions should include admin from the root of its own chain")
+	}
+}
+
+// acting is agentGraph with one more agent, acting for whoever each source says,
+// loaded in the order given.
+func acting(chains ...model.Chain) *graph.Store {
+	g := agentGraph()
+	for _, c := range chains {
+		g.AddIdentity(model.Identity{ID: "agent:both", Type: model.IdentityAgent, Source: c.Source, OnBehalfOf: []model.Chain{c}})
+	}
+	return g
+}
+
+// TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays: with one chain per agent
+// the last source to name one hid the other's, so whether an agent that acts for
+// an admin was found depended on which file was read last.
+func TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays(t *testing.T) {
+	withFixedNow(t)
+	admin := func(source string) model.Chain {
+		return model.Chain{Source: source, Principals: []string{"role:admin"}}
+	}
+	ann := func(source string) model.Chain {
+		return model.Chain{Source: source, Principals: []string{"user://ann"}}
+	}
+	far := model.Chain{Source: "wardryx", Principals: []string{"user://ann", "agent:safe"}}
+	for _, c := range []struct {
+		name    string
+		chains  []model.Chain
+		sev     model.Severity
+		summary string
+	}{
+		{"the inventory names an admin and the bus somebody else", []model.Chain{admin("agents"), ann("wardryx")}, model.SeverityHigh,
+			"agent reaches admin via role:admin (delegation depth 1), named by agents"},
+		{"the bus names an admin and the inventory somebody else", []model.Chain{ann("agents"), admin("wardryx")}, model.SeverityHigh,
+			"agent reaches admin via role:admin (delegation depth 1), named by wardryx"},
+		{"both name the admin", []model.Chain{admin("agents"), admin("wardryx")}, model.SeverityHigh,
+			"agent reaches admin via role:admin (delegation depth 1), named by agents, wardryx"},
+		{"a longer chain that leads to no admin raises nothing", []model.Chain{admin("agents"), far}, model.SeverityHigh,
+			"agent reaches admin via role:admin (delegation depth 1), named by agents"},
+		{"the way there takes the word of two", []model.Chain{ann("agents"), {Source: "wardryx", Principals: []string{"agent:sub"}}}, model.SeverityCritical,
+			"agent reaches admin via role:admin (delegation depth 2), named by agents, wardryx"},
+		{"no source is recorded for it", []model.Chain{admin(""), ann("wardryx")}, model.SeverityHigh,
+			"agent reaches admin via role:admin (delegation depth 1), named by a source not recorded"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, chains := range [][]model.Chain{c.chains, {c.chains[1], c.chains[0]}} {
+				got := detect(NewExcessiveAgency(), acting(chains...))["agent:both"]
+				if got.Severity != c.sev || got.Summary != c.summary {
+					t.Errorf("loaded as %v:\n got %s %q\nwant %s %q", chains, got.Severity, got.Summary, c.sev, c.summary)
+				}
+			}
+		})
+	}
+}
+
+// TestTheSourceThatRaisedTheSeverityIsNamed: whoever the admin acts for makes
+// the chain through it longer, which is what turns high into critical.
+func TestTheSourceThatRaisedTheSeverityIsNamed(t *testing.T) {
+	withFixedNow(t)
+	g := acting(model.Chain{Source: "agents", Principals: []string{"role:admin"}})
+	g.AddIdentity(model.Identity{ID: "role:admin", OnBehalfOf: model.ChainFrom("wardryx", "user://ann")})
+	want := "agent reaches admin via role:admin (delegation depth 2 by agents, wardryx), named by agents"
+	if got := detect(NewExcessiveAgency(), g)["agent:both"]; got.Summary != want || got.Severity != model.SeverityCritical {
+		t.Errorf(" got %s %q\nwant critical %q", got.Severity, got.Summary, want)
+	}
+}
+
+// TestEveryAdminReachedIsNamed: the nearest admin alone would let a source put
+// its own in front of the one the inventory declares.
+func TestEveryAdminReachedIsNamed(t *testing.T) {
+	withFixedNow(t)
+	g := acting(model.Chain{Source: "agents", Principals: []string{"role:admin"}}, model.Chain{Source: "a-plane", Principals: []string{"role:other"}})
+	g.AddIdentity(model.Identity{ID: "role:other", Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "Owner", Admin: true}}})
+	want := "agent reaches admin via role:other (delegation depth 1), named by a-plane; also via role:admin, named by agents"
+	if got := detect(NewExcessiveAgency(), g)["agent:both"].Summary; got != want {
+		t.Errorf(" got %q\nwant %q", got, want)
+	}
+
+	var many []string
+	for i := 0; i < maxAdminsNamed+3; i++ {
+		id := fmt.Sprintf("role:%02d", i)
+		many = append(many, id)
+		g.AddIdentity(model.Identity{ID: id, Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "Owner", Admin: true}}})
+	}
+	g.AddIdentity(model.Identity{ID: "agent:many", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", many...)})
+	got := detect(NewExcessiveAgency(), g)["agent:many"].Summary
+	if strings.Count(got, "via role:") != maxAdminsNamed || !strings.HasSuffix(got, "; +3 more") {
+		t.Errorf("%d admins are reported as %q, want %d named and the rest counted", len(many), got, maxAdminsNamed)
 	}
 }

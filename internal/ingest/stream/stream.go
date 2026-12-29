@@ -62,14 +62,15 @@ const (
 // knownSources are the sources agent-passport SPEC.md 6.2 registers, as read
 // by estate-gates C4's producer table, plus agent-conform (agent-stack-go#66,
 // registered in agent-passport#69: file agent-conform.ndjson, source
-// agent-conform, types chain_broken and chain_unchained). Each is a
-// single-source stream under the stem == source convention. A source the registry gains later is an
+// agent-conform, types chain_broken and chain_unchained) and keyryx (SPEC 6.2,
+// file keyryx.ndjson, which its witness writes). Each is a single-source stream
+// under the stem == source convention. A source the registry gains later is an
 // unknown stream here until this list or the operator's declaration learns it,
 // which is the loud direction to be wrong in.
 var knownSources = []string{
 	"agent-conform", "console", "costcrew", "engram", "heraldyx", "idryx",
-	"mockryx", "qryx", "scopyx", "tokenfuse", "typryx", "vouchryx", "verdryx",
-	"wardryx",
+	"keyryx", "mockryx", "qryx", "scopyx", "tokenfuse", "typryx", "vouchryx",
+	"verdryx", "wardryx",
 }
 
 // exceptions is the measured set of files whose stem is not their source, or
@@ -86,6 +87,11 @@ var knownSources = []string{
 //     the same binary and crate stamp `tokenfuse` (tokenfuse v1.11.0
 //     crates/core/src/agent_event.rs:42; crates/gateway/src/main.rs chooses the
 //     wire from TOKENFUSE_WIRE and does not touch the exporter).
+//   - keyryx-custody: keyryx's custody role writes key_rotated and key_revoked
+//     to its own file, because custody and the witness never share a process, a
+//     uid or a data directory (keyryx invariant 7) and the witness already
+//     appends to keyryx.ndjson. Both stamp `keyryx` (agent-passport SPEC 6.2;
+//     keyryx internal/announce/announce.go:108).
 //
 // Deliberately NOT here: demo. `taipan demo` writes one synthetic file whose
 // lines are attributed to six planes (taipan src/commands/demo.rs,
@@ -104,6 +110,7 @@ var exceptions = map[string][]string{
 	"tokenfuse-cloud":  {"tokenfuse"},
 	"tokenfuse-mcp":    {"tokenfuse"},
 	"tokenfuse-openai": {"tokenfuse"},
+	"keyryx-custody":   {"keyryx"},
 }
 
 // offBus are the sources idryx reads by a loader of their own: inventories, logs

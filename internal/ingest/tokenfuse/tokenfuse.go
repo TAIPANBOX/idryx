@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -386,7 +387,8 @@ func verifyChain(data []byte, file string) Chain {
 //     "tokenfuse", "wardryx", "mockryx", "verdryx"); Parse never assumes or
 //     hardcodes which producer wrote the file.
 //   - Every on_behalf_of entry becomes part of that agent's delegation chain
-//     (model.Identity.OnBehalfOf, agent-passport SPEC §5). Entries with the
+//     from that source (model.Identity.OnBehalfOf, agent-passport SPEC §5):
+//     the first chain each source names in this blob. Entries with the
 //     user:// scheme also create an IdentityHuman identity (ID = the URI,
 //     Source = env.Source) the first time they're seen, when not already
 //     produced.
@@ -434,7 +436,9 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	stem := stream.Stem(file)
 	foreign := map[string]*Foreign{}
 	unknown := map[string]*UnknownFile{}
-	seenAgents := map[string]bool{}
+	agentAt := map[string]int{} // agent id -> its place in identities
+	type chainKey struct{ agent, source string }
+	seenChains := map[chainKey]bool{}
 	seenHumans := map[string]bool{}
 	var identities []model.Identity
 	var events []model.Event
@@ -488,8 +492,8 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			}
 		}
 
-		if !seenAgents[env.AgentID] {
-			seenAgents[env.AgentID] = true
+		if _, seen := agentAt[env.AgentID]; !seen {
+			agentAt[env.AgentID] = len(identities)
 			// A CLAIMED subject is not typed as an established agent, and the
 			// same string arriving by two doors is why this branch exists.
 			//
@@ -521,9 +525,18 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 				// From the envelope's own field, never a hardcoded literal
 				// (review finding L3): a wardryx/mockryx/verdryx file must
 				// not come out mislabeled "tokenfuse".
-				Source:     env.Source,
-				OnBehalfOf: append([]string(nil), env.OnBehalfOf...),
+				Source: env.Source,
 			})
+		}
+
+		// The first chain each producer names for the agent. An event with none
+		// says nothing about who the agent acts for, so it neither is a chain
+		// nor uses up the producer's word, and one producer's chain does not
+		// stand in for another's in a file that carries several.
+		if by := (chainKey{env.AgentID, env.Source}); len(env.OnBehalfOf) > 0 && !seenChains[by] {
+			seenChains[by] = true
+			agent := &identities[agentAt[env.AgentID]]
+			agent.OnBehalfOf = append(agent.OnBehalfOf, model.ChainFrom(env.Source, env.OnBehalfOf...)...)
 		}
 
 		// Human principals named in the chain become their own identity the
@@ -596,7 +609,8 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 // path or a glob pattern such as "data/*.ndjson" — and parses each with
 // Parse, aggregating identities, events, and the report. Files are processed
 // in sorted-path order for a deterministic result; an agent or human seen in
-// an earlier file is not re-emitted as a new identity by a later one. Load
+// an earlier file is not re-emitted as a new identity by a later one, and a
+// delegation chain of a source the earlier files had none from joins it. Load
 // only returns an error for I/O failures (bad glob pattern, unreadable
 // file); content problems are tolerated per Parse's contract and surfaced in
 // the returned Report instead.
@@ -632,8 +646,11 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 	// that matches nothing falls back to the literal path above, and an
 	// unreadable file returns before any merge.
 	rep.Chain.Verified = true
-	seenAgents := map[string]bool{}
-	seenHumans := map[string]bool{}
+	type node struct {
+		kind model.IdentityType
+		id   string
+	}
+	at := map[node]int{} // where in identities a node already is
 	var identities []model.Identity
 	var events []model.Event
 
@@ -644,19 +661,20 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 		}
 		ids, evs, r := parse(data, path, &policy)
 		for _, id := range ids {
-			switch id.Type {
-			case model.IdentityAgent:
-				if seenAgents[id.ID] {
-					continue
-				}
-				seenAgents[id.ID] = true
-			case model.IdentityHuman:
-				if seenHumans[id.ID] {
-					continue
-				}
-				seenHumans[id.ID] = true
+			i, seen := at[node{id.Type, id.ID}]
+			if !seen {
+				at[node{id.Type, id.ID}] = len(identities)
+				identities = append(identities, id)
+				continue
 			}
-			identities = append(identities, id)
+			// Known from an earlier file, which does not know who this file's
+			// producer says it acts for.
+			for _, c := range id.OnBehalfOf {
+				known := func(have model.Chain) bool { return have.Source == c.Source }
+				if !slices.ContainsFunc(identities[i].OnBehalfOf, known) {
+					identities[i].OnBehalfOf = append(identities[i].OnBehalfOf, c)
+				}
+			}
 		}
 		events = append(events, evs...)
 		rep.merge(r)

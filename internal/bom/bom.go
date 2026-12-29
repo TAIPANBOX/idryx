@@ -42,8 +42,16 @@ type AgentBOM struct {
 	// (graph.WalkDelegationChain): the agent itself first, then each
 	// principal it acts on behalf of, immediate principal first, up to the
 	// ultimate root. A length-1 chain (just the agent) means it acts
-	// autonomously, with no OnBehalfOf principal.
+	// autonomously, with no OnBehalfOf principal. It holds the principals every
+	// source named, so its length is a count of them and not a depth.
 	DelegationChain []string
+
+	// DelegationDepth is the depth of the longest of the agent's own chains
+	// (graph.DelegationDepth), and DelegationSources names, sorted, whose word
+	// the chains are: what an inventory declares and what the bus saw are told
+	// apart here. An empty name is a chain no source is recorded for.
+	DelegationDepth   int
+	DelegationSources []string
 
 	// BlastRadius is the sorted, de-duplicated set of permission names
 	// reachable through DelegationChain (graph.BlastRadius): everything this
@@ -101,14 +109,16 @@ func buildAgent(index map[string]*model.Identity, id *model.Identity) AgentBOM {
 	sort.Strings(radius)
 
 	return AgentBOM{
-		ID:              id.ID,
-		Owner:           id.Owner,
-		Runtime:         id.Runtime,
-		Parent:          id.Parent,
-		Attestation:     id.Attestation,
-		Privileged:      id.Privileged,
-		Tools:           tools,
-		DelegationChain: chain,
-		BlastRadius:     radius,
+		ID:                id.ID,
+		Owner:             id.Owner,
+		Runtime:           id.Runtime,
+		Parent:            id.Parent,
+		Attestation:       id.Attestation,
+		Privileged:        id.Privileged,
+		Tools:             tools,
+		DelegationChain:   chain,
+		DelegationDepth:   graph.DelegationDepth(index, id.ID, nil),
+		DelegationSources: graph.DelegationSources(index, id.ID, ""),
+		BlastRadius:       radius,
 	}
 }

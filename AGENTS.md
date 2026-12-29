@@ -48,7 +48,7 @@ together with its own cases from `gates-have-teeth.sh`, and that job is a
 required check. If you touched `connect.c`, you changed that object and CI will
 say so; the container the job uses is the way to settle it locally.
 
-**`./scripts/postgres-parity-mutants.sh` (invariant 21) is not on it either**,
+**`./scripts/postgres-parity-mutants.sh` (invariants 21 and 22) is not on it either**,
 because it needs a Postgres: set `DATABASE_URL` and run it after
 `make test-integration`. It refuses to start without one. CI runs both in the
 `integration` job, with the script's own cases from `gates-have-teeth.sh`.
@@ -655,7 +655,7 @@ an absent invariant.
     `ai-inventory`, `remediate` and `load` reach it from.
 
     What a file may carry is the convention (`<source>.ndjson` carries
-    `<source>`, for the fourteen sources agent-passport SPEC 6.2 registers,
+    `<source>`, for the fifteen sources agent-passport SPEC 6.2 registers,
     `agent-conform` among them), plus a small table of the measured exceptions,
     plus what the operator
     declares in `IDRYX_STREAMS` (`stem=source|source`, comma-separated; widens
@@ -668,7 +668,9 @@ an absent invariant.
     crate that builds the envelope), and `tokenfuse-openai` (`@claude
     2026-10-13`: a second gateway process on the OpenAI wire, from tokenfuse
     v1.11.0's `TOKENFUSE_WIRE` code, which runs beside the first and so keeps
-    its own file; the same crate stamps `tokenfuse`). `demo` is deliberately NOT in the table
+    its own file; the same crate stamps `tokenfuse`), and
+    `keyryx-custody` (`@claude 2026-12-29`: custody and the witness of keyryx are
+    two processes with a file each, and both stamp `keyryx`). `demo` is deliberately NOT in the table
     (`@claude 2026-10-04`, from review): `taipan demo` writes one file
     attributed to six planes, but until each writer owns its own file the
     events directory is writable by every co-tenant, and a built-in row would
@@ -833,8 +835,8 @@ an absent invariant.
     a source did not report is left as another source reported it; a source
     loaded again replaces what it said itself, so a removed grant goes away. An
     empty list means "none" only from a source that lists them: grants from an
-    inventory, the chain from `agents` (and only a chain it named,
-    `on_behalf_of.source`), models from the passport. **The loader says so,
+    inventory, the chain from `agents` (its own, invariant 22), models from the
+    passport. **The loader says so,
     through the `Lists` argument of `IngestIdentities`, and never the record**:
     `@decided 2026-12-29`, because the source of a bus event is a name the writer
     of the file picks. A bus load passes the empty `Lists`. Do not decide it from
@@ -859,16 +861,6 @@ an absent invariant.
     one inventory source that name the same identity merge in memory, and over
     `--db` the later one replaces the earlier, because that is what loading a
     source again means. `privileged` and `shadow` are never taken back by a load.
-    **An agent has one delegation chain, and the last source that named one
-    wins**, in both stores alike. So a bus event that names a principal hides the
-    one the agent inventory declares: with an admin principal in the inventory
-    and `user://ann` on the bus, `excessive_agency` fires or not by which was
-    loaded last. A chain from the bus goes away only when another one replaces
-    it, since an event with no chain speaks for one request. Neither side may
-    simply win: the declared chain and the one seen in operation are two facts,
-    and dropping either hides an admin. The way out is to keep a chain per source
-    and let `WalkDelegationChain` walk all of them, which changes what every
-    detector that reads a chain counts.
     *(test: `TestPgSnapshotKeepsEverythingADetectorReads`,
     `TestPgKeepsEventsThatDifferInOneField`,
     `TestPgUpgradeFrom142KeepsRowsAndInventsNoSource`,
@@ -882,9 +874,69 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 65 named mutants, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 92 named mutants with invariant 22's, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
+
+22. **What one source says of who an agent acts for never hides what another
+    says.** `@decided 2026-12-29`. An agent had one delegation chain and the last
+    source to name one won, so an admin principal the inventory declares went
+    unfound once a bus event named somebody else, and the other way round.
+    Preferring either side hides an admin the other names, so nobody wins:
+    `model.Identity.OnBehalfOf` holds a chain per source, in Postgres under the
+    key `(identity_id, source, position)`, and every reader decides over all.
+
+    **There is one walk**, in `internal/graph/delegation.go`: the closure from an
+    identity over every chain of everyone it reaches. A closure only grows when a
+    chain is added, and that is the whole argument. Do not write another walk, do
+    not read `OnBehalfOf[0]`, and do not cap the walk: whoever writes a long chain
+    would choose what falls off. It ends because an identity is expanded once, so
+    it takes at most one step per principal stored. The dashboard had a copy of
+    the walk in JavaScript and asks `/api/delegation` now.
+
+    **Depth is of one chain, reach is of all.** `DelegationDepth` is the largest
+    number of principals behind any one of the agent's own chains. The length of
+    the walk is not a depth: an inventory and a bus that name one principal each
+    are two chains of one. For `excessive_agency` only chains that lead to an
+    admin count, so a further chain that leads to none does not raise the
+    severity. A bus writer can raise it, by a longer chain to an admin or by
+    saying who the admin acts for, and is then named. The finding names every
+    admin reached (eight, then a count), the sources that have to be believed for
+    each, and those of the depth when they are others.
+
+    **A source replaces its own chain and no other.** The agent inventory that
+    names nobody clears its own; the bus clears nothing by silence, and a writer
+    on it can add to what is reached and take nothing away. In a load of several
+    events, files or producers each producer's first chain is kept.
+
+    **A chain with no recorded source** (`source = ''`, stored by 1.4.2 or
+    earlier) may be anybody's, so it is walked and no load takes it back.
+    `idryx load` counts them and prints the statement that removes them once
+    every source has been loaded again. Releases up to 1.4.3 run on the new key:
+    they read every principal, and a load of theirs that names a chain leaves
+    only that one, so after going back and forward load every source again.
+
+    **Named limits, not defects.** One source has one chain per agent: the bus
+    names a principal per request, and of several from one producer the first in a
+    load is kept, and the latest load over `--db`. A principal the bus names is an
+    observation and not attested; the finding says whose word it is.
+    *(test: `TestAnotherSourceNeverTakesFromAWalk` (random graphs, against the walk
+    before it as well), `TestEachSourceKeepsItsOwnChain`,
+    `TestTheWalkTakesEverySource`, `TestDepthIsOfOneChain`,
+    `TestDelegationSourcesNamesEveryHopOfTheWay` (`internal/graph`),
+    `TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays`,
+    `TestEveryAdminReachedIsNamed`,
+    `TestTheSourceThatRaisedTheSeverityIsNamed` (`internal/detect/detectors`),
+    `TestEveryProducersChainIsRead` (`internal/ingest/tokenfuse`),
+    `TestDelegationIsTheDetectorsWalk`, `TestIdentitiesKeepOneListAndAddEachSources`
+    (`internal/server`), and with a database
+    `TestPgAChainWithNoRecordedSourceIsKeptAndCounted`,
+    `TestPgEarlierReleasesRunOnAChainPerSource`,
+    `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
+    `TestLoadSaysWhichChainsNobodyOwns`,
+    `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57 and
+    M66 to M89, M91 and M92 of `scripts/postgres-parity-mutants.sh`; scenarios:
+    `features/each-source-keeps-its-own-chain.feature`)*
 
 ## Decisions that have no gate yet
 

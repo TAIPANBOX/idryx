@@ -61,6 +61,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/identities", s.handleIdentities)
 	mux.HandleFunc("/api/remediations", s.handleRemediations)
+	mux.HandleFunc("/api/delegation", s.handleDelegation)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -141,20 +142,99 @@ type apiRecommendation struct {
 }
 
 type apiIdentity struct {
-	ID          string          `json:"id"`
-	Type        string          `json:"type"`
-	Privileged  bool            `json:"privileged"`
-	Source      string          `json:"source"`
-	Owner       string          `json:"owner"`
-	Created     string          `json:"created,omitempty"`
-	LastUsed    string          `json:"last_used,omitempty"`
-	Runtime     string          `json:"runtime,omitempty"`
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Privileged bool   `json:"privileged"`
+	Source     string `json:"source"`
+	Owner      string `json:"owner"`
+	Created    string `json:"created,omitempty"`
+	LastUsed   string `json:"last_used,omitempty"`
+	Runtime    string `json:"runtime,omitempty"`
+	// OnBehalfOf is every principal any source named, as one root-first list
+	// (model.Identity.Principals); BySource is each source's own chain.
 	OnBehalfOf  []string        `json:"on_behalf_of,omitempty"`
+	BySource    []apiChain      `json:"on_behalf_of_by_source,omitempty"`
 	Permissions []apiPermission `json:"permissions,omitempty"`
 	Remediation *apiRemediation `json:"remediation,omitempty"`
 	Rotation    *apiRemediation `json:"rotation,omitempty"`
 	Events      int             `json:"events"`
 	Alerts      int             `json:"alerts"`
+}
+
+// apiChain is one source's word on who an identity acts for, root first. The
+// source is empty for a chain stored before the database recorded whose it was.
+type apiChain struct {
+	Source     string   `json:"source"`
+	Principals []string `json:"principals"`
+}
+
+// apiDelegation is the walk the detectors decide by, for one identity: what
+// /api/delegation answers and the dashboard draws.
+type apiDelegation struct {
+	Identity    string     `json:"identity"`
+	Depth       int        `json:"depth"`
+	Chain       []apiLink  `json:"chain"`
+	BlastRadius []apiGrant `json:"blast_radius"`
+}
+
+// apiLink is one principal of the walk and the sources that name it as one. The
+// first link is the identity itself, which nobody has to name.
+type apiLink struct {
+	Identity string   `json:"identity"`
+	Sources  []string `json:"sources"`
+}
+
+type apiGrant struct {
+	Name  string `json:"name"`
+	Admin bool   `json:"admin"`
+	Via   string `json:"via"`
+}
+
+// handleDelegation answers for one identity and not in /api/identities, because
+// a walk per identity makes that document grow with the square of the graph.
+func (s *Server) handleDelegation(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	index := map[string]*model.Identity{}
+	for _, id := range s.graph.Identities() {
+		index[id.ID] = id
+	}
+	id := r.URL.Query().Get("identity")
+	if _, ok := index[id]; !ok {
+		http.Error(w, "no such identity", http.StatusNotFound)
+		return
+	}
+	out := apiDelegation{Identity: id, Depth: graph.DelegationDepth(index, id, nil), BlastRadius: []apiGrant{}}
+	chain := graph.WalkDelegationChain(index, id)
+	named := map[string]map[string]bool{}
+	for _, link := range chain {
+		node, ok := index[link]
+		if !ok {
+			continue
+		}
+		for _, c := range node.OnBehalfOf {
+			for _, p := range c.Principals {
+				if named[p] == nil {
+					named[p] = map[string]bool{}
+				}
+				named[p][c.Named()] = true
+			}
+		}
+	}
+	for i, link := range chain {
+		l := apiLink{Identity: link, Sources: []string{}}
+		if i > 0 {
+			for source := range named[link] {
+				l.Sources = append(l.Sources, source)
+			}
+			sort.Strings(l.Sources)
+		}
+		out.Chain = append(out.Chain, l)
+	}
+	for _, g := range graph.Reachable(index, id) {
+		out.BlastRadius = append(out.BlastRadius, apiGrant{Name: g.Name, Admin: g.Admin, Via: g.Via})
+	}
+	writeJSON(w, out)
 }
 
 func (s *Server) identitiesJSON() []apiIdentity {
@@ -173,6 +253,11 @@ func (s *Server) identitiesJSON() []apiIdentity {
 				Admin: p.Admin,
 				Used:  p.Used,
 			})
+		}
+
+		var bySource []apiChain
+		for _, c := range id.OnBehalfOf {
+			bySource = append(bySource, apiChain{Source: c.Source, Principals: c.Principals})
 		}
 
 		createdStr := ""
@@ -217,7 +302,8 @@ func (s *Server) identitiesJSON() []apiIdentity {
 			Created:     createdStr,
 			LastUsed:    lastUsedStr,
 			Runtime:     id.Runtime,
-			OnBehalfOf:  id.OnBehalfOf,
+			OnBehalfOf:  id.Principals(),
+			BySource:    bySource,
 			Permissions: perms,
 			Remediation: remData,
 			Rotation:    rotData,

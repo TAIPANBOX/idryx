@@ -20,7 +20,7 @@ import (
 func idx(chains map[string][]string) map[string]*model.Identity {
 	out := make(map[string]*model.Identity, len(chains))
 	for id, chain := range chains {
-		out[id] = &model.Identity{ID: id, OnBehalfOf: chain}
+		out[id] = &model.Identity{ID: id, OnBehalfOf: model.ChainFrom("agents", chain...)}
 	}
 	return out
 }
@@ -130,21 +130,22 @@ func TestWalkDelegationChainCycleVariants(t *testing.T) {
 func TestStoreDelegationChain(t *testing.T) {
 	g := New(nil)
 	g.AddIdentity(model.Identity{ID: "human@x.com"})
-	g.AddIdentity(model.Identity{ID: "role:deploy", Type: model.IdentityServiceAccount, OnBehalfOf: []string{"human@x.com"}})
-	g.AddIdentity(model.Identity{ID: "agent:bot", Type: model.IdentityAgent, OnBehalfOf: []string{"role:deploy"}})
+	g.AddIdentity(model.Identity{ID: "role:deploy", Type: model.IdentityServiceAccount, OnBehalfOf: model.ChainFrom("agents", "human@x.com")})
+	g.AddIdentity(model.Identity{ID: "agent:bot", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "role:deploy")})
 	assertChain(t, g.DelegationChain("agent:bot"),
 		[]string{"agent:bot", "role:deploy", "human@x.com"})
 
 	// Cycle via the store: two agents naming each other.
-	g.AddIdentity(model.Identity{ID: "agent:p", Type: model.IdentityAgent, OnBehalfOf: []string{"agent:q"}})
-	g.AddIdentity(model.Identity{ID: "agent:q", Type: model.IdentityAgent, OnBehalfOf: []string{"agent:p"}})
+	g.AddIdentity(model.Identity{ID: "agent:p", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "agent:q")})
+	g.AddIdentity(model.Identity{ID: "agent:q", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "agent:p")})
 	assertChain(t, g.DelegationChain("agent:p"), []string{"agent:p", "agent:q"})
 }
 
 // TestBlastRadiusDedupesByName pins the index-based BlastRadius helper's
 // documented contract: permissions are unioned across the whole delegation
-// chain, but a name shared by two links in the chain counts once, and the
-// nearer (starting) identity's copy of that permission wins.
+// chain, and a name shared by two links in the chain counts once. It counts as
+// admin if either of them holds it as admin: a source that names a principal
+// nearer by, with a plain grant of the same name, must not hide the admin one.
 func TestBlastRadiusDedupesByName(t *testing.T) {
 	index := idx(map[string][]string{
 		"agent:a": {"agent:b"},
@@ -167,8 +168,13 @@ func TestBlastRadiusDedupesByName(t *testing.T) {
 	if _, ok := byName["b-only"]; !ok {
 		t.Error("missing b-only")
 	}
-	if p, ok := byName["shared"]; !ok || p.Admin {
-		t.Errorf("shared = %+v, want the nearer (agent:a) non-admin copy to win", p)
+	if p, ok := byName["shared"]; !ok || !p.Admin {
+		t.Errorf("shared = %+v, want agent:b's admin grant to show through", p)
+	}
+	for _, g := range Reachable(index, "agent:a") {
+		if want := map[string]string{"a-only": "agent:a", "b-only": "agent:b", "shared": "agent:b"}[g.Name]; g.Via != want {
+			t.Errorf("%s is reached through %s, want %s", g.Name, g.Via, want)
+		}
 	}
 }
 

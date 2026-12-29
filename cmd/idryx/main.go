@@ -1281,6 +1281,9 @@ func runLoad(args []string) error {
 		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{}); err != nil {
 			return err
 		}
+		if err := reportUnownedChains(store); err != nil {
+			return err
+		}
 		if err := store.Ingest(context.Background(), events, privSet); err != nil {
 			return err
 		}
@@ -1324,6 +1327,9 @@ func runLoad(args []string) error {
 		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
+		if err := reportUnownedChains(store); err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
 		reportIngest(*source, fs.Arg(0), rep)
 		return ingestPassportsPg(store, *passports)
@@ -1343,6 +1349,22 @@ func runLoad(args []string) error {
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
 	reportIngest(*source, fs.Arg(0), rep)
 	return ingestPassportsPg(store, *passports)
+}
+
+// reportUnownedChains says how many identities still act for somebody on the word
+// of no recorded source, and how that ends. A load never ends it by itself (see
+// graph.PgStore.UnownedChains), so without the line a principal taken away since
+// would go on being found with nobody told why.
+func reportUnownedChains(store *graph.PgStore) error {
+	n, err := store.UnownedChains(context.Background())
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		fmt.Fprintf(os.Stderr, "idryx: %d identity(ies) have a delegation chain stored before its source was recorded, and it still counts. "+
+			"Once every source has been loaded again, remove those: DELETE FROM on_behalf_of WHERE source = ''\n", n)
+	}
+	return nil
 }
 
 // passportSource is the name --passports is recorded under in source_loads: the

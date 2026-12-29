@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -47,8 +48,8 @@ func TestParseFixture(t *testing.T) {
 	if tier1.Type != model.IdentityAgent || tier1.Source != "tokenfuse" {
 		t.Errorf("tier1-bot = %+v", tier1)
 	}
-	if len(tier1.OnBehalfOf) != 1 || tier1.OnBehalfOf[0] != "user://acme-bank.example/j.doe" {
-		t.Errorf("tier1-bot chain = %v, want [user://acme-bank.example/j.doe]", tier1.OnBehalfOf)
+	if len(tier1.Principals()) != 1 || tier1.Principals()[0] != "user://acme-bank.example/j.doe" {
+		t.Errorf("tier1-bot chain = %v, want [user://acme-bank.example/j.doe]", tier1.Principals())
 	}
 
 	human := byID["user://acme-bank.example/j.doe"]
@@ -66,12 +67,12 @@ func TestParseFixture(t *testing.T) {
 		t.Errorf("sub-agent = %+v", sub)
 	}
 	wantChain := []string{"user://acme-bank.example/j.doe", "agent://acme-bank.example/support/orchestrator"}
-	if len(sub.OnBehalfOf) != len(wantChain) {
-		t.Fatalf("sub-agent chain = %v, want %v", sub.OnBehalfOf, wantChain)
+	if len(sub.Principals()) != len(wantChain) {
+		t.Fatalf("sub-agent chain = %v, want %v", sub.Principals(), wantChain)
 	}
 	for i := range wantChain {
-		if sub.OnBehalfOf[i] != wantChain[i] {
-			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.OnBehalfOf[i], wantChain[i])
+		if sub.Principals()[i] != wantChain[i] {
+			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.Principals()[i], wantChain[i])
 		}
 	}
 
@@ -301,8 +302,8 @@ func TestParseBusFixtures(t *testing.T) {
 				if agent.Type != model.IdentityAgent {
 					t.Errorf("%s Type = %q, want agent", agentID, agent.Type)
 				}
-				if len(agent.OnBehalfOf) != 1 || agent.OnBehalfOf[0] != humanID {
-					t.Errorf("%s OnBehalfOf = %v, want [%s]", agentID, agent.OnBehalfOf, humanID)
+				if len(agent.Principals()) != 1 || agent.Principals()[0] != humanID {
+					t.Errorf("%s OnBehalfOf = %v, want [%s]", agentID, agent.Principals(), humanID)
 				}
 			}
 		})
@@ -666,5 +667,68 @@ func TestAnUnreadSourceIsJudgedAcrossEveryFileOfALoad(t *testing.T) {
 		`1 source(s) no idryx detector reads, ingested as they are: "typryx"`
 	if got := StderrSummary(rep); got != want {
 		t.Errorf("StderrSummary = %q, want %q", got, want)
+	}
+}
+
+// TestEveryProducersChainIsRead: the identity of an agent is made once per load,
+// from the first event about it, and its chain used to come from that event
+// alone. Every other producer's word on who the agent acts for was dropped, in
+// one file that carries several and across the files of a glob, and so was a
+// producer's own when its first event named nobody.
+func TestEveryProducersChainIsRead(t *testing.T) {
+	line := func(source, chain string) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"agent://x/bot"` + chain + `}` + "\n"
+	}
+	named := func(p string) string { return `,"on_behalf_of":["` + p + `"]` }
+	want := []model.Chain{{Source: "tokenfuse", Principals: []string{"role:admin"}}, {Source: "wardryx", Principals: []string{"user://ann"}}}
+	check := func(how string, ids []model.Identity) {
+		t.Helper()
+		var bots []model.Identity
+		for _, id := range ids {
+			if id.ID == "agent://x/bot" {
+				bots = append(bots, id)
+			}
+		}
+		if len(bots) != 1 || !reflect.DeepEqual(bots[0].OnBehalfOf, want) || bots[0].Source != "tokenfuse" {
+			t.Errorf("%s: %+v, want one agent of tokenfuse with the chains %v", how, bots, want)
+		}
+	}
+
+	// The first chain a producer names is the one kept, as before.
+	tokenfuse := line("tokenfuse", "") + line("tokenfuse", named("role:admin")) + line("tokenfuse", named("user://bob"))
+	wardryx := line("wardryx", named("user://ann"))
+	ids, _, _ := Parse([]byte(tokenfuse + wardryx))
+	check("one file of several producers", ids)
+
+	dir := t.TempDir()
+	for name, body := range map[string]string{"tokenfuse": tokenfuse, "wardryx": line("wardryx", "") + wardryx} {
+		if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids, _, _, err := Load(filepath.Join(dir, "*.ndjson"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("a glob", ids)
+}
+
+// TestKeyryxIsHeardFromBothItsStreams: keyryx-custody.ndjson carries keyryx, and
+// was refused whole.
+func TestKeyryxIsHeardFromBothItsStreams(t *testing.T) {
+	dir := t.TempDir()
+	line := `{"schema":"taipanbox.dev/agent-event/v1.0","ts":"2026-12-29T09:00:00Z","source":"keyryx","type":"key_revoked","severity":"high","agent_id":"agent://keyryx.internal/custody"}` + "\n"
+	for _, name := range []string{"keyryx", "keyryx-custody"} {
+		path := filepath.Join(dir, name+".ndjson")
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, events, rep, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 || rep.ForeignSource != 0 || rep.UnknownStream != 0 {
+			t.Errorf("%s.ndjson: %d events, %d refused, %d from an unknown stream, want 1, 0 and 0", name, len(events), rep.ForeignSource, rep.UnknownStream)
+		}
 	}
 }

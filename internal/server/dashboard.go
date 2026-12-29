@@ -900,46 +900,10 @@ function renderDetails(id) {
   
   // Render Delegation Graph Tree if agent acts on behalf of another entity
   if (id.on_behalf_of) {
-    const chain = getDelegationChain(id.id);
     html += '<div class="delegation-section">' +
       '<div class="delegation-title">Delegation & Blast-Radius Graph</div>' +
-      '<div class="delegation-tree">';
-    
-    chain.forEach((linkId, index) => {
-      const nodeObj = globalIdentities.find(x => x.id === linkId) || { id: linkId, type: 'unknown' };
-      const nodeLabel = nodeObj.type === 'human' ? 'Human User' : nodeObj.type === 'service_account' ? 'Service Account' : nodeObj.type === 'key' ? 'Access Key' : nodeObj.type === 'agent' ? 'AI Agent' : 'External Principal';
-      
-      html += '<div class="tree-node ' + (index === 0 ? 'active-node' : '') + '">' +
-        '<div class="tree-node-info">' +
-        '<span class="tree-node-id">' + esc(linkId) + '</span>' +
-        '<span class="tree-node-type">' + esc(nodeLabel) + '</span>' +
-        '</div>' +
-        '<span class="badge badge-' + esc(nodeObj.type) + '">' + esc(nodeObj.type) + '</span>' +
-        '</div>';
-      
-      if (index < chain.length - 1) {
-        html += '<div class="tree-arrow">↓</div>';
-      }
-    });
-
-    html += '</div>';
-
-    // Blast radius: the union of permissions reachable across the whole chain.
-    // This is what an attacker gains if this agent is compromised.
-    const blast = computeBlastRadius(chain);
-    if (blast.length > 0) {
-      const adminCount = blast.filter(p => p.admin).length;
-      html += '<div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--panel-border);">' +
-        '<div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.5rem;">' +
-        'Blast radius: <b style="color: #fff;">' + blast.length + '</b> effective permission(s) across the chain' +
-        (adminCount > 0 ? ' · <b style="color: var(--critical);">' + adminCount + ' admin-equivalent</b>' : '') +
-        '</div>' +
-        '<div class="perm-badges" style="flex-wrap: wrap; gap: 0.375rem;">' +
-        blast.map(p => '<span class="pbadge ' + (p.admin ? 'pbadge-admin' : 'pbadge-used') + '" title="' + esc(p.source) + '">' + esc(p.name) + '</span>').join('') +
-        '</div></div>';
-    }
-
-    html += '</div>';
+      '<div id="delegation-box"><span class="tree-node-type">Loading the delegation chain...</span></div>' +
+      '</div>';
   }
   
   // Render Terraform Remediation if available
@@ -993,60 +957,56 @@ function renderDetails(id) {
   }
   
   container.innerHTML = html;
+  loadDelegation(id.id);
 }
 
-// Compute the delegation chain path, mirroring graph.WalkDelegationChain on
-// the server: on_behalf_of is now a full array (agent-passport SPEC §5,
-// ordered root-first, last = immediate principal), so each node can itself
-// contribute several hops. We add them immediate-principal-first (i.e. the
-// array in reverse), then keep walking from the root of that array in case it
-// is itself a node with a further chain of its own to stitch on.
-function getDelegationChain(startId) {
-  const chain = [];
-  const seen = new Set();
-  const add = (id) => {
-    if (seen.has(id)) return false;
-    seen.add(id);
-    chain.push(id);
-    return true;
-  };
-
-  if (!add(startId)) return chain;
-
-  let currentId = startId;
-  for (;;) {
-    const obj = globalIdentities.find(x => x.id === currentId);
-    const obo = obj && obj.on_behalf_of;
-    if (!obo || obo.length === 0) break;
-
-    let next = null;
-    for (let i = obo.length - 1; i >= 0; i--) {
-      if (add(obo[i])) next = obo[i];
-    }
-    if (next === null) break;
-    currentId = next;
-  }
-  return chain;
+// Draw the delegation chain and the blast radius of one identity. The walk is the
+// server's (graph.WalkDelegationChain), the one the detectors decide by, so what
+// is drawn here cannot differ from what a finding says. If another identity was
+// picked meanwhile, the box is no longer in the page and the answer is dropped.
+function loadDelegation(identityId) {
+  const box = document.getElementById('delegation-box');
+  if (!box) return;
+  fetch('api/delegation?identity=' + encodeURIComponent(identityId))
+    .then(r => {
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.json();
+    })
+    .then(d => { if (box.isConnected) box.innerHTML = delegationHTML(d); })
+    .catch(() => { if (box.isConnected) box.textContent = 'The delegation chain could not be read. Reload the page to try again.'; });
 }
 
-// Compute the blast radius: the de-duplicated union of permissions across every
-// identity in the delegation chain, tagged with the link they come from. This
-// mirrors graph.EffectivePermissions on the server.
-function computeBlastRadius(chain) {
-  const out = [];
-  const seen = new Set();
-  chain.forEach(linkId => {
-    const obj = globalIdentities.find(x => x.id === linkId);
-    if (!obj || !obj.permissions) return;
-    obj.permissions.forEach(p => {
-      if (seen.has(p.name)) return;
-      seen.add(p.name);
-      out.push({ name: p.name, admin: p.admin, source: linkId });
-    });
+function delegationHTML(d) {
+  const items = d.chain.map((link, index) => {
+    const nodeObj = globalIdentities.find(x => x.id === link.identity) || { type: 'unknown' };
+    const nodeLabel = nodeObj.type === 'human' ? 'Human User' : nodeObj.type === 'service_account' ? 'Service Account' : nodeObj.type === 'key' ? 'Access Key' : nodeObj.type === 'agent' ? 'AI Agent' : 'External Principal';
+    return '<div class="tree-node ' + (index === 0 ? 'active-node' : '') + '">' +
+      '<div class="tree-node-info">' +
+      '<span class="tree-node-id">' + esc(link.identity) + '</span>' +
+      '<span class="tree-node-type">' + esc(nodeLabel) + (link.sources.length > 0 ? ' · named by ' + esc(link.sources.join(', ')) : '') + '</span>' +
+      '</div>' +
+      '<span class="badge badge-' + esc(nodeObj.type) + '">' + esc(nodeObj.type) + '</span>' +
+      '</div>';
   });
-  // Admin-equivalent permissions first, then by name, for a stable, scannable list.
-  out.sort((a, b) => (b.admin - a.admin) || a.name.localeCompare(b.name));
-  return out;
+  let html = '<div class="delegation-tree">' + items.join('<div class="tree-arrow">↓</div>') + '</div>';
+
+  // Blast radius: the union of permissions reachable across the whole chain.
+  // This is what an attacker gains if this agent is compromised.
+  const blast = d.blast_radius;
+  if (blast.length > 0) {
+    // Admin-equivalent permissions first, then by name, for a stable, scannable list.
+    blast.sort((a, b) => (b.admin - a.admin) || a.name.localeCompare(b.name));
+    const adminCount = blast.filter(p => p.admin).length;
+    html += '<div style="margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--panel-border);">' +
+      '<div style="font-size: 0.8rem; color: var(--text-muted); margin-bottom: 0.5rem;">' +
+      'Blast radius: <b style="color: #fff;">' + blast.length + '</b> effective permission(s) across the chain' +
+      (adminCount > 0 ? ' · <b style="color: var(--critical);">' + adminCount + ' admin-equivalent</b>' : '') +
+      '</div>' +
+      '<div class="perm-badges" style="flex-wrap: wrap; gap: 0.375rem;">' +
+      blast.map(p => '<span class="pbadge ' + (p.admin ? 'pbadge-admin' : 'pbadge-used') + '" title="' + esc(p.via) + '">' + esc(p.name) + '</span>').join('') +
+      '</div></div>';
+  }
+  return html;
 }
 
 // Render active threat alerts table

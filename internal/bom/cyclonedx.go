@@ -7,6 +7,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // cyclonedxDoc is the top-level CycloneDX-flavoured document a BOM renders
@@ -111,8 +113,9 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			{Name: "idryx:parent", Value: a.Parent},
 			{Name: "idryx:attestation", Value: attestationOr(a.Attestation)},
 			{Name: "idryx:privileged", Value: boolString(a.Privileged)},
-			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", len(a.DelegationChain)-1)},
+			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", a.DelegationDepth)},
 			{Name: "idryx:onBehalfOf", Value: strings.Join(onBehalfOf(a.DelegationChain), ",")},
+			{Name: "idryx:delegationSources", Value: strings.Join(sourceNames(a.DelegationSources), ",")},
 			{Name: "idryx:blastRadiusCount", Value: fmt.Sprintf("%d", len(a.BlastRadius))},
 			{Name: "idryx:blastRadius", Value: strings.Join(a.BlastRadius, ",")},
 		},
@@ -154,6 +157,14 @@ func onBehalfOf(chain []string) []string {
 		return nil
 	}
 	return chain[1:]
+}
+
+func sourceNames(sources []string) []string {
+	out := make([]string, len(sources))
+	for i, s := range sources {
+		out[i] = model.Chain{Source: s}.Named()
+	}
+	return out
 }
 
 func boolString(b bool) string {

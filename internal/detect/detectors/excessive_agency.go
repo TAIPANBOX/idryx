@@ -2,20 +2,28 @@ package detectors
 
 import (
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // ExcessiveAgency measures an agent's blast radius: the permissions it reaches
-// through its delegation chain (OnBehalfOf, root-first, up to the ultimate
-// principal — agent-passport SPEC §5). An agent that can act, transitively, as
-// an admin identity, or as any admin principal named anywhere in its chain, is
-// the highest-value target when compromised by prompt injection (OWASP LLM06
-// Excessive Agency).
+// through its delegation chains, one per source that named one (OnBehalfOf,
+// agent-passport SPEC §5), up to the ultimate principals. An agent that can act,
+// transitively, as an admin identity, or as any admin principal named anywhere
+// in a chain, is the highest-value target when compromised by prompt injection
+// (OWASP LLM06 Excessive Agency).
 //
-// It is backend-agnostic: it indexes the identities returned by graph.Reader and
-// walks OnBehalfOf itself, so it works over the in-memory or Postgres graph.
+// It decides over every source together. One source's word that an agent acts
+// for an admin is enough, and no other source can take it back by naming
+// somebody else: the finding says whose word it is instead. The severity is of
+// the deepest chain that leads to an admin, so another chain of the agent, which
+// leads to nobody with admin, does not raise it.
+//
+// It is backend-agnostic: it indexes the identities returned by graph.Reader, so
+// it works over the in-memory or Postgres graph.
 type ExcessiveAgency struct{}
 
 func NewExcessiveAgency() *ExcessiveAgency { return &ExcessiveAgency{} }
@@ -33,18 +41,27 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 		if !id.IsAgent() {
 			continue
 		}
-		chain := graph.WalkDelegationChain(index, id.ID)
-		adminVia, ok := adminInChain(index, chain)
-		if !ok {
-			continue
-		}
 		// An agent that directly holds admin is over_privileged_nhi's concern;
 		// excessive_agency is specifically about reaching admin via delegation.
-		if adminVia == id.ID {
+		if id.HasAdmin() {
 			continue
 		}
+		isAdmin := func(principal string) bool {
+			node, ok := index[principal]
+			return ok && node.HasAdmin()
+		}
+		var admins []string
+		for _, link := range graph.WalkDelegationChain(index, id.ID) {
+			if isAdmin(link) {
+				admins = append(admins, link)
+			}
+		}
+		if len(admins) == 0 {
+			continue
+		}
+		depth, deepBy := graph.DepthSources(index, id.ID, isAdmin)
 		sev := model.SeverityHigh
-		if len(chain) > 2 {
+		if depth > 1 {
 			// Privilege reached through multiple hops is easy to miss and harder
 			// to reason about — treat deep chains as more severe.
 			sev = model.SeverityCritical
@@ -54,20 +71,50 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf("agent reaches admin via %s (delegation depth %d)",
-				adminVia, len(chain)-1),
+			Summary:    adminSummary(index, id.ID, admins, depth, deepBy),
 		})
 	}
 	return alerts
 }
 
-// adminInChain reports the first identity in the chain holding admin-equivalent
-// permissions, if any.
-func adminInChain(index map[string]*model.Identity, chain []string) (string, bool) {
-	for _, link := range chain {
-		if node, ok := index[link]; ok && node.HasAdmin() {
-			return link, true
+// maxAdminsNamed bounds how many admin principals one finding spells out.
+const maxAdminsNamed = 8
+
+// adminSummary names the admin principals an agent reaches, nearest first, each
+// with the sources that have to be believed for it. All of them and not only the
+// nearest: a second source could otherwise put its own in front of one that the
+// inventory declares, and the finding would no longer show that one.
+func adminSummary(index map[string]*model.Identity, agent string, admins []string, depth int, deepBy []string) string {
+	var b strings.Builder
+	for i, admin := range admins {
+		sources := graph.DelegationSources(index, agent, admin)
+		if i == maxAdminsNamed {
+			fmt.Fprintf(&b, "; +%d more", len(admins)-i)
+			break
 		}
+		if i == 0 {
+			// The depth sets the severity, and it may rest on a source that is
+			// not on the way to this admin: one that says who the admin acts for.
+			by := ""
+			for _, s := range deepBy {
+				if !slices.Contains(sources, s) {
+					by = " by " + namedBy(deepBy)
+				}
+			}
+			fmt.Fprintf(&b, "agent reaches admin via %s (delegation depth %d%s)", admin, depth, by)
+		} else {
+			fmt.Fprintf(&b, "; also via %s", admin)
+		}
+		fmt.Fprintf(&b, ", named by %s", namedBy(sources))
 	}
-	return "", false
+	return b.String()
+}
+
+// namedBy lists sources for a summary.
+func namedBy(sources []string) string {
+	names := make([]string, len(sources))
+	for i, s := range sources {
+		names[i] = model.Chain{Source: s}.Named()
+	}
+	return strings.Join(names, ", ")
 }

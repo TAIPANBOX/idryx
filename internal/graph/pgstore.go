@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
-	"errors"
 	"fmt"
 
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -165,21 +164,8 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 // visible; erasing one is silent.
 type Lists struct {
 	Grants bool // the permissions: every inventory
-	Chain  bool // the delegation chain: the agent inventory
+	Chain  bool // its own delegation chain: the agent inventory
 	Models bool // the declared models: the passport
-}
-
-// chainIsOwn reports whether the stored chain of id was named by id's own
-// source, or stored before a chain had an owner. Only that chain is taken back:
-// an inventory that names no principal says nothing of one the bus reported.
-func chainIsOwn(ctx context.Context, tx *sql.Tx, id *model.Identity) (bool, error) {
-	var owner string
-	err := tx.QueryRowContext(ctx,
-		`SELECT source FROM on_behalf_of WHERE identity_id = $1 ORDER BY position LIMIT 1`, id.ID).Scan(&owner)
-	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
-	}
-	return owner == id.Source || owner == "", err
 }
 
 // IngestIdentities writes fully-described identities and their permissions to the database.
@@ -272,26 +258,29 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 		}
 	}
 
-	// Pass 2: Write each identity's delegation chain now that all identities
+	// Pass 2: Write each identity's delegation chains now that all identities
 	// are present. Replace-in-place (delete then insert) keeps re-ingestion
-	// idempotent, same as the permissions handling above.
+	// idempotent, same as the permissions handling above, and it is per source:
+	// no load touches a chain another source named, or one with no source, since
+	// nobody can say whose that is (see UnownedChains).
 	for _, id := range identities {
-		replace := len(id.OnBehalfOf) > 0
-		if !replace && lists.Chain {
-			if replace, err = chainIsOwn(ctx, tx, id); err != nil {
-				return fmt.Errorf("read on_behalf_of for %q: %w", id.ID, err)
-			}
+		chains := id.OnBehalfOf
+		if lists.Chain {
+			// The source lists every chain it knows, so its own goes even when it
+			// names none now.
+			chains = append([]model.Chain{{Source: id.Source}}, chains...)
 		}
-		if replace {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM on_behalf_of WHERE identity_id = $1", id.ID); err != nil {
-				return fmt.Errorf("clear on_behalf_of for %q: %w", id.ID, err)
-			}
-		}
-		for i, principal := range id.OnBehalfOf {
+		for _, c := range chains {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO on_behalf_of (identity_id, position, principal, source) VALUES ($1, $2, $3, $4)`,
-				id.ID, i, principal, id.Source); err != nil {
-				return fmt.Errorf("insert on_behalf_of[%d] for %q: %w", i, id.ID, err)
+				"DELETE FROM on_behalf_of WHERE identity_id = $1 AND source = $2", id.ID, c.Source); err != nil {
+				return fmt.Errorf("clear on_behalf_of of %q for %q: %w", c.Source, id.ID, err)
+			}
+			for i, principal := range c.Principals {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO on_behalf_of (identity_id, source, position, principal) VALUES ($1, $2, $3, $4)`,
+					id.ID, c.Source, i, principal); err != nil {
+					return fmt.Errorf("insert on_behalf_of[%d] of %q for %q: %w", i, c.Source, id.ID, err)
+				}
 			}
 		}
 
@@ -313,6 +302,18 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	}
 
 	return tx.Commit()
+}
+
+// UnownedChains counts the identities with a delegation chain no source is
+// recorded for, which is every chain stored before the column existed. Such a
+// chain is walked like any other. No load takes it back, because a load cannot
+// tell that it is its own: treating it as the inventory's erased what the bus
+// had said, in silence. It leaves by an operator's hand, once every source has
+// been loaded again and has its own copy of what it says.
+func (s *PgStore) UnownedChains(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT identity_id) FROM on_behalf_of WHERE source = ''`).Scan(&n)
+	return n, err
 }
 
 // Snapshot reads the whole graph into an in-memory Store. The Store sorts events
@@ -379,25 +380,30 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		return nil, err
 	}
 
-	// Retrieve every identity's delegation chain (agent-passport SPEC §5:
-	// ordered root-first) and attach it in position order.
+	// Retrieve every identity's delegation chains (agent-passport SPEC §5:
+	// ordered root-first) and attach them source by source, in position order.
 	oboRows, err := tx.QueryContext(ctx,
-		`SELECT identity_id, principal FROM on_behalf_of ORDER BY identity_id, position`)
+		`SELECT identity_id, source, principal FROM on_behalf_of ORDER BY identity_id, source, position`)
 	if err != nil {
 		return nil, err
 	}
 	defer oboRows.Close()
+	type owner struct{ identityID, source string }
+	chains := map[owner][]string{}
 	for oboRows.Next() {
-		var identityID, principal string
-		if err := oboRows.Scan(&identityID, &principal); err != nil {
+		var o owner
+		var principal string
+		if err := oboRows.Scan(&o.identityID, &o.source, &principal); err != nil {
 			return nil, err
 		}
-		if idNode := store.ensure(identityID); idNode != nil {
-			idNode.OnBehalfOf = append(idNode.OnBehalfOf, principal)
-		}
+		chains[o] = append(chains[o], principal)
 	}
 	if err := oboRows.Err(); err != nil {
 		return nil, err
+	}
+	// setChain puts the sources in one order whatever the database's collation.
+	for o, principals := range chains {
+		setChain(store.ensure(o.identityID), o.source, principals)
 	}
 
 	// Retrieve every agent's Passport-declared models (SPEC §4.5) in

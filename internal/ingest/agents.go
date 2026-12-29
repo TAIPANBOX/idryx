@@ -58,7 +58,7 @@ func Agents(data []byte) ([]model.Identity, Report, error) {
 			Runtime: a.Runtime,
 		}
 		if a.OnBehalfOf != "" {
-			id.OnBehalfOf = []string{a.OnBehalfOf}
+			id.OnBehalfOf = model.ChainFrom(id.Source, a.OnBehalfOf)
 		}
 		if a.Created != "" {
 			if t, err := time.Parse(time.RFC3339, a.Created); err == nil {

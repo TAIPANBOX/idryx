@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 65 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 92 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -656,6 +656,15 @@ then the bus and egress: `over_privileged_nhi` and `undeclared_llm` answered onl
 `--db`. A load now takes back only what its own source can list. Four sources of one agent, loaded in
 each of the 24 orders, give the identity the in-memory graph holds
 (`TestPgSourcesLoadedInTurnMergeAsInMemory`).
+
+**Two sources that disagree on who an agent acts for.** @measured 2026-12-29 with binaries built from
+`8473c7b` and from this change, Postgres 18.3. The inventory names a principal that holds admin, a
+`wardryx.ndjson` event names `agent://acme.example/router` and `user://ann`. Before, `idryx detect
+--load agents:... --load wardryx:...` had no `excessive_agency` finding and the same two files in the
+other order had one. Now both orders give "agent reaches admin via agent://acme.example/lead (delegation
+depth 1), named by agents", and so does a database the older binary filled, once the inventory is loaded
+again. The older binary starts on the upgraded database, reads all three principals as one chain (depth
+3, critical), and its own load of the bus file brings its old answer back.
 
 **A name on the bus is not a right.** Which source may take a list back was first decided by the
 source inside the record, which on the bus is a name its writer picks. @measured on that tree

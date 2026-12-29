@@ -115,6 +115,15 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 	passports := filepath.Dir(write("passports/planner.json", `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"`+planner+`","owner":"platform","runtime":"langgraph",
 		"attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`))
 	bus := "tokenfuse:" + tokenfuse
+	// Two sources that disagree on who the agent acts for: only one of them names
+	// an admin, and it must be found whichever is read last.
+	says := func(source, principal string) string {
+		return source + ":" + write(source+".ndjson", `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"`+source+`","type":"policy_deny","agent_id":"`+planner+`","on_behalf_of":["`+principal+`"]}`+"\n")
+	}
+	const lead = "agent://acme.example/lead"
+	ann, busLead := says("wardryx", "user://ann"), says("mockryx", lead)
+	admins := "agents:" + write("admins.json", `{"agents":[{"id":"`+planner+`","owner":"p","onBehalfOf":"`+lead+`"},{"id":"`+lead+`","owner":"p","tools":["shell_exec"]}]}`)
+	others := "agents:" + write("others.json", `{"agents":[{"id":"`+planner+`","owner":"p","onBehalfOf":"user://bob"},{"id":"`+lead+`","owner":"p","tools":["shell_exec"]}]}`)
 
 	for _, c := range []struct {
 		name  string
@@ -129,6 +138,11 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 		{"an agent that goes round its web plane", []string{"scopyx:" + scopyx, "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
 		{"two producers at one instant", []string{"tokenfuse:" + tokenfuse, "wardryx:" + wardryx}, "data_exfiltration"},
 		{"one glob over the bus", []string{"tokenfuse:" + filepath.Join(dir, "*.ndjson"), "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
+		{"an admin in the inventory, then another principal on the bus", []string{admins, ann}, "excessive_agency"},
+		{"another principal on the bus, then an admin in the inventory", []string{ann, admins}, "excessive_agency"},
+		{"another principal in the inventory, then an admin on the bus", []string{others, busLead}, "excessive_agency"},
+		{"an admin on the bus, then another principal in the inventory", []string{busLead, others}, "excessive_agency"},
+		{"an admin on the bus, then another principal on the bus", []string{others, busLead, ann}, "excessive_agency"},
 		{"okta", []string{"okta:../../testdata/events.json"}, "mfa_fatigue"},
 		{"okta baseline", []string{"okta:../../testdata/baseline_events.json"}, ""},
 		{"egress", []string{"egress:../../testdata/egress.json"}, "shadow_ai"},
@@ -427,13 +441,55 @@ func TestLoadingASourceAgainTakesBackWhatItNoLongerSays(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := g.Identities()[0]
-		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+		if len(id.Permissions) != grants || len(id.Principals()) != principals || len(id.DeclaredModels) != models {
 			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
-				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+				len(id.Permissions), len(id.Principals()), len(id.DeclaredModels), grants, principals, models)
 		}
 	}
 	load(`,"onBehalfOf":"agent://acme.example/lead","tools":["shell_exec","plan"]`, `,"models":[{"provider":"anthropic"}]`)
 	has("loaded", 2, 1, 1)
 	load("", "")
 	has("loaded again with nothing in it", 0, 0, 0)
+}
+
+// TestLoadSaysWhichChainsNobodyOwns: a chain stored before its source was
+// recorded goes on being found, and no load removes it, so every load that could
+// be taken for having done so says it is there and how it leaves.
+func TestLoadSaysWhichChainsNobodyOwns(t *testing.T) {
+	dsn := emptyDSN(t)
+	dir := busDir(t, map[string]string{
+		"agents.json":    `{"agents":[{"id":"agent://acme.example/planner","owner":"p"}]}`,
+		"wardryx.ndjson": `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"wardryx","type":"policy_deny","agent_id":"agent://acme.example/planner"}` + "\n",
+	})
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	const remove = "DELETE FROM on_behalf_of WHERE source = ''"
+	if out := load("agents", "agents.json"); strings.Contains(out, remove) {
+		t.Errorf("a database with no such chain: %s", out)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO on_behalf_of (identity_id, position, principal) VALUES ('agent://acme.example/planner', 0, 'role:admin')`); err != nil {
+		t.Fatal(err)
+	}
+	for source, file := range map[string]string{"agents": "agents.json", "wardryx": "wardryx.ndjson"} {
+		if out := load(source, file); !strings.Contains(out, "1 identity(ies) have a delegation chain") || !strings.Contains(out, remove) {
+			t.Errorf("after loading %s: %s", source, out)
+		}
+	}
+	if _, err := db.Exec(remove); err != nil {
+		t.Fatal(err)
+	}
+	if out := load("agents", "agents.json"); strings.Contains(out, remove) {
+		t.Errorf("after the operator removed it: %s", out)
+	}
 }

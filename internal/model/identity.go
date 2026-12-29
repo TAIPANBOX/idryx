@@ -1,7 +1,13 @@
 // Package model defines the core data types of the idryx identity graph.
 package model
 
-import "time"
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
 
 // EventType is the normalized kind of an identity event.
 type EventType string
@@ -132,6 +138,38 @@ type DeclaredModel struct {
 	Endpoint string // specific API host, when declared, e.g. "api.anthropic.com"
 }
 
+// Chain is one source's word on who an identity acts for (agent-passport SPEC
+// §5). Principals are ordered root-first: the last is the immediate principal
+// that invoked the identity. Entries are agent:// or user:// URIs, or a legacy
+// plain identity ID, all treated as opaque strings.
+type Chain struct {
+	// Source is the connector or the bus producer that named the chain. Empty
+	// for one a database kept before it recorded whose it was.
+	Source     string
+	Principals []string
+}
+
+// ChainFrom is the OnBehalfOf of an identity one source describes.
+func ChainFrom(source string, principals ...string) []Chain {
+	if len(principals) == 0 {
+		return nil
+	}
+	return []Chain{{Source: source, Principals: append([]string(nil), principals...)}}
+}
+
+// Named says whose word the chain is, for a line a person reads. The name of a
+// bus source comes from a file name, so one that would not stay on its line is
+// quoted.
+func (c Chain) Named() string {
+	switch {
+	case c.Source == "":
+		return "a source not recorded"
+	case strings.ContainsFunc(c.Source, func(r rune) bool { return !unicode.IsPrint(r) || r == ',' || r == ';' }):
+		return strconv.Quote(c.Source)
+	}
+	return c.Source
+}
+
 // Identity is an actor in the graph: a human, service account, key, or agent.
 type Identity struct {
 	ID         string
@@ -149,12 +187,15 @@ type Identity struct {
 	// Agent / delegation metadata (zero for non-agents).
 	Runtime string // where the agent executes, e.g. "langgraph", "bedrock"
 
-	// OnBehalfOf is the agent's delegation chain (agent-passport SPEC §5):
-	// ordered root-first, the last element is the immediate principal that
-	// invoked this identity. Entries are agent:// or user:// URIs, or a
-	// legacy plain identity ID — all treated as opaque strings. An empty
-	// chain means the identity acts autonomously.
-	OnBehalfOf []string
+	// OnBehalfOf holds who this identity acts for, one delegation chain per
+	// source that named one: what an inventory declares and what the bus saw in
+	// operation are two facts, and neither replaces the other. In a graph the
+	// chains are sorted by source, one per source, none of them empty. No chain
+	// means no source named a principal.
+	//
+	// A question about reach is answered over all of them, by
+	// graph.WalkDelegationChain. Do not read the first one, or the last.
+	OnBehalfOf []Chain
 
 	// Parent is the agent's static provisioning parent (agent-passport SPEC
 	// §4.2: "the agent that provisions/spawns this one, if any — an org-chart
@@ -184,6 +225,28 @@ type Identity struct {
 
 	// MCP metadata (zero for non-MCP identities).
 	Shadow bool // MCP server in use but absent from the sanctioned registry
+}
+
+// Principals is OnBehalfOf as one root-first list, for a reader that has room for
+// one: the last is an immediate principal. For an identity one source describes
+// it is that source's chain as written. For several it is every principal they
+// name, once each, and not a chain anybody reported.
+func (i *Identity) Principals() []string {
+	if len(i.OnBehalfOf) == 1 {
+		return append([]string(nil), i.OnBehalfOf[0].Principals...)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range i.OnBehalfOf {
+		for j := len(c.Principals) - 1; j >= 0; j-- {
+			if p := c.Principals[j]; !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // IsAgent reports whether the identity is an AI agent.

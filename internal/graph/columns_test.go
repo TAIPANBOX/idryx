@@ -210,7 +210,7 @@ var identityPersistence = map[string]persistence{
 	"LastUsed":       {Table: "identities", Column: "last_used"},
 	"Permissions":    {Table: "permissions", Column: "identity_id"},
 	"Runtime":        {Table: "identities", Column: "runtime"},
-	"OnBehalfOf":     {Table: "on_behalf_of", Column: "principal"},
+	"OnBehalfOf":     {Table: "on_behalf_of", Column: "identity_id"},
 	"Parent":         {Table: "identities", Column: "parent"},
 	"Attestation":    {Table: "identities", Column: "attestation"},
 	"DeclaredModels": {Table: "declared_models", Column: "identity_id"},
@@ -223,6 +223,11 @@ var permissionPersistence = map[string]persistence{
 	"Used":    {Table: "permissions", Column: "used"},
 	"ARN":     {Table: "permissions", Column: "arn"},
 	"Actions": {Table: "permission_actions", Column: "action"},
+}
+
+var chainPersistence = map[string]persistence{
+	"Source":     {Table: "on_behalf_of", Column: "source"},
+	"Principals": {Table: "on_behalf_of", Column: "principal"},
 }
 
 var declaredModelPersistence = map[string]persistence{
@@ -294,5 +299,6 @@ func TestModelFieldsAllHaveAPersistenceDecision(t *testing.T) {
 	check("model.Identity", reflect.TypeOf(model.Identity{}), identityPersistence)
 	check("model.Event", reflect.TypeOf(model.Event{}), eventPersistence)
 	check("model.Permission", reflect.TypeOf(model.Permission{}), permissionPersistence)
+	check("model.Chain", reflect.TypeOf(model.Chain{}), chainPersistence)
 	check("model.DeclaredModel", reflect.TypeOf(model.DeclaredModel{}), declaredModelPersistence)
 }

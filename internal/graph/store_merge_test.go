@@ -23,11 +23,11 @@ func namesOf(ps []model.Permission) []string {
 // is not in the graph contributes nothing rather than failing the walk.
 func TestEffectivePermissionsFollowsTheDelegationChain(t *testing.T) {
 	g := New(nil)
-	g.AddIdentity(model.Identity{ID: "agent:bot", Type: model.IdentityAgent, OnBehalfOf: []string{"svc:deployer"},
+	g.AddIdentity(model.Identity{ID: "agent:bot", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "svc:deployer"),
 		Permissions: []model.Permission{{Name: "tool:search"}}})
-	g.AddIdentity(model.Identity{ID: "svc:deployer", Type: model.IdentityServiceAccount, OnBehalfOf: []string{"alice@x.com"},
+	g.AddIdentity(model.Identity{ID: "svc:deployer", Type: model.IdentityServiceAccount, OnBehalfOf: model.ChainFrom("agents", "alice@x.com"),
 		Permissions: []model.Permission{{Name: "s3:write"}}})
-	g.AddIdentity(model.Identity{ID: "alice@x.com", OnBehalfOf: []string{"ghost@x.com"}, Permissions: []model.Permission{{Name: "admin", Admin: true}}})
+	g.AddIdentity(model.Identity{ID: "alice@x.com", OnBehalfOf: model.ChainFrom("agents", "ghost@x.com"), Permissions: []model.Permission{{Name: "admin", Admin: true}}})
 
 	got := namesOf(g.EffectivePermissions("agent:bot"))
 	want := []string{"tool:search", "s3:write", "admin"}
@@ -49,7 +49,7 @@ func TestAddIdentityAMinimalRecordNeverErasesWhatIsKnown(t *testing.T) {
 	full := model.Identity{
 		ID: "agent:a", Type: model.IdentityAgent, Source: "agents", Owner: "team-x",
 		Created: created, LastUsed: used, Privileged: true, Runtime: "bedrock",
-		OnBehalfOf: []string{"alice@x.com"}, Parent: "agent:root", Attestation: "spiffe",
+		OnBehalfOf: model.ChainFrom("agents", "alice@x.com"), Parent: "agent:root", Attestation: "spiffe",
 		DeclaredModels: []model.DeclaredModel{{Provider: "anthropic"}}, Shadow: true,
 	}
 	g := New(nil)
@@ -68,7 +68,7 @@ func TestAddIdentityAMinimalRecordNeverErasesWhatIsKnown(t *testing.T) {
 	if !got.Privileged || !got.Shadow {
 		t.Errorf("privileged=%v shadow=%v, want both to stay true", got.Privileged, got.Shadow)
 	}
-	if !reflect.DeepEqual(got.OnBehalfOf, []string{"alice@x.com"}) || len(got.DeclaredModels) != 1 {
+	if !reflect.DeepEqual(got.Principals(), []string{"alice@x.com"}) || len(got.DeclaredModels) != 1 {
 		t.Errorf("chain %v / models %v lost", got.OnBehalfOf, got.DeclaredModels)
 	}
 
@@ -87,11 +87,11 @@ func TestAddIdentityCopiesSlicesItDoesNotOwn(t *testing.T) {
 	chain := []string{"alice@x.com"}
 	models := []model.DeclaredModel{{Provider: "openai"}}
 	g := New(nil)
-	g.AddIdentity(model.Identity{ID: "agent:a", Type: model.IdentityAgent, OnBehalfOf: chain, DeclaredModels: models})
+	g.AddIdentity(model.Identity{ID: "agent:a", Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: "agents", Principals: chain}}, DeclaredModels: models})
 	chain[0] = "mallory@x.com"
 	models[0].Provider = "evil"
 	got := g.Identities()[0]
-	if got.OnBehalfOf[0] != "alice@x.com" || got.DeclaredModels[0].Provider != "openai" {
+	if got.OnBehalfOf[0].Principals[0] != "alice@x.com" || got.DeclaredModels[0].Provider != "openai" {
 		t.Errorf("graph aliased the caller's slices: chain=%v models=%v", got.OnBehalfOf, got.DeclaredModels)
 	}
 }
