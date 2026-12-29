@@ -877,7 +877,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 223 named mutants with those of invariants 22, 23 and 25, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 226 named mutants with those of invariants 22, 23 and 25, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1165,7 +1165,9 @@ an absent invariant.
     and the event does not say so. A proof has no age: one old event silences for as
     long as the graph holds it, as any event did before. A file nothing declares is
     not asked for proof, and does not vouch for a claim in `claimed_agent_unknown`
-    either.
+    either: that asks `model.Identity.Known`, a positive word. Never read "not
+    undeclared" as "somebody vouches": a row is left with no source by the statement
+    that removes what a file said, and its events stay.
 
     The answer is kept with the event (`model.Event.Proven`, `events.proven`,
     `event_sources.proven`) and is no part of the event's natural key: two copies of
@@ -1178,8 +1180,9 @@ an absent invariant.
     (`internal/ingest/tokenfuse`), and with a database
     `TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres`,
     `TestPgAProvenEventAsInMemory`; for the claim nobody has on record,
-    `TestAnUndeclaredFileDoesNotVouchForAClaim` (`cmd/idryx`); gate: M190 to M204, M220
-    and M221 of `scripts/postgres-parity-mutants.sh`; scenarios:
+    `TestAnUndeclaredFileDoesNotVouchForAClaim`, `TestACleanUpDoesNotVouchForAClaim`
+    (`cmd/idryx`) and `TestOnlyAPositiveWordMakesAnIdentityKnown` (`internal/model`);
+    gate: M190 to M204, M220, M221 and M224 to M226 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/an-event-is-not-an-attestation.feature`)*
 
 ## Decisions that have no gate yet

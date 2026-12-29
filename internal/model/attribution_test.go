@@ -180,3 +180,27 @@ func TestAnIdentityWhoseTypeWasRemovedIsWhatTheRestSay(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyAPositiveWordMakesAnIdentityKnown: a row, or what a file nothing declares
+// left of itself, is nobody's word.
+func TestOnlyAPositiveWordMakesAnIdentityKnown(t *testing.T) {
+	for name, c := range map[string]struct {
+		is   Identity
+		want bool
+	}{
+		"nothing":                           {Identity{}, false},
+		"an inventory":                      {Identity{Source: "okta"}, true},
+		"a declared stream":                 {Identity{Source: "wardryx", Type: IdentityAgent}, true},
+		"an undeclared file":                {Identity{Source: "zz", Undeclared: true, Type: IdentityAgent}, false},
+		"its events once it was removed":    {Identity{Events: []Event{{Source: "zz"}}}, false},
+		"a log":                             {Identity{Events: []Event{{Source: "zz"}, {}}}, true},
+		"a declared file beside an old row": {Identity{Source: "aa", Undeclared: true, CalledAgentBy: []Word{{Source: "aa"}, {Source: "wardryx", Stream: "wardryx.ndjson"}}}, true},
+		"a Passport beside an old row":      {Identity{Source: "aa", Undeclared: true, CalledAgentBy: []Word{{Source: "passport"}}}, true},
+		"a word of an earlier release":      {Identity{Source: "aa", Undeclared: true, CalledAgentBy: []Word{{Source: "aa"}}}, false},
+		"an undeclared word":                {Identity{Source: "aa", Undeclared: true, CalledAgentBy: []Word{{Source: "zz", Stream: "zz.ndjson", Undeclared: true}}}, false},
+	} {
+		if got := c.is.Known(); got != c.want {
+			t.Errorf("%s: known %v, want %v", name, got, c.want)
+		}
+	}
+}

@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/aiusage"
+	"github.com/TAIPANBOX/idryx/internal/ebpfcapture"
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // emptyDSN returns a DSN whose search_path is a new, empty Postgres schema, so
@@ -899,6 +901,59 @@ func TestAPassportIsLayeredOntoAnInventoryOverPostgres(t *testing.T) {
 			if id.ID == planner && (id.Owner != "o" || id.Attestation != "spiffe-svid" || id.Source != "agents") {
 				t.Errorf("loaded as %v: owner %q, attestation %q, by %s, want the Passport's owner o on the inventory's agent", order, id.Owner, id.Attestation, id.Source)
 			}
+		}
+	}
+}
+
+// TestACleanUpDoesNotVouchForAClaim: the statement load prints for an undeclared file
+// leaves the row of the identity with no source, and what the file said of it, its
+// events, in place. Neither is anybody's word that the agent is known. A log is.
+func TestACleanUpDoesNotVouchForAClaim(t *testing.T) {
+	dir := busDir(t, map[string]string{"zz.ndjson": witnessLine("zz", "run_started", "")})
+	for _, statement := range []string{graph.RemoveSource("zz"), graph.RemoveUndeclared} {
+		dsn := emptyDSN(t)
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, "zz.ndjson")}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		s, err := graph.OpenPg(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		event := func(id string) {
+			t.Helper()
+			if err := s.Ingest(context.Background(), []model.Event{{IdentityID: id, Type: model.EventEgress, Resource: "api.openai.com:443", Time: time.Unix(1, 0)}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		event(ebpfcapture.ClaimedPrefix + planner)
+		finds := func() bool {
+			t.Helper()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.ContainsFunc(runDetectors(g), func(a model.Alert) bool { return a.Detector == "claimed_agent_unknown" })
+		}
+		if !finds() {
+			t.Error("before the clean-up: no finding")
+		}
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		if !finds() {
+			t.Errorf("after %s: the finding is gone", statement)
+		}
+		event(planner) // as a log names it
+		if finds() {
+			t.Error("a log names the agent, and it is still unknown")
 		}
 	}
 }

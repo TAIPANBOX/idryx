@@ -646,13 +646,19 @@ M = [
  ("M219", "nor is one more device", "internal/detect/detectors/shared_credential.go",
   "members{len(devices), sortedKeys(devices)}", "grown{len(devices)}", DETECT, MEMBER),
  ("M220", "a file nothing declares vouches for a claim", "internal/detect/detectors/claimed_agent_unknown.go",
-  "known[id.ID] = !id.Undeclared", "known[id.ID] = true", CLI, VOUCHES),
+  "known[id.ID] = id.Known()", "known[id.ID] = true", CLI, VOUCHES),
  ("M221", "the finding does not name that file", "internal/detect/detectors/claimed_agent_unknown.go",
   "by != \"\" {", "by != \"\" && false {", CLI, VOUCHES),
  ("M222", "a load reads nothing of whose word an identity already is", PG,
   "\" WHERE identity_id = ANY($1::text[])\"", "\" WHERE identity_id = ANY($1::text[]) AND FALSE\"", GRAPH, PGWORD),
  ("M223", "only the last thousand of a load are settled", PG,
   "len(locked) == attributeChunk {\n\t\t\tif err := settle(); err != nil {", "len(locked) == attributeChunk {\n\t\t\tlocked = locked[:0]\n\t\t\tif err := settle(); err != nil {", GRAPH, BIG),
+ ("M224", "a row with no source left in it vouches for a claim", WORD,
+  "return i.Source != \"\" && !i.Undeclared ||", "return !i.Undeclared ||", CLI, "TestACleanUpDoesNotVouchForAClaim"),
+ ("M225", "the events of a removed file vouch for it", WORD,
+  "{ return e.Source == \"\" })", "{ return e.Source == e.Source })", CLI, "TestACleanUpDoesNotVouchForAClaim"),
+ ("M226", "an agent only a log names is unknown", WORD,
+  "{ return e.Source == \"\" })", "{ return e.Source == \"\" && e.Source != \"\" })", CLI, "TestACleanUpDoesNotVouchForAClaim"),
 ]
 
 wanted = set(sys.argv[1:])

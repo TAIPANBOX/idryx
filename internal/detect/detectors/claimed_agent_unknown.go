@@ -54,15 +54,15 @@ func (d *ClaimedAgentUnknown) Detect(g graph.Reader) []model.Alert {
 	// to Passports would report every agent an operator tracks by some other
 	// means, which is a detector nobody keeps switched on.
 	//
-	// A record whose best word is that of a file nothing declares is not one of
-	// them: whoever can create a file on the bus would vouch for its own process.
+	// Only a positive word counts (model.Identity.Known). A file nothing declares is
+	// none: whoever can create one would vouch for its own process.
 	known := make(map[string]bool, len(identities))
 	undeclared := map[string]string{} // by whose word the graph has it, all the same
 	for _, id := range identities {
 		if ebpfcapture.IsClaimed(id.ID) {
 			continue
 		}
-		if known[id.ID] = !id.Undeclared; id.Undeclared {
+		if known[id.ID] = id.Known(); id.Undeclared {
 			undeclared[id.ID] = model.Chain{Source: id.Source, Undeclared: true}.Named()
 		}
 	}

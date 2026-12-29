@@ -21,3 +21,9 @@ Feature: An event in an agent's name is no proof that the agent is attested
     When one line in a file nothing declares names that agent
     Then the finding stays, and names that file
   # @test:TestAnUndeclaredFileDoesNotVouchForAClaim
+
+  Scenario: removing what an undeclared file said does not vouch for the claim either
+    Given such a file loaded into Postgres
+    When the operator runs the statement idryx load prints for it
+    Then the finding stays
+  # @test:TestACleanUpDoesNotVouchForAClaim

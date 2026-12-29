@@ -146,6 +146,18 @@ func (i *Identity) TypeByWord() {
 	i.Type, i.Source, i.Undeclared = IdentityAgent, best.Source, best.Undeclared
 }
 
+// Known reports whether somebody an operator chose to believe names the identity: an
+// inventory, a Passport or a declared stream by describing it, or a log by an event in
+// it. That a row is there says nothing: a file nothing declares makes one, and the
+// statement that removes what the file said leaves it, and its events, with no source.
+// Every event of a bus file has a source, and its file, if declared, has described the
+// identity too; one of a log has none.
+func (i *Identity) Known() bool {
+	return i.Source != "" && !i.Undeclared ||
+		slices.ContainsFunc(i.CalledAgentBy, func(w Word) bool { return !w.Undeclared && (w.Stream != "" || OffBus(w.Source)) }) ||
+		slices.ContainsFunc(i.Events, func(e Event) bool { return e.Source == "" })
+}
+
 // InPassport reports whether a Passport describes the identity, whichever source
 // its type is by.
 func (i *Identity) InPassport() bool {
