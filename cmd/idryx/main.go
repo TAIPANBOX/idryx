@@ -501,9 +501,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 		if err != nil {
 			return fmt.Errorf("parse %s: %w", spec.Source, err)
 		}
-		for _, id := range ids {
-			g.AddIdentity(id)
-		}
+		g.AddLoad(ids, graph.Lists{})
 		for _, e := range events {
 			g.AddEvent(e)
 		}
@@ -552,9 +550,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 	if ids, ok, rep, err := parseInventory(spec.Source, data); err != nil {
 		return err
 	} else if ok {
-		for _, id := range ids {
-			g.AddIdentity(id)
-		}
+		g.AddLoad(ids, graph.Lists{Chain: spec.Source == "agents"})
 		reportIngest(spec.Source, spec.Path, rep)
 		return nil
 	}
@@ -1134,7 +1130,7 @@ func warnIfNonLoopback(w io.Writer, addr string) {
 	if isLoopbackHost(host) {
 		return
 	}
-	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
+	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities, /api/delegation and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
 }
 
 func runServe(args []string) error {
@@ -1288,6 +1284,9 @@ func runLoad(args []string) error {
 		if err := store.RecordLoad(context.Background(), read); err != nil {
 			return err
 		}
+		if err := reportStaleChains(store); err != nil {
+			return err
+		}
 		if len(read) == 0 {
 			fmt.Fprintf(os.Stderr, "idryx: %s: no source is recorded as loaded: this input was not read to its end, or nothing in it says whose it is\n", *source)
 		}
@@ -1324,6 +1323,9 @@ func runLoad(args []string) error {
 		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
+		if err := reportStaleChains(store); err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
 		reportIngest(*source, fs.Arg(0), rep)
 		return ingestPassportsPg(store, *passports)
@@ -1344,6 +1346,45 @@ func runLoad(args []string) error {
 	reportIngest(*source, fs.Arg(0), rep)
 	return ingestPassportsPg(store, *passports)
 }
+
+// reportStaleChains says which chains no load has to come and replace, and how
+// each leaves: those stored before their file was recorded, those of a source that
+// has no load on record, and those of a file nothing declares. A chain goes on
+// counting until it is replaced, so without the line a principal taken away since
+// would be found with nobody told why.
+func reportStaleChains(store *graph.PgStore) error {
+	n, err := store.UnownedChains(context.Background())
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		fmt.Fprintf(os.Stderr, "idryx: %d identity(ies) have a delegation chain stored before its file was recorded, and it still counts. "+
+			"Once every source has been loaded again, remove those: DELETE FROM on_behalf_of WHERE %s;\n", n, graph.UnownedWhere)
+	}
+	sources, err := store.UnloadedChainSources(context.Background())
+	if err != nil {
+		return err
+	}
+	for i, source := range sources {
+		if i == maxStaleSources {
+			// What is left out is the end anybody can write to: the order is
+			// stream.Order, by which the undeclared come last.
+			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains that no load has to replace. "+
+				"To remove those of every undeclared stream: %s\n", len(sources)-i, graph.RemoveUndeclared)
+			break
+		}
+		why := "no load of it is on record"
+		if source.Undeclared {
+			why = "nothing declares that stream, so no load has to come and replace them"
+		}
+		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and %s. If it is not one of yours, remove them: %s\n",
+			source.Named(), why, graph.RemoveSource(source.Source))
+	}
+	return nil
+}
+
+// maxStaleSources bounds how many sources reportStaleChains spells out.
+const maxStaleSources = 20
 
 // passportSource is the name --passports is recorded under in source_loads: the
 // same one internal/ingest/passport puts on the identities it reads.

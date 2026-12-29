@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-529-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-570-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -188,7 +188,7 @@ Identities are connected by a small set of real edges, resolved by
 
 | Edge kind | Source field | What it means |
 |---|---|---|
-| `on_behalf_of` | `Identity.OnBehalfOf` (ordered, root-first) | the dynamic delegation chain: who this identity is acting for right now |
+| `on_behalf_of` | `Identity.OnBehalfOf` (every chain every source gave, each ordered root-first) | the dynamic delegation chains: who each source says this identity is acting for |
 | `owner` | `Identity.Owner` | the human or team accountable for rotating/revoking this identity |
 | `has_scope` | `Identity.Permissions[]` | a tool/policy grant, each carrying `Admin` and `Used` flags |
 | `calls_tool` | agent `Permissions[].Name` matched against an `mcp_server`'s `Permissions[].Name` | the join `agent_shadow_tool` uses to trace a poisoned tool to the agent that can call it |
@@ -202,10 +202,43 @@ admin-equivalent permissions **through its delegation chain**, agent -> sub-agen
 -> service account -> human. An agent's blast radius is the **union** of what
 every identity it can act as may do, and severity rises with delegation depth.
 
-Both `graph.WalkDelegationChain` (cycle-safe) and `graph.BlastRadius` (the
-de-duplicated union of every permission reachable through the chain) are shared
-by `excessive_agency`, `runaway_agent`, and the dashboard's delegation view: one
-core, reused everywhere agent reach matters.
+Every distinct chain counts. An inventory that declares one principal and a bus
+event that names another are two facts, and so are two events, so an agent that
+reaches an admin on the word of any of them is found, in whatever order they were
+loaded; the finding names the source. Loading a file again replaces what that
+file said before of the agents it names a chain for, which is how a chain is
+withdrawn. A file is known by its source and its whole name (`tokenfuse.ndjson`).
+
+An agent the file no longer names **keeps** the chains the file gave it, because a
+silence on the bus withdraws nothing. In a database an operator withdraws them, for
+one agent and one file, from both tables:
+
+```sql
+DELETE FROM on_behalf_of WHERE identity_id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse.ndjson';
+DELETE FROM on_behalf_of_cut WHERE identity_id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse.ndjson';
+```
+
+**Delegation depth** is the number of principals on the longest line of
+delegation from the agent. A line goes from an identity to the immediate principal
+of one of its chains, along that chain, and at any principal on into that one's
+own chains; principals that act for one another in a cycle are all counted, once.
+Several sources that name one principal each add one level, not several.
+
+One walk, `graph.Delegations` (cycle-safe), gives the chain, the depth and the
+blast radius (the de-duplicated union of every permission reachable through the
+chains) to `excessive_agency`, `runaway_agent`, the Agent-BOM, and the dashboard's
+delegation view, which asks `/api/delegation?identity=<id>`.
+
+In `/api/identities`, `on_behalf_of` is the **union** of every principal any
+source named, root first. With more than one chain it is a list and not a chain,
+so do not draw arrows through it. `on_behalf_of_by_source` holds the chains: one
+entry each, with its `principals`, the `source` as it was written (empty where a
+database recorded none), the bus file as `stream`, `undeclared` where it applies,
+and `shown`, the source in a form that is safe to draw. `on_behalf_of_order_lost`
+names the sources with a chain whose order idryx did not keep: one of more than 32
+entries, or one past 64 distinct ones in a file. Every principal in it is there, as
+a chain of one, so who the agent reaches, its admins and its blast radius are
+exact, and the findings say that the depth is at least what they show.
 
 ### Agent identities and the Agent Passport
 
@@ -814,7 +847,7 @@ IDRYX_OTLP_ENDPOINT=http://localhost:4318 idryx detect --load tokenfuse:tokenfus
 
 **Web dashboard** (`internal/server`, `idryx serve`) - a read-only HTTP server
 with a self-contained HTML dashboard and a JSON API (`/api/alerts`,
-`/api/identities`, `/api/remediations`, `/healthz`). Read-only by design: idryx
+`/api/identities`, `/api/delegation`, `/api/remediations`, `/healthz`). Read-only by design: idryx
 observes, it never mutates the IdP. The served graph is **live**: a long-lived
 `idryx serve` re-reads its source instead of answering from a snapshot frozen
 at boot, so a growing event file surfaces new alerts without a restart (found
@@ -838,9 +871,15 @@ join table for the cloud actions each grant allows, and an ordered
 all applied as additive `IF NOT EXISTS` migrations, so an existing database
 upgrades in place, and several instances may start on it at once. Events loaded
 before 1.4.3 have no recorded producer and read as unknown; load the same files
-again to fill it in, which adds no second copy. Load the sources one after
+again to fill it in, which adds no second copy. A delegation chain stored before
+1.5.0 has no recorded file, unless it is the inventory's: it still counts, no load
+removes it, and `idryx load` says how many there are and how to remove them once
+every source has been loaded again. It also lists the sources whose chains no load has
+to replace, those with no load on record and those nothing declares, with the
+statement that removes each. Load the sources one after
 another in any order: what one says of an identity is kept when the next one does
-not mention it, and a source loaded again replaces what it said before. Event
+not mention it, and a source loaded again replaces what it said before (its
+delegation chains file by file, and give two files of one name in one glob). Event
 times come back in UTC. `idryx load` exits non-zero when a bus file was not read
 to its end; what came before the line that stopped it is stored, and the load is
 not recorded. "Detectors run unchanged over either backend" is

@@ -4,9 +4,11 @@ package remediation
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
@@ -166,14 +168,56 @@ func rotateAzure(id model.Identity) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// maxGrantsShown is how many principals the advice for one agent repeats. Those
+// an inventory names are repeated whatever their number.
+const maxGrantsShown = 8
+
 func rotateAgent(id model.Identity) string {
 	name := lastSegment(id.ID)
 	var sb strings.Builder
 	sb.WriteString("# AI Agent Credential Rotation\n")
 	sb.WriteString(fmt.Sprintf("# Revoke and reissue the long-lived API token for agent %q.\n", id.ID))
-	if len(id.OnBehalfOf) > 0 {
-		immediate := id.OnBehalfOf[len(id.OnBehalfOf)-1]
-		sb.WriteString(fmt.Sprintf("# This agent delegates from %s; rotating its token does not change that grant.\n", immediate))
+	// Each immediate principal, since any of the grants may be the live one.
+	// Quoted: on the bus it is text a producer wrote, and a line break in it
+	// would leave this comment and become Terraform.
+	type grant struct {
+		text string
+		by   model.Chain
+	}
+	var grants []grant
+	listed := map[string]bool{}
+	chains := slices.Clone(id.OnBehalfOf)
+	slices.SortStableFunc(chains, stream.Order)
+	for _, c := range chains {
+		if len(c.Principals) == 0 {
+			continue
+		}
+		text := fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
+			c.Principals[len(c.Principals)-1], c.Named())
+		if !listed[text] {
+			listed[text] = true
+			grants = append(grants, grant{text, c})
+		}
+	}
+	more, onBus := 0, 0
+	for i, g := range grants {
+		if i < maxGrantsShown || stream.Rank(g.by) == stream.Inventory {
+			sb.WriteString(g.text)
+			continue
+		}
+		more++
+		if g.by.Stream != "" {
+			onBus++
+		}
+	}
+	if more > 0 {
+		sb.WriteString(fmt.Sprintf("# And %d more, %d of them named on the bus.\n", more, onBus))
+	}
+	for _, c := range chains {
+		if c.Cut {
+			sb.WriteString("# The order of a delegation chain was not kept, so one listed here may stand further up than the immediate principal.\n")
+			break
+		}
 	}
 	sb.WriteString(fmt.Sprintf("# 1. Issue a new token in the agent runtime/gateway for %q.\n", name))
 	sb.WriteString("# 2. Update the agent's secret store, then revoke the previous token.\n\n")

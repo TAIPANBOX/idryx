@@ -67,7 +67,7 @@ func runawayAgentGraph() *graph.Store {
 	g.AddIdentity(model.Identity{ID: "principal:two-facts", Type: model.IdentityServiceAccount})
 	g.AddIdentity(model.Identity{
 		ID: "agent:two-facts", Type: model.IdentityAgent, Privileged: true, Attestation: "mtls-cert",
-		OnBehalfOf: []string{"principal:two-facts"},
+		OnBehalfOf: model.ChainFrom("agents", "principal:two-facts"),
 	})
 	g.AddEvent(spendEvent("agent:two-facts", model.EventFanoutExplosion, time.Hour))
 
@@ -76,7 +76,7 @@ func runawayAgentGraph() *graph.Store {
 	g.AddIdentity(model.Identity{ID: "principal:three-facts", Type: model.IdentityServiceAccount})
 	g.AddIdentity(model.Identity{
 		ID: "agent:three-facts", Type: model.IdentityAgent, Privileged: true,
-		OnBehalfOf: []string{"principal:three-facts"}, // Attestation left zero (unset)
+		OnBehalfOf: model.ChainFrom("agents", "principal:three-facts"), // Attestation left zero (unset)
 	})
 	g.AddEvent(spendEvent("agent:three-facts", model.EventBreakerTripped, time.Hour))
 
@@ -86,7 +86,7 @@ func runawayAgentGraph() *graph.Store {
 	g.AddIdentity(model.Identity{ID: "principal:four-facts", Type: model.IdentityServiceAccount})
 	g.AddIdentity(model.Identity{
 		ID: "agent:four-facts", Type: model.IdentityAgent, Privileged: true, Attestation: "none",
-		OnBehalfOf: []string{"principal:four-facts"}, Permissions: fivePerms(),
+		OnBehalfOf: model.ChainFrom("agents", "principal:four-facts"), Permissions: fivePerms(),
 	})
 	g.AddEvent(spendEvent("agent:four-facts", model.EventBudgetExhausted, time.Hour))
 	g.AddEvent(spendEvent("agent:four-facts", model.EventSpendSpike, 2*time.Hour))
@@ -226,5 +226,22 @@ func TestRunawayAgentDeterministic(t *testing.T) {
 	second := NewRunawayAgent().Detect(g)
 	if !reflect.DeepEqual(first, second) {
 		t.Errorf("non-deterministic output:\nfirst:  %+v\nsecond: %+v", first, second)
+	}
+}
+
+// TestRunawayAgentCountsEverySourceAsOneFact: the reach of what each source
+// named is added up, delegation stays one fact, and depth is of one chain.
+func TestRunawayAgentCountsEverySourceAsOneFact(t *testing.T) {
+	withFixedNow(t)
+	g := graph.New(nil)
+	g.AddIdentity(model.Identity{ID: "role:a", Permissions: fivePerms()[:3]})
+	g.AddIdentity(model.Identity{ID: "role:b", Permissions: fivePerms()[3:]})
+	g.AddIdentity(model.Identity{ID: "agent:x", Type: model.IdentityAgent, Attestation: "oidc", OnBehalfOf: model.ChainFrom("agents", "role:a")})
+	g.AddIdentity(model.Identity{ID: "agent:x", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("wardryx", "role:b")})
+	g.AddEvent(spendEvent("agent:x", model.EventBudgetExhausted, time.Hour))
+
+	want := "agent spend incident: budget_exhausted=1; delegation depth 1 (named by agents, wardryx); attestation=oidc; blast radius 5 permission(s); corroborating: delegation depth 1, blast radius 5"
+	if a := detect(NewRunawayAgent(), g)["agent:x"]; a.Summary != want || a.Severity != model.SeverityHigh {
+		t.Errorf(" got %s %q\nwant high %q", a.Severity, a.Summary, want)
 	}
 }

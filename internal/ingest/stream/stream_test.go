@@ -272,3 +272,23 @@ func TestValidNameIsWhatADeclarationCanCarry(t *testing.T) {
 		}
 	}
 }
+
+// keyryx writes two files, the witness's keyryx.ndjson and custody's
+// keyryx-custody.ndjson, and both carry keyryx and nothing else
+// (agent-passport SPEC 6.2).
+func TestKeyryxAndItsCustodyStreamCarryKeyryxOnly(t *testing.T) {
+	p := Default()
+	for _, stem := range []string{"keyryx", "keyryx-custody"} {
+		if got := p.Check(stem, "keyryx"); got != Allowed {
+			t.Errorf("%s.ndjson carrying keyryx: %v, want Allowed", stem, got)
+		}
+		for _, claim := range []string{"wardryx", "keyryx-custody"} {
+			if got := p.Check(stem, claim); got != Foreign {
+				t.Errorf("%s.ndjson carrying %s: %v, want Foreign", stem, claim, got)
+			}
+		}
+	}
+	if got := p.Check("wardryx", "keyryx"); got != Foreign {
+		t.Errorf("wardryx.ndjson carrying keyryx: %v, want Foreign", got)
+	}
+}

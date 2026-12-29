@@ -39,14 +39,14 @@ func bomGraph() *graph.Store {
 			{Name: "repo_write", Admin: true, Used: true},
 			{Name: "repo_read", Admin: false, Used: true},
 		},
-		OnBehalfOf: []string{"user:human1"},
+		OnBehalfOf: model.ChainFrom("agents", "user:human1"),
 	})
 	g.AddIdentity(model.Identity{ID: "agent:beta", Type: model.IdentityAgent})
 	g.AddIdentity(model.Identity{
 		ID:          "agent:gamma",
 		Type:        model.IdentityAgent,
 		Permissions: []model.Permission{{Name: "deploy"}},
-		OnBehalfOf:  []string{"agent:alpha"},
+		OnBehalfOf:  model.ChainFrom("agents", "agent:alpha"),
 	})
 	g.AddIdentity(model.Identity{
 		ID: "role:sa", Type: model.IdentityServiceAccount, Privileged: true,
@@ -167,5 +167,33 @@ func TestBuildEmptyGraph(t *testing.T) {
 	got := Build(graph.New(nil))
 	if len(got.Agents) != 0 {
 		t.Errorf("empty graph should produce zero agents, got %d", len(got.Agents))
+	}
+}
+
+// TestBuildTakesEverySourcesChain: the BOM holds what any source named, says
+// whose word it is, and counts depth along one chain.
+func TestBuildTakesEverySourcesChain(t *testing.T) {
+	withFixedNow(t)
+	g := bomGraph()
+	g.AddIdentity(model.Identity{ID: "agent:beta", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("wardryx", "user:ann")})
+	g.AddIdentity(model.Identity{ID: "agent:beta", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "role:sa")})
+	b := Build(g)
+	beta := b.Agents[1]
+	if want := []string{"agent:beta", "role:sa", "user:ann"}; !reflect.DeepEqual(beta.DelegationChain, want) {
+		t.Errorf("chain = %v, want %v", beta.DelegationChain, want)
+	}
+	if want := []string{"AdministratorAccess"}; !reflect.DeepEqual(beta.BlastRadius, want) {
+		t.Errorf("blast radius = %v, want %v", beta.BlastRadius, want)
+	}
+	props := map[string]string{}
+	for _, p := range toComponent(beta).Properties {
+		props[p.Name] = p.Value
+	}
+	for name, want := range map[string]string{
+		"idryx:delegationDepth": "1", "idryx:onBehalfOf": "role:sa,user:ann", "idryx:delegationSources": "agents,wardryx", "idryx:blastRadiusCount": "1",
+	} {
+		if props[name] != want {
+			t.Errorf("%s = %q, want %q", name, props[name], want)
+		}
 	}
 }

@@ -6,10 +6,12 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 	"github.com/TAIPANBOX/idryx/internal/remediation"
 )
@@ -29,11 +31,12 @@ type Server struct {
 	graph    graph.Reader
 	alerts   []model.Alert
 	remParam []graph.StoredRemediation // when non-nil, served instead of recomputing
+	walks    *walks                    // of graph, replaced with it
 }
 
 // New returns a Server over the given graph and precomputed alerts.
 func New(g graph.Reader, alerts []model.Alert) *Server {
-	return &Server{graph: g, alerts: alerts}
+	return &Server{graph: g, alerts: alerts, walks: &walks{}}
 }
 
 // Replace swaps in a freshly rebuilt graph and its alerts, atomically with
@@ -43,6 +46,7 @@ func (s *Server) Replace(g graph.Reader, alerts []model.Alert) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.graph = g
+	s.walks = &walks{}
 	s.alerts = alerts
 }
 
@@ -61,6 +65,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/alerts", s.handleAlerts)
 	mux.HandleFunc("/api/identities", s.handleIdentities)
 	mux.HandleFunc("/api/remediations", s.handleRemediations)
+	mux.HandleFunc("/api/delegation", s.handleDelegation)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
@@ -141,20 +146,152 @@ type apiRecommendation struct {
 }
 
 type apiIdentity struct {
-	ID          string          `json:"id"`
-	Type        string          `json:"type"`
-	Privileged  bool            `json:"privileged"`
-	Source      string          `json:"source"`
-	Owner       string          `json:"owner"`
-	Created     string          `json:"created,omitempty"`
-	LastUsed    string          `json:"last_used,omitempty"`
-	Runtime     string          `json:"runtime,omitempty"`
-	OnBehalfOf  []string        `json:"on_behalf_of,omitempty"`
+	ID         string `json:"id"`
+	Type       string `json:"type"`
+	Privileged bool   `json:"privileged"`
+	Source     string `json:"source"`
+	Owner      string `json:"owner"`
+	Created    string `json:"created,omitempty"`
+	LastUsed   string `json:"last_used,omitempty"`
+	Runtime    string `json:"runtime,omitempty"`
+	// OnBehalfOf is every principal any source named, as one root-first list
+	// (model.Identity.Principals). It is a union and, with more than one chain,
+	// not a chain: BySource holds the chains, and is what to draw.
+	OnBehalfOf []string   `json:"on_behalf_of,omitempty"`
+	BySource   []apiChain `json:"on_behalf_of_by_source,omitempty"`
+	// OrderLost names the sources with a chain whose order was not kept: its
+	// principals are in BySource, each as a chain of one.
+	OrderLost   []apiSource     `json:"on_behalf_of_order_lost,omitempty"`
 	Permissions []apiPermission `json:"permissions,omitempty"`
 	Remediation *apiRemediation `json:"remediation,omitempty"`
 	Rotation    *apiRemediation `json:"rotation,omitempty"`
 	Events      int             `json:"events"`
 	Alerts      int             `json:"alerts"`
+}
+
+// apiSource says whose word something is. Source is as the producer wrote it and
+// empty where a database recorded none; Shown is the same for a person to read,
+// with a name that could pass for another one quoted and escaped, and is what a
+// page should draw.
+type apiSource struct {
+	Source     string `json:"source"`
+	Stream     string `json:"stream,omitempty"`
+	Undeclared bool   `json:"undeclared,omitempty"`
+	Shown      string `json:"shown"`
+}
+
+func sourceOf(c model.Chain) apiSource {
+	return apiSource{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared, Shown: c.Named()}
+}
+
+// apiChain is one chain a source gave for an identity, root first.
+type apiChain struct {
+	apiSource
+	Principals []string `json:"principals"`
+}
+
+// apiDelegation is the walk the detectors decide by, for one identity: what
+// /api/delegation answers and the dashboard draws. OrderLost names the sources
+// that gave a chain whose order was not kept (model.Chain.Cut): the chain and the
+// blast radius are exact, and the depth is at least what is shown.
+type apiDelegation struct {
+	Identity    string      `json:"identity"`
+	Depth       int         `json:"depth"`
+	Chain       []apiLink   `json:"chain"`
+	BlastRadius []apiGrant  `json:"blast_radius"`
+	OrderLost   []apiSource `json:"order_lost,omitempty"`
+}
+
+// apiLink is one principal of the walk and the sources that name it as one. The
+// first link is the identity itself, which nobody has to name.
+type apiLink struct {
+	Identity string      `json:"identity"`
+	Sources  []apiSource `json:"sources"`
+}
+
+type apiGrant struct {
+	Name  string `json:"name"`
+	Admin bool   `json:"admin"`
+	Via   string `json:"via"`
+}
+
+// walks is the delegation graph of the graph being served, built by the first
+// question about it and kept until the graph is replaced. The API has no
+// authentication, so answering must not cost a walk over everybody each time,
+// nor hold the lock the refresh waits for, and mu lets one question at a time
+// spend the time it takes.
+type walks struct {
+	mu          sync.Mutex
+	index       map[string]*model.Identity
+	delegations *graph.Delegations
+}
+
+// handleDelegation answers for one identity and not in /api/identities, because
+// a walk per identity makes that document grow with the square of the graph.
+func (s *Server) handleDelegation(w http.ResponseWriter, r *http.Request) {
+	s.mu.RLock()
+	g, walks := s.graph, s.walks
+	s.mu.RUnlock()
+
+	id := r.URL.Query().Get("identity")
+	out, ok := walks.delegation(g, id)
+	if !ok {
+		http.Error(w, "no such identity", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, out)
+}
+
+func (k *walks) delegation(g graph.Reader, id string) (apiDelegation, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.delegations == nil {
+		ids := g.Identities()
+		k.index = make(map[string]*model.Identity, len(ids))
+		for _, id := range ids {
+			k.index[id.ID] = id
+		}
+		k.delegations = graph.NewDelegations(ids)
+	}
+	if _, ok := k.index[id]; !ok {
+		return apiDelegation{}, false
+	}
+	reach := k.delegations.From(id)
+	depth, _ := reach.Depth()
+	out := apiDelegation{Identity: id, Depth: depth, BlastRadius: []apiGrant{}}
+	chain := reach.Chain()
+	var said []model.Chain
+	for _, link := range chain {
+		node, ok := k.index[link]
+		if !ok {
+			continue
+		}
+		said = append(said, node.OnBehalfOf...)
+	}
+	slices.SortFunc(said, stream.Order)
+	named := map[string][]apiSource{}
+	for _, c := range said {
+		by := sourceOf(c)
+		if c.Cut && !slices.Contains(out.OrderLost, by) {
+			out.OrderLost = append(out.OrderLost, by)
+		}
+		for _, p := range c.Principals {
+			if !slices.Contains(named[p], by) {
+				named[p] = append(named[p], by)
+			}
+		}
+	}
+	for i, link := range chain {
+		l := apiLink{Identity: link, Sources: []apiSource{}}
+		if i > 0 {
+			l.Sources = named[link]
+		}
+		out.Chain = append(out.Chain, l)
+	}
+	for _, g := range reach.Grants() {
+		out.BlastRadius = append(out.BlastRadius, apiGrant{Name: g.Name, Admin: g.Admin, Via: g.Via})
+	}
+	return out, true
 }
 
 func (s *Server) identitiesJSON() []apiIdentity {
@@ -173,6 +310,18 @@ func (s *Server) identitiesJSON() []apiIdentity {
 				Admin: p.Admin,
 				Used:  p.Used,
 			})
+		}
+
+		var bySource []apiChain
+		var orderLost []apiSource
+		chains := slices.Clone(id.OnBehalfOf)
+		slices.SortFunc(chains, stream.Order)
+		for _, c := range chains {
+			if c.Cut {
+				orderLost = append(orderLost, sourceOf(c))
+				continue
+			}
+			bySource = append(bySource, apiChain{apiSource: sourceOf(c), Principals: c.Principals})
 		}
 
 		createdStr := ""
@@ -217,7 +366,9 @@ func (s *Server) identitiesJSON() []apiIdentity {
 			Created:     createdStr,
 			LastUsed:    lastUsedStr,
 			Runtime:     id.Runtime,
-			OnBehalfOf:  id.OnBehalfOf,
+			OnBehalfOf:  id.Principals(),
+			BySource:    bySource,
+			OrderLost:   orderLost,
 			Permissions: perms,
 			Remediation: remData,
 			Rotation:    rotData,

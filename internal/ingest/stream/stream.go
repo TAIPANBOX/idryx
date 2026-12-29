@@ -38,11 +38,14 @@
 package stream
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
-	"regexp"
+	"slices"
 	"sort"
 	"strings"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // Verdict is what [Policy.Check] decides about one line.
@@ -62,14 +65,15 @@ const (
 // knownSources are the sources agent-passport SPEC.md 6.2 registers, as read
 // by estate-gates C4's producer table, plus agent-conform (agent-stack-go#66,
 // registered in agent-passport#69: file agent-conform.ndjson, source
-// agent-conform, types chain_broken and chain_unchained). Each is a
-// single-source stream under the stem == source convention. A source the registry gains later is an
+// agent-conform, types chain_broken and chain_unchained) and keyryx (SPEC 6.2,
+// file keyryx.ndjson, which its witness writes). Each is a single-source stream
+// under the stem == source convention. A source the registry gains later is an
 // unknown stream here until this list or the operator's declaration learns it,
 // which is the loud direction to be wrong in.
 var knownSources = []string{
 	"agent-conform", "console", "costcrew", "engram", "heraldyx", "idryx",
-	"mockryx", "qryx", "scopyx", "tokenfuse", "typryx", "vouchryx", "verdryx",
-	"wardryx",
+	"keyryx", "mockryx", "qryx", "scopyx", "tokenfuse", "typryx", "vouchryx",
+	"verdryx", "wardryx",
 }
 
 // exceptions is the measured set of files whose stem is not their source, or
@@ -86,6 +90,11 @@ var knownSources = []string{
 //     the same binary and crate stamp `tokenfuse` (tokenfuse v1.11.0
 //     crates/core/src/agent_event.rs:42; crates/gateway/src/main.rs chooses the
 //     wire from TOKENFUSE_WIRE and does not touch the exporter).
+//   - keyryx-custody: keyryx's custody role writes key_rotated and key_revoked
+//     to its own file, because custody and the witness never share a process, a
+//     uid or a data directory (keyryx invariant 7) and the witness already
+//     appends to keyryx.ndjson. Both stamp `keyryx` (agent-passport SPEC 6.2;
+//     keyryx internal/announce/announce.go:108).
 //
 // Deliberately NOT here: demo. `taipan demo` writes one synthetic file whose
 // lines are attributed to six planes (taipan src/commands/demo.rs,
@@ -104,6 +113,7 @@ var exceptions = map[string][]string{
 	"tokenfuse-cloud":  {"tokenfuse"},
 	"tokenfuse-mcp":    {"tokenfuse"},
 	"tokenfuse-openai": {"tokenfuse"},
+	"keyryx-custody":   {"keyryx"},
 }
 
 // offBus are the sources idryx reads by a loader of their own: inventories, logs
@@ -122,6 +132,32 @@ var offBus = map[string]bool{
 // OffBus reports whether source is the name of something that is not read from
 // the bus. The case does not matter: a reader would not tell the two apart.
 func OffBus(source string) bool { return offBus[strings.ToLower(source)] }
+
+// The ranks of whose word a chain is.
+const (
+	Inventory  = iota // what the operator's own inventory declares
+	Declared          // a stream of the bus somebody declared, or one not recorded
+	Undeclared        // a file on the bus nothing declares
+)
+
+// Rank tells whose word a chain is.
+func Rank(c model.Chain) int {
+	switch {
+	case OffBus(c.Source):
+		return Inventory
+	case c.Undeclared:
+		return Undeclared
+	}
+	return Declared
+}
+
+// Order is the one order the words of several sources are shown in, to be used
+// with a sort by everything that lists them: a finding, the rotation advice, the
+// API and the dashboard. Whatever has to be left out of a list then falls off the
+// end that anybody can write to, and never off the inventory's.
+func Order(a, b model.Chain) int {
+	return cmp.Or(cmp.Compare(Rank(a), Rank(b)), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Stream, b.Stream), slices.Compare(a.Principals, b.Principals))
+}
 
 // Policy maps a stream stem to the sources it may carry.
 type Policy struct {
@@ -236,17 +272,11 @@ func Stem(path string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-// name is the shape of a stem or a source in an operator declaration. Wider
-// than the registry's `[a-z0-9-]+` so a box with its own naming is not
-// refused, and narrower than anything that could carry a separator or a
-// control character into a message.
-var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 // ValidName reports whether s can appear in a declaration, as a stem or as a
-// source. A caller building a hint of the form `stem=source` out of text a
-// producer wrote uses it to refuse to print a hint that could not be typed
-// back in.
-func ValidName(s string) bool { return name.MatchString(s) }
+// source (model.ValidSource). A caller building a hint of the form
+// `stem=source` out of text a producer wrote uses it to refuse to print a hint
+// that could not be typed back in.
+func ValidName(s string) bool { return model.ValidSource(s) }
 
 // ParseExtra reads the operator's declaration: comma-separated entries, each
 // `stem=source|source`. For example `events=tokenfuse|wardryx,mix=a|b`.
@@ -267,13 +297,13 @@ func ParseExtra(spec string) (map[string][]string, error) {
 		}
 		stem, list, ok := strings.Cut(entry, "=")
 		stem = strings.TrimSpace(stem)
-		if !ok || !name.MatchString(stem) {
+		if !ok || !ValidName(stem) {
 			return nil, fmt.Errorf("stream declaration %q: want stem=source|source", entry)
 		}
 		var sources []string
 		for _, s := range strings.Split(list, "|") {
 			s = strings.TrimSpace(s)
-			if !name.MatchString(s) {
+			if !ValidName(s) {
 				return nil, fmt.Errorf("stream declaration %q: %q is not a source name", entry, s)
 			}
 			if OffBus(s) {

@@ -235,7 +235,7 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 			Type:       model.IdentityServiceAccount,
 			Source:     "aws_iam",
 			Owner:      "human-owner@x.com",
-			OnBehalfOf: []string{"human-owner@x.com"},
+			OnBehalfOf: model.ChainFrom("agents", "human-owner@x.com"),
 			Created:    createdTime,
 			LastUsed:   lastUsedTime,
 			Privileged: false,
@@ -258,7 +258,7 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 			LastUsed:   lastUsedTime.Add(time.Hour),
 			Privileged: false,
 			Runtime:    "langgraph",
-			OnBehalfOf: []string{"service-account-1"},
+			OnBehalfOf: model.ChainFrom("agents", "service-account-1"),
 			Permissions: []model.Permission{
 				{Name: "AgentTool_Jira", Admin: false, Used: true},
 			},
@@ -273,7 +273,7 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 			Source:     "tokenfuse",
 			Owner:      "human-owner@x.com",
 			Runtime:    "tokenfuse-run",
-			OnBehalfOf: []string{"human-owner@x.com", "service-account-1"},
+			OnBehalfOf: model.ChainFrom("agents", "human-owner@x.com", "service-account-1"),
 		},
 	}
 
@@ -327,7 +327,7 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 
 	agent := byID["ai-agent-1"]
 	if agent == nil || agent.Type != model.IdentityAgent || agent.Runtime != "langgraph" ||
-		len(agent.OnBehalfOf) != 1 || agent.OnBehalfOf[0] != "service-account-1" {
+		len(agent.Principals()) != 1 || agent.Principals()[0] != "service-account-1" {
 		t.Errorf("invalid agent: %+v", agent)
 	}
 	if len(agent.Permissions) != 1 || agent.Permissions[0].Name != "AgentTool_Jira" || !agent.Permissions[0].Used {
@@ -354,8 +354,8 @@ func TestPgIngestIdentitiesAndSnapshot(t *testing.T) {
 	// ai-agent-2 carries its full chain in one array (persisted via the
 	// on_behalf_of join table): position order must survive the round trip.
 	agent2 := byID["ai-agent-2"]
-	if agent2 == nil || len(agent2.OnBehalfOf) != 2 ||
-		agent2.OnBehalfOf[0] != "human-owner@x.com" || agent2.OnBehalfOf[1] != "service-account-1" {
+	if agent2 == nil || len(agent2.Principals()) != 2 ||
+		agent2.Principals()[0] != "human-owner@x.com" || agent2.Principals()[1] != "service-account-1" {
 		t.Errorf("invalid ai-agent-2 chain: %+v", agent2)
 	}
 	chain2 := store.DelegationChain("ai-agent-2")
@@ -422,11 +422,11 @@ func TestPgLegacyOnBehalfOfBackfill(t *testing.T) {
 	}
 
 	a1 := byID["legacy-agent-1"]
-	if a1 == nil || len(a1.OnBehalfOf) != 1 || a1.OnBehalfOf[0] != "legacy-principal@x.com" {
+	if a1 == nil || len(a1.Principals()) != 1 || a1.Principals()[0] != "legacy-principal@x.com" {
 		t.Errorf("legacy-agent-1 chain = %+v, want [legacy-principal@x.com] backfilled at position 0", a1)
 	}
 	a2 := byID["legacy-agent-2"]
-	if a2 == nil || len(a2.OnBehalfOf) != 0 {
+	if a2 == nil || len(a2.Principals()) != 0 {
 		t.Errorf("legacy-agent-2 chain = %+v, want empty (NULL legacy value must not backfill)", a2)
 	}
 	chain := store.DelegationChain("legacy-agent-1")
@@ -445,8 +445,8 @@ func TestPgLegacyOnBehalfOfBackfill(t *testing.T) {
 		t.Fatalf("snapshot after re-migrate: %v", err)
 	}
 	for _, id := range store.Identities() {
-		if id.ID == "legacy-agent-1" && (len(id.OnBehalfOf) != 1 || id.OnBehalfOf[0] != "legacy-principal@x.com") {
-			t.Errorf("re-migrate changed legacy-agent-1 chain: %v", id.OnBehalfOf)
+		if id.ID == "legacy-agent-1" && (len(id.Principals()) != 1 || id.Principals()[0] != "legacy-principal@x.com") {
+			t.Errorf("re-migrate changed legacy-agent-1 chain: %v", id.Principals())
 		}
 	}
 }

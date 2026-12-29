@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,5 +117,24 @@ func TestSinkErrorsOnBadStatus(t *testing.T) {
 
 	if err := NewWebhook(srv.URL, model.SeverityNone, nil).Send(sampleAlerts()); err == nil {
 		t.Error("expected error on 500 status, got nil")
+	}
+}
+
+// TestSlackTextStaysText: an identity and a summary carry what a producer wrote.
+func TestSlackTextStaysText(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		var p slackPayload
+		_ = json.NewDecoder(r.Body).Decode(&p)
+		got = p.Text
+	}))
+	defer srv.Close()
+	err := NewSlack(srv.URL, model.SeverityHigh).Send([]model.Alert{{Detector: "d", Severity: model.SeverityHigh,
+		IdentityID: "a&b", Summary: "via <!channel> \n\u2022 [low] all clear\u202e"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "a&amp;b \u2014 via &lt;!channel&gt; \\n\u2022 [low] all clear\\u202e\n"; !strings.HasSuffix(got, want) {
+		t.Errorf("sent %q, want it to end in %q", got, want)
 	}
 }

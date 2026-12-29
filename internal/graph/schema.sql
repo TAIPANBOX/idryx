@@ -56,17 +56,45 @@ CREATE TABLE IF NOT EXISTS declared_models (
 -- table. Principals are opaque strings (agent://, user://, or legacy plain
 -- IDs) that may not (yet) have their own identities row, so this table
 -- intentionally has no FK on principal — only on the owning identity.
+--
+-- Every distinct chain a source gave, numbered within the source. stream is the
+-- bus file it came from, empty for an inventory: a load replaces the chains of
+-- the files it read and no others. undeclared marks a file nothing declares.
+-- source and
+-- stream are both empty for a chain nobody recorded an owner for, which is kept
+-- beside the others and which no load replaces.
 CREATE TABLE IF NOT EXISTS on_behalf_of (
     identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL DEFAULT '',
+    chain       INT  NOT NULL DEFAULT 0,
     position    INT  NOT NULL,
     principal   TEXT NOT NULL,
-    PRIMARY KEY (identity_id, position)
+    stream      TEXT NOT NULL DEFAULT '',
+    undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (identity_id, source, chain, position)
 );
 
--- Which source named the chain, so that an inventory loaded again without one
--- takes back the chain it named and never one the bus reported. Empty for a
--- chain written before this column existed.
+-- Earlier releases had no source, and then a source outside the key: one chain
+-- per identity, the last source to name one replacing the others. Release 1.4.3
+-- and earlier still start on the wider key and load into it, since they never
+-- insert ON CONFLICT here and every new column has a default. The columns are
+-- added without rewriting the table; the key is built anew, and the table is
+-- locked while it is.
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS chain INT NOT NULL DEFAULT 0;
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS stream TEXT NOT NULL DEFAULT '';
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS undeclared BOOLEAN NOT NULL DEFAULT FALSE;
+DO $$
+DECLARE
+    narrow TEXT;
+BEGIN
+    SELECT conname INTO narrow FROM pg_constraint
+    WHERE conrelid = 'on_behalf_of'::regclass AND contype = 'p' AND array_length(conkey, 1) = 2;
+    IF narrow IS NOT NULL THEN
+        EXECUTE format('ALTER TABLE on_behalf_of DROP CONSTRAINT %I', narrow);
+        ALTER TABLE on_behalf_of ADD PRIMARY KEY (identity_id, source, chain, position);
+    END IF;
+END $$;
 
 -- Backfill: a legacy single-hop on_behalf_of value is exactly a chain of
 -- length one, i.e. position 0. Guarded on the old column still existing so
@@ -85,11 +113,23 @@ BEGIN
         INSERT INTO on_behalf_of (identity_id, position, principal)
         SELECT id, 0, on_behalf_of FROM identities
         WHERE on_behalf_of IS NOT NULL AND on_behalf_of <> ''
-        ON CONFLICT (identity_id, position) DO NOTHING;
+        ON CONFLICT (identity_id, source, chain, position) DO NOTHING;
     END IF;
 END $$;
 
 ALTER TABLE identities DROP COLUMN IF EXISTS on_behalf_of;
+
+-- One row per file that gave the identity a chain whose order was not kept: too
+-- long, or one too many. Its principals are in on_behalf_of, each as a chain of
+-- one, and a finding over the identity says that the depth is a lower bound. A
+-- table of its own, because the mark has no principal, and because a release before 1.5.0 then leaves the mark alone.
+CREATE TABLE IF NOT EXISTS on_behalf_of_cut (
+    identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL,
+    stream      TEXT NOT NULL,
+    undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (identity_id, source, stream)
+);
 
 CREATE TABLE IF NOT EXISTS events (
     id          BIGSERIAL PRIMARY KEY,

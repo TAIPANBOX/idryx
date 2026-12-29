@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -83,6 +84,10 @@ func answers(t *testing.T, g graph.Reader) []string {
 	return append(out, "ai-inventory | "+string(rep))
 }
 
+func chainLine(source, agent string) string {
+	return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"` + agent + `","on_behalf_of":["PRINCIPAL"]}` + "\n"
+}
+
 // TestEveryDetectorAnswersTheSameOverPostgres runs every registered detector and
 // the AI inventory over the same input twice: read from the files, and loaded
 // with `idryx load --db` and read back. `must` names a detector the input is
@@ -115,6 +120,18 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 	passports := filepath.Dir(write("passports/planner.json", `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"`+planner+`","owner":"platform","runtime":"langgraph",
 		"attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`))
 	bus := "tokenfuse:" + tokenfuse
+	// Two sources that disagree on who the agent acts for: only one of them names
+	// an admin, and it must be found whichever is read last.
+	says := func(source, principal string) string {
+		return source + ":" + write(source+".ndjson", `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"`+source+`","type":"policy_deny","agent_id":"`+planner+`","on_behalf_of":["`+principal+`"]}`+"\n")
+	}
+	const lead = "agent://acme.example/lead"
+	ann, busLead := says("wardryx", "user://ann"), says("mockryx", lead)
+	// Two files of one source that disagree.
+	fuse := "tokenfuse:" + write("tokenfuse.ndjson", strings.ReplaceAll(chainLine("tokenfuse", planner), "PRINCIPAL", lead))
+	fuseMCP := "tokenfuse:" + write("tokenfuse-mcp.ndjson", strings.ReplaceAll(chainLine("tokenfuse", planner), "PRINCIPAL", "user://nobody"))
+	admins := "agents:" + write("admins.json", `{"agents":[{"id":"`+planner+`","owner":"p","onBehalfOf":"`+lead+`"},{"id":"`+lead+`","owner":"p","tools":["shell_exec"]}]}`)
+	others := "agents:" + write("others.json", `{"agents":[{"id":"`+planner+`","owner":"p","onBehalfOf":"user://bob"},{"id":"`+lead+`","owner":"p","tools":["shell_exec"]}]}`)
 
 	for _, c := range []struct {
 		name  string
@@ -129,6 +146,15 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 		{"an agent that goes round its web plane", []string{"scopyx:" + scopyx, "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
 		{"two producers at one instant", []string{"tokenfuse:" + tokenfuse, "wardryx:" + wardryx}, "data_exfiltration"},
 		{"one glob over the bus", []string{"tokenfuse:" + filepath.Join(dir, "*.ndjson"), "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
+		{"an admin in the inventory, then another principal on the bus", []string{admins, ann}, "excessive_agency"},
+		{"another principal on the bus, then an admin in the inventory", []string{ann, admins}, "excessive_agency"},
+		{"another principal in the inventory, then an admin on the bus", []string{others, busLead}, "excessive_agency"},
+		{"an admin on the bus, then another principal in the inventory", []string{busLead, others}, "excessive_agency"},
+		{"an admin on the bus, then another principal on the bus", []string{others, busLead, ann}, "excessive_agency"},
+		{"an admin in one file of a source, then another principal in the next", []string{others, fuse, fuseMCP}, "excessive_agency"},
+		{"another principal in one file of a source, then an admin in the next", []string{others, fuseMCP, fuse}, "excessive_agency"},
+		{"a chain too long to be read", []string{others, "tokenfuse:" + write("long/tokenfuse.ndjson", strings.ReplaceAll(chainLine("tokenfuse", planner), `"PRINCIPAL"`, `"`+lead+`"`+strings.Repeat(`,"user://a"`, 32)))}, "excessive_agency"},
+		{"both files of a source in one glob", []string{others, "tokenfuse:" + filepath.Join(own, "tokenfuse*.ndjson")}, "excessive_agency"},
 		{"okta", []string{"okta:../../testdata/events.json"}, "mfa_fatigue"},
 		{"okta baseline", []string{"okta:../../testdata/baseline_events.json"}, ""},
 		{"egress", []string{"egress:../../testdata/egress.json"}, "shadow_ai"},
@@ -427,13 +453,189 @@ func TestLoadingASourceAgainTakesBackWhatItNoLongerSays(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := g.Identities()[0]
-		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+		if len(id.Permissions) != grants || len(id.Principals()) != principals || len(id.DeclaredModels) != models {
 			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
-				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+				len(id.Permissions), len(id.Principals()), len(id.DeclaredModels), grants, principals, models)
 		}
 	}
 	load(`,"onBehalfOf":"agent://acme.example/lead","tools":["shell_exec","plan"]`, `,"models":[{"provider":"anthropic"}]`)
 	has("loaded", 2, 1, 1)
 	load("", "")
 	has("loaded again with nothing in it", 0, 0, 0)
+}
+
+// TestLoadSaysWhichChainsNobodyOwns: a chain stored before its source was
+// recorded goes on being found, and no load removes it, so every load that could
+// be taken for having done so says it is there and how it leaves.
+func TestLoadSaysWhichChainsNobodyOwns(t *testing.T) {
+	dsn := emptyDSN(t)
+	dir := busDir(t, map[string]string{
+		"agents.json":    `{"agents":[{"id":"agent://acme.example/planner","owner":"p"}]}`,
+		"wardryx.ndjson": `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"wardryx","type":"policy_deny","agent_id":"agent://acme.example/planner"}` + "\n",
+	})
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	const remove = "DELETE FROM on_behalf_of WHERE stream = '' AND source <> 'agents'"
+	if out := load("agents", "agents.json"); strings.Contains(out, remove) {
+		t.Errorf("a database with no such chain: %s", out)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO on_behalf_of (identity_id, position, principal) VALUES ('agent://acme.example/planner', 0, 'role:admin')`); err != nil {
+		t.Fatal(err)
+	}
+	for source, file := range map[string]string{"agents": "agents.json", "wardryx": "wardryx.ndjson"} {
+		if out := load(source, file); !strings.Contains(out, "1 identity(ies) have a delegation chain") || !strings.Contains(out, remove) {
+			t.Errorf("after loading %s: %s", source, out)
+		}
+	}
+	if _, err := db.Exec(remove); err != nil {
+		t.Fatal(err)
+	}
+	if out := load("agents", "agents.json"); strings.Contains(out, remove) {
+		t.Errorf("after the operator removed it: %s", out)
+	}
+}
+
+// TestLoadListsTheChainSourcesWithNoLoadOnRecord: a file on the bus may be named
+// anything, and what it said of who an agent acts for stays until somebody
+// removes it. The name is printed inside a statement an operator pastes.
+func TestLoadListsTheChainSourcesWithNoLoadOnRecord(t *testing.T) {
+	dsn := emptyDSN(t)
+	name := "it's\n\u0430gents"
+	line := `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"it's\n\u0430gents","type":"policy_deny","agent_id":"agent://acme.example/planner","on_behalf_of":["user://ann"]}` + "\n"
+	dir := busDir(t, map[string]string{name + ".ndjson": line, "agents.json": `{"agents":[{"id":"agent://acme.example/planner","owner":"p"}]}`})
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	const name1 = `E'it''s\U0000000A\U00000430gents'`
+	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `;`
+	// The load puts the file on record as it reads it. Nothing declares that file,
+	// so nothing says that it will ever be loaded again.
+	first, second := load("wardryx", name+".ndjson"), load("agents", "agents.json")
+	if !strings.Contains(first, remove+"\n") || !strings.Contains(second, remove+"\n") || strings.Contains(second, "\u0430") {
+		t.Fatalf("want %s, got %s and then %s", remove, first, second)
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(remove); err != nil {
+		t.Fatal(err)
+	}
+	if out := load("agents", "agents.json"); strings.Contains(out, "DELETE FROM") {
+		t.Errorf("after the operator removed it: %s", out)
+	}
+}
+
+// TestTheRealSourceIsNotPushedOutOfTheStaleList: whoever writes on the bus picks
+// the names of its files, and 25 that sort before "wardryx" are not to hide it.
+func TestTheRealSourceIsNotPushedOutOfTheStaleList(t *testing.T) {
+	dsn := emptyDSN(t)
+	files := map[string]string{"agents.json": `{"agents":[{"id":"agent://acme.example/planner","owner":"p"}]}`}
+	for i := range 25 {
+		name := fmt.Sprintf("0%02d", i)
+		files[name+".ndjson"] = chainLine(name, "agent://acme.example/planner")
+	}
+	files["000.ndjson"] = strings.Replace(files["000.ndjson"], `["PRINCIPAL"`, `[`+strings.Repeat(`"user://ann",`, 40)+`"PRINCIPAL"`, 1)
+	files["wardryx.ndjson"] = chainLine("wardryx", "agent://acme.example/planner")
+	dir := busDir(t, files)
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	load("tokenfuse", "*.ndjson")
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM source_loads`); err != nil {
+		t.Fatal(err)
+	}
+	out := load("agents", "agents.json")
+	if !strings.Contains(out, "DELETE FROM on_behalf_of WHERE source = 'wardryx';") || !strings.Contains(out, "more source(s)") {
+		t.Errorf("wardryx is not listed: %s", out)
+	}
+	if !strings.Contains(out, "every undeclared stream: "+graph.RemoveUndeclared+"\n") {
+		t.Errorf("no statement for those not listed: %s", out)
+	}
+	if _, err := db.Exec(graph.RemoveUndeclared); err != nil {
+		t.Fatal(err)
+	}
+	if out := load("agents", "agents.json"); strings.Count(out, "DELETE FROM on_behalf_of WHERE") != 1 {
+		t.Errorf("want wardryx alone after that: %s", out)
+	}
+}
+
+// TestTheDocumentedStatementsWithdrawOneChain runs what the README and the release
+// note tell an operator to paste: a stream that no longer names an agent keeps the
+// chains it gave, since a silence on the bus withdraws nothing.
+func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
+	statement := regexp.MustCompile(`DELETE FROM on_behalf_of(_cut)? WHERE identity_id = 'agent://acme\.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse\.ndjson';`)
+	for _, doc := range []string{"README.md", "docs/releases/v1.5.0.md"} {
+		body, err := os.ReadFile(filepath.Join("..", "..", doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := statement.FindAllString(string(body), -1)
+		if len(statements) != 2 || statements[0] == statements[1] {
+			t.Errorf("%s: %q, want one statement for each of the two tables", doc, statements)
+			continue
+		}
+		dsn := emptyDSN(t)
+		long := strings.Replace(chainLine("tokenfuse", "agent://acme.example/planner"), `"on_behalf_of":[`, `"on_behalf_of":[`+strings.Repeat(`"user://ann",`, 40), 1)
+		dir := busDir(t, map[string]string{
+			"tokenfuse.ndjson":     long + chainLine("tokenfuse", "agent://acme.example/other"),
+			"tokenfuse-mcp.ndjson": chainLine("tokenfuse", "agent://acme.example/planner"),
+		})
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, "*.ndjson")}); err != nil {
+				t.Error(err)
+			}
+		})
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		left := func() string {
+			var s string
+			if err := db.QueryRow(`SELECT COALESCE(string_agg(DISTINCT identity_id || ' ' || stream || ' ' || kind, ', ' ORDER BY identity_id || ' ' || stream || ' ' || kind), '') FROM
+				(SELECT identity_id, stream, 'chain' AS kind FROM on_behalf_of UNION ALL SELECT identity_id, stream, 'mark' FROM on_behalf_of_cut) x`).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return strings.ReplaceAll(s, "agent://acme.example/", "")
+		}
+		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain, planner tokenfuse.ndjson chain, planner tokenfuse.ndjson mark"; got != want {
+			t.Errorf("before: %s\nwant    %s", got, want)
+		}
+		for _, s := range statements {
+			if _, err := db.Exec(s); err != nil {
+				t.Errorf("%s: %v", s, err)
+			}
+		}
+		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain"; got != want {
+			t.Errorf("after: %s\nwant   %s", got, want)
+		}
+	}
 }

@@ -181,12 +181,12 @@ func TestLoadTokenFuseStitchesIdentitiesAndEvents(t *testing.T) {
 		t.Fatal("expected agent://acme-bank.example/support/sub-agent in the graph")
 	}
 	wantChain := []string{"user://acme-bank.example/j.doe", "agent://acme-bank.example/support/orchestrator"}
-	if len(sub.OnBehalfOf) != len(wantChain) {
-		t.Fatalf("sub-agent chain = %v, want %v", sub.OnBehalfOf, wantChain)
+	if len(sub.Principals()) != len(wantChain) {
+		t.Fatalf("sub-agent chain = %v, want %v", sub.Principals(), wantChain)
 	}
 	for i := range wantChain {
-		if sub.OnBehalfOf[i] != wantChain[i] {
-			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.OnBehalfOf[i], wantChain[i])
+		if sub.Principals()[i] != wantChain[i] {
+			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.Principals()[i], wantChain[i])
 		}
 	}
 }

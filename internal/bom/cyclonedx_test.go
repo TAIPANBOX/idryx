@@ -29,7 +29,7 @@ func goldenBOM() BOM {
 			{
 				ID:              "agent:sub",
 				Privileged:      true,
-				DelegationChain: []string{"agent:sub", "agent:solo"},
+				DelegationChain: []string{"agent:sub", "agent:solo"}, DelegationDepth: 1, DelegationSources: []string{"agents"},
 			},
 		},
 	}
@@ -94,6 +94,14 @@ func TestJSONGolden(t *testing.T) {
           "value": ""
         },
         {
+          "name": "idryx:delegationSources",
+          "value": ""
+        },
+        {
+          "name": "idryx:delegationOrderLost",
+          "value": ""
+        },
+        {
           "name": "idryx:blastRadiusCount",
           "value": "1"
         },
@@ -152,6 +160,14 @@ func TestJSONGolden(t *testing.T) {
         {
           "name": "idryx:onBehalfOf",
           "value": "agent:solo"
+        },
+        {
+          "name": "idryx:delegationSources",
+          "value": "agents"
+        },
+        {
+          "name": "idryx:delegationOrderLost",
+          "value": ""
         },
         {
           "name": "idryx:blastRadiusCount",

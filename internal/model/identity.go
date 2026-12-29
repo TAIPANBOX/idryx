@@ -1,7 +1,14 @@
 // Package model defines the core data types of the idryx identity graph.
 package model
 
-import "time"
+import (
+	"cmp"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
 
 // EventType is the normalized kind of an identity event.
 type EventType string
@@ -132,6 +139,209 @@ type DeclaredModel struct {
 	Endpoint string // specific API host, when declared, e.g. "api.anthropic.com"
 }
 
+// Chain is one source's word on who an identity acts for (agent-passport SPEC
+// §5). Principals are ordered root-first: the last is the immediate principal
+// that invoked the identity. Entries are agent:// or user:// URIs, or a legacy
+// plain identity ID, all treated as opaque strings.
+type Chain struct {
+	// Source is the connector or the bus producer that named the chain. Empty
+	// for one a database kept before it recorded whose it was.
+	Source string
+	// Stream is the bus file the chain was read from, by its whole name, and empty
+	// for an inventory's. One source may write several files, and each of them
+	// answers for its own chains only (Replace).
+	Stream string
+	// Undeclared marks a chain from a bus file nothing declares: whoever can
+	// create a file on the bus picked its name.
+	Undeclared bool
+	// Cut makes this not a chain but a mark, and it then has no Principals: of some
+	// chain the file gave for the identity the order was not kept, because it was
+	// longer than agent-passport SPEC 5.1 allows or one more than MaxChains. Its
+	// principals are here all the same, each as a chain of one, so who is reached
+	// is known in full. What is lost is who stands behind whom: the depth is then
+	// at least what the chains give, and every reader of it has to say so.
+	Cut        bool
+	Principals []string
+}
+
+// MaxChainLength is the longest chain agent-passport SPEC 5.1 allows. It is
+// chain.MaxDepth of agent-stack-go, which this package does not depend on; a test
+// of internal/ingest/tokenfuse holds the two equal.
+const MaxChainLength = 32
+
+// MaxChains is how many distinct chains of one identity are kept in order from
+// one file of one source. An agent serves a user or two, or a team; a file with
+// more than this is either a flood or an agent whose reach is not a question of
+// the order. Past it the principals are kept and the order is not (Chain.Cut). A
+// chain of one has no order to lose, and does not count.
+const MaxChains = 64
+
+// ChainFrom is the OnBehalfOf of an identity one source describes.
+func ChainFrom(source string, principals ...string) []Chain {
+	if len(principals) == 0 {
+		return nil
+	}
+	return []Chain{{Source: source, Principals: append([]string(nil), principals...)}}
+}
+
+// file is one file of one source, which answers for its own chains only.
+type file struct{ source, stream string }
+
+func (c Chain) file() file { return file{c.Source, c.Stream} }
+
+// before is the order chains stand in: by source, file and principals, so that
+// it does not depend on what was read first.
+func (c Chain) before(o Chain) int {
+	return cmp.Or(cmp.Compare(c.Source, o.Source), cmp.Compare(c.Stream, o.Stream), slices.Compare(c.Principals, o.Principals))
+}
+
+// ChainSet collects the chains of one identity. No chain is in it twice, and none
+// is empty. The zero value is ready to use.
+type ChainSet struct {
+	chains  map[string]Chain
+	ordered map[file]int // how many of a file have an order to keep
+
+	// steps counts the principals written and the comparisons of the sort, for the
+	// test that holds the cost.
+	steps int
+}
+
+// Add puts chains in. A principal that is named is never left out: where a chain
+// is too long or one too many to be kept in order, each of its principals goes in
+// alone, with the mark that says so (Chain.Cut). Adding what Sorted gave to
+// another set gives the same.
+func (s *ChainSet) Add(chains ...Chain) {
+	for _, c := range chains {
+		if c.Cut {
+			s.mark(c)
+			c.Cut = false
+		}
+		switch {
+		case len(c.Principals) == 0:
+		case len(c.Principals) == 1:
+			s.put(c)
+		case s.has(c):
+		case len(c.Principals) > MaxChainLength || s.ordered[c.file()] >= MaxChains:
+			s.mark(c)
+			for i := range c.Principals {
+				one := c
+				one.Principals = c.Principals[i : i+1]
+				s.put(one)
+			}
+		default:
+			s.put(c)
+			if s.ordered == nil {
+				s.ordered = map[file]int{}
+			}
+			s.ordered[c.file()]++
+		}
+	}
+}
+
+func (s *ChainSet) mark(c Chain) {
+	c.Principals, c.Cut = nil, true
+	s.put(c)
+}
+
+func (s *ChainSet) has(c Chain) bool {
+	_, ok := s.chains[c.key()]
+	return ok
+}
+
+func (s *ChainSet) put(c Chain) {
+	s.steps += 1 + len(c.Principals)
+	key := c.key()
+	if _, ok := s.chains[key]; ok {
+		return
+	}
+	if s.chains == nil {
+		s.chains = map[string]Chain{}
+	}
+	c.Principals = slices.Clone(c.Principals)
+	s.chains[key] = c
+}
+
+// key tells two chains apart. Each part has its length before it, since a
+// producer on the bus may write any separator into a principal.
+func (c Chain) key() string {
+	var b strings.Builder
+	for _, part := range append([]string{c.Source, c.Stream}, c.Principals...) {
+		b.WriteString(strconv.Itoa(len(part)))
+		b.WriteByte(':')
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+// Sorted is the chains, in one order whatever they were added in.
+func (s *ChainSet) Sorted() []Chain {
+	if len(s.chains) == 0 {
+		return nil
+	}
+	out := make([]Chain, 0, len(s.chains))
+	for _, c := range s.chains {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b Chain) int {
+		s.steps++
+		return a.before(b)
+	})
+	return out
+}
+
+// Replace puts the chains of a new load in place of what the same files of the
+// same sources said before, and leaves every other chain as it is.
+func Replace(chains, load []Chain) []Chain {
+	again := map[file]bool{}
+	for _, c := range load {
+		again[c.file()] = true
+	}
+	var set ChainSet
+	for _, c := range chains {
+		if !again[c.file()] {
+			set.Add(c)
+		}
+	}
+	set.Add(load...)
+	return set.Sorted()
+}
+
+// sourceName is the shape of a name that can be printed as it is: ASCII, no
+// space, no separator.
+var sourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidSource reports whether s has the shape of a source or a stream name. It
+// is wider than the registry's `[a-z0-9-]+`, so a box with its own naming is
+// not refused, and narrower than anything that could carry a separator, a
+// control character or a look-alike letter into a message.
+func ValidSource(s string) bool { return sourceName.MatchString(s) }
+
+// maxSourceShown bounds how much of a name that is not a plain one is repeated.
+const maxSourceShown = 64
+
+// Named says whose word the chain is, for a line a person reads. The name of a
+// bus source comes from a file name, and anybody who can create a file there
+// picks it: one that is not a plain name is quoted, with every character
+// outside ASCII escaped, so that "agents " and a Cyrillic look-alike cannot
+// pass for the inventory. No plain name has a space, so no source can pass for
+// one that is not recorded either.
+func (c Chain) Named() string {
+	name := c.Source
+	switch {
+	case name == "":
+		return "a source not recorded"
+	case !ValidSource(name):
+		if len(name) > maxSourceShown {
+			name = name[:maxSourceShown] + "..."
+		}
+		name = strconv.QuoteToASCII(name)
+	}
+	if c.Undeclared {
+		name += " (undeclared stream)"
+	}
+	return name
+}
+
 // Identity is an actor in the graph: a human, service account, key, or agent.
 type Identity struct {
 	ID         string
@@ -149,12 +359,15 @@ type Identity struct {
 	// Agent / delegation metadata (zero for non-agents).
 	Runtime string // where the agent executes, e.g. "langgraph", "bedrock"
 
-	// OnBehalfOf is the agent's delegation chain (agent-passport SPEC §5):
-	// ordered root-first, the last element is the immediate principal that
-	// invoked this identity. Entries are agent:// or user:// URIs, or a
-	// legacy plain identity ID — all treated as opaque strings. An empty
-	// chain means the identity acts autonomously.
-	OnBehalfOf []string
+	// OnBehalfOf holds who this identity acts for: every distinct delegation
+	// chain every source gave. What an inventory declares and what the bus saw in
+	// operation are two facts, and so are two requests on the bus; none replaces
+	// another. In a graph the chains are sorted, and none is empty or there
+	// twice. No chain means no source named a principal.
+	//
+	// A question about reach is answered over all of them, by
+	// graph.Delegations. Do not read the first one, or the last.
+	OnBehalfOf []Chain
 
 	// Parent is the agent's static provisioning parent (agent-passport SPEC
 	// §4.2: "the agent that provisions/spawns this one, if any — an org-chart
@@ -184,6 +397,29 @@ type Identity struct {
 
 	// MCP metadata (zero for non-MCP identities).
 	Shadow bool // MCP server in use but absent from the sanctioned registry
+}
+
+// Principals is OnBehalfOf as one root-first list, for a reader that has room for
+// one: the last is an immediate principal. For an identity with one chain it is
+// that chain as written. For several it is every principal they name, once each,
+// and not a chain anybody reported.
+func (i *Identity) Principals() []string {
+	chains := slices.DeleteFunc(slices.Clone(i.OnBehalfOf), func(c Chain) bool { return c.Cut })
+	if len(chains) == 1 {
+		return append([]string(nil), chains[0].Principals...)
+	}
+	var out []string
+	seen := map[string]bool{}
+	for _, c := range chains {
+		for j := len(c.Principals) - 1; j >= 0; j-- {
+			if p := c.Principals[j]; !seen[p] {
+				seen[p] = true
+				out = append(out, p)
+			}
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 // IsAgent reports whether the identity is an AI agent.

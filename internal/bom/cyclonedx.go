@@ -111,8 +111,10 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			{Name: "idryx:parent", Value: a.Parent},
 			{Name: "idryx:attestation", Value: attestationOr(a.Attestation)},
 			{Name: "idryx:privileged", Value: boolString(a.Privileged)},
-			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", len(a.DelegationChain)-1)},
+			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", a.DelegationDepth)},
 			{Name: "idryx:onBehalfOf", Value: strings.Join(onBehalfOf(a.DelegationChain), ",")},
+			{Name: "idryx:delegationSources", Value: strings.Join(a.DelegationSources, ",")},
+			{Name: "idryx:delegationOrderLost", Value: strings.Join(a.DelegationOrderLost, ",")},
 			{Name: "idryx:blastRadiusCount", Value: fmt.Sprintf("%d", len(a.BlastRadius))},
 			{Name: "idryx:blastRadius", Value: strings.Join(a.BlastRadius, ",")},
 		},
@@ -132,7 +134,7 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 }
 
 // toDependency expresses an agent's delegation parents (agent-passport SPEC
-// Sec 5 OnBehalfOf, resolved via graph.WalkDelegationChain) as a CycloneDX
+// Sec 5 OnBehalfOf, resolved via graph.Reach.Chain) as a CycloneDX
 // dependency edge: the agent depends on (acts on behalf of) every principal
 // above it in the chain. An autonomous agent (a chain of just itself) gets
 // no entry at all rather than an empty "dependsOn": [] -- CycloneDX treats a

@@ -4,9 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/TAIPANBOX/agent-stack-go/v2/chain"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
@@ -47,8 +51,8 @@ func TestParseFixture(t *testing.T) {
 	if tier1.Type != model.IdentityAgent || tier1.Source != "tokenfuse" {
 		t.Errorf("tier1-bot = %+v", tier1)
 	}
-	if len(tier1.OnBehalfOf) != 1 || tier1.OnBehalfOf[0] != "user://acme-bank.example/j.doe" {
-		t.Errorf("tier1-bot chain = %v, want [user://acme-bank.example/j.doe]", tier1.OnBehalfOf)
+	if len(tier1.Principals()) != 1 || tier1.Principals()[0] != "user://acme-bank.example/j.doe" {
+		t.Errorf("tier1-bot chain = %v, want [user://acme-bank.example/j.doe]", tier1.Principals())
 	}
 
 	human := byID["user://acme-bank.example/j.doe"]
@@ -66,12 +70,12 @@ func TestParseFixture(t *testing.T) {
 		t.Errorf("sub-agent = %+v", sub)
 	}
 	wantChain := []string{"user://acme-bank.example/j.doe", "agent://acme-bank.example/support/orchestrator"}
-	if len(sub.OnBehalfOf) != len(wantChain) {
-		t.Fatalf("sub-agent chain = %v, want %v", sub.OnBehalfOf, wantChain)
+	if len(sub.Principals()) != len(wantChain) {
+		t.Fatalf("sub-agent chain = %v, want %v", sub.Principals(), wantChain)
 	}
 	for i := range wantChain {
-		if sub.OnBehalfOf[i] != wantChain[i] {
-			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.OnBehalfOf[i], wantChain[i])
+		if sub.Principals()[i] != wantChain[i] {
+			t.Errorf("sub-agent chain[%d] = %q, want %q", i, sub.Principals()[i], wantChain[i])
 		}
 	}
 
@@ -301,8 +305,8 @@ func TestParseBusFixtures(t *testing.T) {
 				if agent.Type != model.IdentityAgent {
 					t.Errorf("%s Type = %q, want agent", agentID, agent.Type)
 				}
-				if len(agent.OnBehalfOf) != 1 || agent.OnBehalfOf[0] != humanID {
-					t.Errorf("%s OnBehalfOf = %v, want [%s]", agentID, agent.OnBehalfOf, humanID)
+				if len(agent.Principals()) != 1 || agent.Principals()[0] != humanID {
+					t.Errorf("%s OnBehalfOf = %v, want [%s]", agentID, agent.Principals(), humanID)
 				}
 			}
 		})
@@ -666,5 +670,163 @@ func TestAnUnreadSourceIsJudgedAcrossEveryFileOfALoad(t *testing.T) {
 		`1 source(s) no idryx detector reads, ingested as they are: "typryx"`
 	if got := StderrSummary(rep); got != want {
 		t.Errorf("StderrSummary = %q, want %q", got, want)
+	}
+}
+
+// TestEveryChainOfEveryFileIsRead: the identity of an agent is made once per
+// load, from the first event about it, and its chain used to come from that event
+// alone. Every other producer's word on who the agent acts for was dropped, and
+// then every other file's of the same producer, and every other line's.
+func TestEveryChainOfEveryFileIsRead(t *testing.T) {
+	line := func(source, chain string) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"agent://x/bot"` + chain + `}` + "\n"
+	}
+	named := func(p string) string { return `,"on_behalf_of":["` + p + `"]` }
+	chain := func(source, stream, principal string) model.Chain {
+		return model.Chain{Source: source, Stream: stream + ".ndjson", Principals: []string{principal}}
+	}
+	load := func(files map[string]string) []model.Chain {
+		t.Helper()
+		dir := t.TempDir()
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ids, _, rep, err := Load(filepath.Join(dir, "*.ndjson"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(ids) == 0 || ids[0].ID != "agent://x/bot" || len(rep.Cut) != 0 {
+			t.Fatalf("read %+v, cut %v", ids, rep.Cut)
+		}
+		return ids[0].OnBehalfOf
+	}
+	admin, ann := line("tokenfuse", named("role:admin")), line("tokenfuse", named("user://ann"))
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  []model.Chain
+	}{
+		{"two lines", map[string]string{"tokenfuse": admin + ann}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("tokenfuse", "tokenfuse", "user://ann")}},
+		{"two lines, the other way", map[string]string{"tokenfuse": ann + admin}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("tokenfuse", "tokenfuse", "user://ann")}},
+		{"one said twice, after a line that names nobody", map[string]string{"tokenfuse": line("tokenfuse", "") + admin + admin}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin")}},
+		{"two files of one source", map[string]string{"tokenfuse": admin, "tokenfuse-mcp": ann}, []model.Chain{chain("tokenfuse", "tokenfuse-mcp", "user://ann"), chain("tokenfuse", "tokenfuse", "role:admin")}},
+		{"two files of one source, the other way", map[string]string{"tokenfuse": ann, "tokenfuse-mcp": admin}, []model.Chain{chain("tokenfuse", "tokenfuse-mcp", "role:admin"), chain("tokenfuse", "tokenfuse", "user://ann")}},
+		{"two sources", map[string]string{"tokenfuse": admin, "wardryx": line("wardryx", named("user://ann"))}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("wardryx", "wardryx", "user://ann")}},
+		{"a stream nothing declares", map[string]string{"zz": line("zz", named("role:admin"))}, []model.Chain{{Source: "zz", Stream: "zz.ndjson", Undeclared: true, Principals: []string{"role:admin"}}}},
+	} {
+		if got := load(c.files); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestATooLongChainCostsItsOrderAndNothingElse: SPEC 5.1 allows 32 entries.
+// Whoever can make a chain longer must not be able to hide the agent, what it did
+// or anybody it acts for: the line counts, and so does every principal in it.
+func TestATooLongChainCostsItsOrderAndNothingElse(t *testing.T) {
+	line := func(agent string, n int) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"budget_exhausted","severity":"high","agent_id":"` + agent +
+			`","on_behalf_of":["user://ann"` + strings.Repeat(`,"agent://x/a"`, n-1) + `]}` + "\n"
+	}
+	ids, events, rep := Parse([]byte(line("agent://x/at", 32) + line("agent://x/p\u0430st", 33)))
+	if len(events) != 2 || events[1].IdentityID != "agent://x/p\u0430st" || events[1].Type != model.EventBudgetExhausted || events[1].Severity != "high" {
+		t.Fatalf("events %+v, want both lines whole", events)
+	}
+	if model.MaxChainLength != chain.MaxDepth {
+		t.Errorf("model.MaxChainLength is %d, and the SPEC's limit is %d", model.MaxChainLength, chain.MaxDepth)
+	}
+	if !slices.ContainsFunc(ids, func(id model.Identity) bool { return id.ID == "user://ann" && id.Type == model.IdentityHuman }) {
+		t.Errorf("%+v, want the human in the chain too", ids)
+	}
+	past := slices.IndexFunc(ids, func(id model.Identity) bool { return id.ID == "agent://x/p\u0430st" })
+	if past < 0 || ids[past].Type != model.IdentityAgent || !reflect.DeepEqual(ids[past].OnBehalfOf, []model.Chain{{Source: "tokenfuse", Cut: true},
+		{Source: "tokenfuse", Principals: []string{"agent://x/a"}}, {Source: "tokenfuse", Principals: []string{"user://ann"}}}) {
+		t.Errorf("%+v, want the agent, each principal once and the mark that their order was not kept", ids)
+	}
+	if at := ids[0]; len(at.OnBehalfOf) != 1 || at.OnBehalfOf[0].Cut || len(at.OnBehalfOf[0].Principals) != 32 {
+		t.Errorf("a chain of 32: %+v, want it whole", at.OnBehalfOf)
+	}
+	if rep.TooLong != 1 || rep.Files[0].Refused != 0 {
+		t.Errorf("%d too long and %d refused, want 1 and 0", rep.TooLong, rep.Files[0].Refused)
+	}
+	got := StderrSummary(rep)
+	for _, want := range []string{"1 line(s) with an on_behalf_of of more than 32 entries", `1 agent(s) whose delegation depth is AT LEAST what is shown`, `"agent://x/p\u0430st"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the report says %q, want %q in it", got, want)
+		}
+	}
+}
+
+func TestAFloodOfChainsIsReported(t *testing.T) {
+	var b strings.Builder
+	for agent := 0; agent < maxNamed+3; agent++ {
+		for i := 0; i <= model.MaxChains; i++ {
+			fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"agent://x/bot%02d","on_behalf_of":["user://root","user://u%02d"]}`+"\n", agent, i)
+		}
+	}
+	ids, events, rep := Parse([]byte(b.String()))
+	if chains := ids[0].OnBehalfOf; len(chains) != model.MaxChains+3 || !chains[0].Cut ||
+		!reflect.DeepEqual(chains[len(chains)-1].Principals, []string{"user://u64"}) {
+		t.Errorf("%d chains and marks, want %d, one mark and the two principals of the last chain: %v", len(chains), model.MaxChains, chains)
+	}
+	if want := (maxNamed + 3) * (model.MaxChains + 1); len(rep.Cut) != maxNamed+3 || len(events) != want {
+		t.Errorf("%d agents and %d events, want %d and %d", len(rep.Cut), len(events), maxNamed+3, want)
+	}
+	if got := StderrSummary(rep); !strings.Contains(got, fmt.Sprintf(`%d agent(s) whose delegation depth is AT LEAST what is shown`, maxNamed+3)) || !strings.Contains(got, `"agent://x/bot00"`) || !strings.Contains(got, " +3 more") {
+		t.Errorf("the report says %q", got)
+	}
+}
+
+// allocated is how many bytes f takes from the heap, all told.
+func allocated(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// TestAFileOfManyPrincipalsIsReadInOnePass counts what is allocated, not the time:
+// four times the lines have to cost about four times as much.
+func TestAFileOfManyPrincipalsIsReadInOnePass(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tokenfuse.ndjson")
+	cost := func(n int) uint64 {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"agent://x/bot","on_behalf_of":["user://u%d"]}`+"\n", i)
+		}
+		if err := os.WriteFile(path, []byte(b.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return allocated(func() {
+			if ids, _, _, err := Load(path); err != nil || len(ids[0].OnBehalfOf) != n {
+				t.Fatalf("%v, %d chains, want %d", err, len(ids[0].OnBehalfOf), n)
+			}
+		})
+	}
+	if few, many := cost(500), cost(2000); many > 6*few {
+		t.Errorf("%d bytes for 500 lines and %d for 2,000", few, many)
+	}
+}
+
+// TestKeyryxIsHeardFromBothItsStreams: keyryx-custody.ndjson carries keyryx, and
+// was refused whole.
+func TestKeyryxIsHeardFromBothItsStreams(t *testing.T) {
+	dir := t.TempDir()
+	line := `{"schema":"taipanbox.dev/agent-event/v1.0","ts":"2026-12-29T09:00:00Z","source":"keyryx","type":"key_revoked","severity":"high","agent_id":"agent://keyryx.internal/custody"}` + "\n"
+	for _, name := range []string{"keyryx", "keyryx-custody"} {
+		path := filepath.Join(dir, name+".ndjson")
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, events, rep, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(events) != 1 || rep.ForeignSource != 0 || rep.UnknownStream != 0 {
+			t.Errorf("%s.ndjson: %d events, %d refused, %d from an unknown stream, want 1, 0 and 0", name, len(events), rep.ForeignSource, rep.UnknownStream)
+		}
 	}
 }

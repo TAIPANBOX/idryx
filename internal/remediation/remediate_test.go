@@ -281,7 +281,7 @@ func TestGenerateRotationAgent(t *testing.T) {
 		ID:         "agent:deploy-bot",
 		Type:       model.IdentityAgent,
 		Source:     "agents",
-		OnBehalfOf: []string{"aws:arn:aws:iam::1:role/deploy"},
+		OnBehalfOf: model.ChainFrom("agents", "aws:arn:aws:iam::1:role/deploy"),
 		Created:    at.Add(-200 * 24 * time.Hour),
 	}
 	rem := GenerateRotation(agent)
@@ -324,5 +324,47 @@ func TestGenerateGCPMemberStripsPrefix(t *testing.T) {
 	}
 	if !strings.Contains(rem.Code, "serviceAccount:etl@proj.iam.gserviceaccount.com") {
 		t.Errorf("expected clean member email:\n%s", rem.Code)
+	}
+}
+
+// TestRotationNamesEachSourcesPrincipal: any of the grants may be the live one,
+// and what a bus producer wrote must not leave the comment it is quoted in.
+func TestRotationNamesEachSourcesPrincipal(t *testing.T) {
+	at := time.Date(2026, 5, 30, 0, 0, 0, 0, time.UTC)
+	withFixedNow(t, at)
+	rem := GenerateRotation(model.Identity{
+		ID: "agent:bot", Type: model.IdentityAgent, Source: "agents", Created: at.Add(-200 * 24 * time.Hour),
+		OnBehalfOf: []model.Chain{
+			{Source: "agents", Principals: []string{"role:deploy"}},
+			{Source: "wardryx", Principals: []string{"user://ann", "agent:lead\nresource \"null_resource\" \"x\" {}"}},
+		},
+	})
+	if rem == nil {
+		t.Fatal("expected rotation recommendation, got nil")
+	}
+	for _, want := range []string{`delegates from "role:deploy" (named by agents);`, `delegates from "agent:lead\nresource`, `(named by wardryx);`} {
+		if !strings.Contains(rem.Code, want) {
+			t.Errorf("code lacks %q:\n%s", want, rem.Code)
+		}
+	}
+	if strings.Contains(rem.Code, "\nresource \"null_resource\"") {
+		t.Errorf("a principal wrote a resource into the Terraform:\n%s", rem.Code)
+	}
+}
+
+// TestTheAdviceSaysThatAnOrderWasNotKept: each principal then stands alone, and
+// one that is not the immediate one reads as if it were.
+func TestTheAdviceSaysThatAnOrderWasNotKept(t *testing.T) {
+	const line = "# The order of a delegation chain was not kept"
+	one := model.Chain{Source: "tokenfuse", Stream: "tokenfuse.ndjson", Principals: []string{"user://ann"}}
+	mark := model.Chain{Source: "tokenfuse", Stream: "tokenfuse.ndjson", Cut: true}
+	for _, c := range []struct {
+		chains []model.Chain
+		want   int
+	}{{[]model.Chain{one}, 0}, {[]model.Chain{mark, one}, 1}} {
+		got := rotateAgent(model.Identity{ID: "agent://x/bot", OnBehalfOf: c.chains})
+		if strings.Count(got, line) != c.want || !strings.Contains(got, `"user://ann" (named by tokenfuse)`) {
+			t.Errorf("%d chains and marks, want the line %d time(s): %s", len(c.chains), c.want, got)
+		}
 	}
 }

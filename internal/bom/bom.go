@@ -39,14 +39,25 @@ type AgentBOM struct {
 	Tools       []ToolRef
 
 	// DelegationChain is the agent's resolved delegation chain
-	// (graph.WalkDelegationChain): the agent itself first, then each
+	// (graph.Reach.Chain): the agent itself first, then each
 	// principal it acts on behalf of, immediate principal first, up to the
 	// ultimate root. A length-1 chain (just the agent) means it acts
-	// autonomously, with no OnBehalfOf principal.
+	// autonomously, with no OnBehalfOf principal. It holds the principals every
+	// source named, so its length is a count of them and not a depth.
 	DelegationChain []string
 
+	// DelegationDepth is the longest line of delegation (graph.Reach.Depth), and
+	// DelegationSources names, sorted, whose word the chains are: what an
+	// inventory declares and what the bus saw are told apart here.
+	DelegationDepth   int
+	DelegationSources []string
+	// DelegationOrderLost names the sources that gave a chain whose order was not
+	// kept: DelegationChain and BlastRadius are exact, and DelegationDepth is at
+	// least what it says.
+	DelegationOrderLost []string
+
 	// BlastRadius is the sorted, de-duplicated set of permission names
-	// reachable through DelegationChain (graph.BlastRadius): everything this
+	// reachable through DelegationChain (graph.Reach.Grants): everything this
 	// agent can do, directly or via delegation.
 	BlastRadius []string
 }
@@ -63,17 +74,15 @@ type BOM struct {
 // radius by permission name), so Build is deterministic for a given graph
 // regardless of ingestion or map-iteration order upstream.
 func Build(g graph.Reader) BOM {
-	index := make(map[string]*model.Identity)
-	for _, id := range g.Identities() {
-		index[id.ID] = id
-	}
+	ids := g.Identities()
+	delegations := graph.NewDelegations(ids)
 
 	var agents []AgentBOM
-	for _, id := range g.Identities() {
+	for _, id := range ids {
 		if !id.IsAgent() {
 			continue
 		}
-		agents = append(agents, buildAgent(index, id))
+		agents = append(agents, buildAgent(delegations, id))
 	}
 	sort.Slice(agents, func(i, j int) bool { return agents[i].ID < agents[j].ID })
 
@@ -84,16 +93,18 @@ func Build(g graph.Reader) BOM {
 // delegation-chain walker and blast-radius helpers, the same ones
 // excessive_agency and runaway_agent already use, rather than re-deriving
 // either from scratch.
-func buildAgent(index map[string]*model.Identity, id *model.Identity) AgentBOM {
+func buildAgent(delegations *graph.Delegations, id *model.Identity) AgentBOM {
 	tools := make([]ToolRef, 0, len(id.Permissions))
 	for _, p := range id.Permissions {
 		tools = append(tools, ToolRef{Name: p.Name, Admin: p.Admin, Used: p.Used})
 	}
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 
-	chain := graph.WalkDelegationChain(index, id.ID)
+	reach := delegations.From(id.ID)
+	chain := reach.Chain()
+	depth, _ := reach.Depth()
 
-	blast := graph.BlastRadius(index, id.ID)
+	blast := reach.Grants()
 	radius := make([]string, 0, len(blast))
 	for _, p := range blast {
 		radius = append(radius, p.Name)
@@ -101,14 +112,17 @@ func buildAgent(index map[string]*model.Identity, id *model.Identity) AgentBOM {
 	sort.Strings(radius)
 
 	return AgentBOM{
-		ID:              id.ID,
-		Owner:           id.Owner,
-		Runtime:         id.Runtime,
-		Parent:          id.Parent,
-		Attestation:     id.Attestation,
-		Privileged:      id.Privileged,
-		Tools:           tools,
-		DelegationChain: chain,
-		BlastRadius:     radius,
+		ID:                  id.ID,
+		Owner:               id.Owner,
+		Runtime:             id.Runtime,
+		Parent:              id.Parent,
+		Attestation:         id.Attestation,
+		Privileged:          id.Privileged,
+		Tools:               tools,
+		DelegationChain:     chain,
+		DelegationDepth:     depth,
+		DelegationSources:   reach.Sources(),
+		DelegationOrderLost: reach.OrderLost(),
+		BlastRadius:         radius,
 	}
 }

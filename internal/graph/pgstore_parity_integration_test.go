@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -154,6 +155,10 @@ func TestPgSnapshotKeepsEverythingADetectorReads(t *testing.T) {
 
 	var id model.Identity
 	fill(t, reflect.ValueOf(&id).Elem(), "Identity", 1)
+	// A mark that a chain was left out is a chain with Cut and no principals, so
+	// no one chain has every field.
+	id.OnBehalfOf[0].Cut = false
+	id.OnBehalfOf[1].Principals = nil
 	events := id.Events
 	id.Events = nil
 	for i := range events {
@@ -192,7 +197,7 @@ func compareFields(t *testing.T, path string, got, want reflect.Value) {
 			compareFields(t, fmt.Sprintf("%s[%d]", path, i), got.Index(i), want.Index(i))
 		}
 	default:
-		if want.IsZero() {
+		if want.IsZero() && path != "Identity.OnBehalfOf[0].Cut" {
 			t.Errorf("%s is zero in memory, so this comparison proves nothing about it", path)
 		}
 		if !reflect.DeepEqual(got.Interface(), want.Interface()) {
@@ -627,14 +632,15 @@ func TestPgSnapshotIsOneMoment(t *testing.T) {
 }
 
 // reports are what four connectors say about one agent: only the inventory can
-// name its grants, only the passport its models, and two of the four its chain.
+// name its grants, only the passport its models, and two of the four say who it
+// acts for.
 func reports() map[string]model.Identity {
 	id := "agent://x/bot"
 	return map[string]model.Identity{
-		"agents": {ID: id, Type: model.IdentityAgent, Source: "agents", Owner: "platform", OnBehalfOf: []string{"agent://x/lead"},
+		"agents": {ID: id, Type: model.IdentityAgent, Source: "agents", Owner: "platform", OnBehalfOf: model.ChainFrom("agents", "agent://x/lead"),
 			Permissions: []model.Permission{{Name: "shell_exec", Admin: true}, {Name: "plan", Actions: []string{"a:B"}}, {Name: "ci"}}},
 		"tokenfuse": {ID: id, Type: model.IdentityAgent, Source: "tokenfuse"},
-		"wardryx":   {ID: id, Type: model.IdentityAgent, Source: "wardryx", OnBehalfOf: []string{"user://ann", "agent://x/lead"}},
+		"wardryx":   {ID: id, Type: model.IdentityAgent, Source: "wardryx", OnBehalfOf: model.ChainFrom("wardryx", "user://ann", "agent://x/lead")},
 		"passport": {ID: id, Type: model.IdentityAgent, Source: "passport", Runtime: "langgraph",
 			DeclaredModels: []model.DeclaredModel{{Provider: "anthropic"}, {Provider: "openai"}}},
 	}
@@ -660,9 +666,9 @@ func TestPgARecordCannotClaimTheRightToEraseAList(t *testing.T) {
 			t.Fatal(err)
 		}
 		id := snapshotIdentities(t, s)[0]
-		if len(id.Permissions) != 3 || len(id.OnBehalfOf) != 1 || len(id.DeclaredModels) != 2 {
+		if len(id.Permissions) != 3 || principalsOf(id) != 1 || len(id.DeclaredModels) != 2 {
 			t.Errorf("after a record that calls itself %s: %d grants, %d principals, %d models, want 3, 1 and 2",
-				claim, len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels))
+				claim, len(id.Permissions), principalsOf(id), len(id.DeclaredModels))
 		}
 	}
 }
@@ -691,7 +697,7 @@ func TestPgSourcesLoadedInTurnMergeAsInMemory(t *testing.T) {
 		t.Run(strings.Join(order, "-"), func(t *testing.T) {
 			s, mem := testDB(t), New(nil)
 			for _, source := range order {
-				mem.AddIdentity(reports()[source])
+				mem.AddLoad([]model.Identity{reports()[source]}, listedBy[source])
 				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}, listedBy[source]); err != nil {
 					t.Fatalf("load %s: %v", source, err)
 				}
@@ -715,12 +721,10 @@ func TestPgSourcesLoadedInTurnMergeAsInMemory(t *testing.T) {
 func TestPgOneLoadMergesTheIdentityItNamesTwice(t *testing.T) {
 	s, mem := testDB(t), New(nil)
 	twice := []model.Identity{
-		{ID: "a", Source: "aws_iam", OnBehalfOf: []string{"root"}, Permissions: []model.Permission{{Name: "p", Admin: true, Actions: []string{"iam:PassRole"}}, {Name: "q"}}},
+		{ID: "a", Source: "aws_iam", OnBehalfOf: model.ChainFrom("aws_iam", "root"), Permissions: []model.Permission{{Name: "p", Admin: true, Actions: []string{"iam:PassRole"}}, {Name: "q"}}},
 		{ID: "a", Source: "aws_iam", Permissions: []model.Permission{{Name: "p", Used: true, ARN: "arn:p"}}},
 	}
-	for _, id := range twice {
-		mem.AddIdentity(id)
-	}
+	mem.AddLoad(twice, listedBy["agents"])
 	if err := s.IngestIdentities(context.Background(), twice, listedBy["agents"]); err != nil {
 		t.Fatal(err)
 	}
@@ -747,9 +751,9 @@ func TestPgAReloadTakesBackOnlyWhatItsSourceSaid(t *testing.T) {
 	has := func(when string, s *PgStore, grants, principals, models int) {
 		t.Helper()
 		id := snapshotIdentities(t, s)[0]
-		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+		if len(id.Permissions) != grants || principalsOf(id) != principals || len(id.DeclaredModels) != models {
 			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
-				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+				len(id.Permissions), principalsOf(id), len(id.DeclaredModels), grants, principals, models)
 		}
 	}
 
@@ -769,16 +773,263 @@ func TestPgAReloadTakesBackOnlyWhatItsSourceSaid(t *testing.T) {
 	s = testDB(t)
 	load(s, reports()["agents"])
 	load(s, reports()["wardryx"])
+	has("an inventory and a bus that name one and two", s, 3, 3, 0)
+	load(s, bare("tokenfuse"))
+	load(s, bare("wardryx"))
+	has("the bus again, naming nobody", s, 3, 3, 0)
 	load(s, bare("agents"))
 	has("an inventory with no principal, after a bus that named two", s, 0, 2, 0)
+	shorter := reports()["wardryx"]
+	shorter.OnBehalfOf = model.ChainFrom("wardryx", "user://bob")
+	load(s, reports()["agents"])
+	load(s, shorter)
+	has("the bus again, naming one", s, 3, 2, 0)
+}
 
-	// A row written before the chain had an owner is taken back by the one
-	// source that can say an agent acts for nobody.
-	if _, err := s.db.Exec(`UPDATE on_behalf_of SET source = ''`); err != nil {
+// principalsOf counts the principals of an identity over all its chains.
+func principalsOf(id model.Identity) int {
+	n := 0
+	for _, c := range id.OnBehalfOf {
+		n += len(c.Principals)
+	}
+	return n
+}
+
+// schema143 is the schema idryx 1.4.3 applied, byte for byte: the last release
+// that kept one delegation chain per identity.
+//
+//go:embed testdata/schema-1.4.3.sql
+var schema143 string
+
+func wantChains(t *testing.T, when string, s *PgStore, want ...model.Chain) {
+	t.Helper()
+	ids := snapshotIdentities(t, s)
+	if len(ids) != 1 || !reflect.DeepEqual(ids[0].OnBehalfOf, want) {
+		t.Errorf("%s: %+v, want one identity with the chains %v", when, ids, want)
+	}
+}
+
+// onFile puts the chains of an identity in the bus file a load reads them from.
+func onFile(id model.Identity, stream string) model.Identity {
+	for i := range id.OnBehalfOf {
+		id.OnBehalfOf[i].Stream = stream
+	}
+	return id
+}
+
+// TestPgEveryChainOfEveryFileAsInMemory: the rule of a load is the same in both
+// stores, whatever it holds and whatever was there before.
+func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
+	bot := func(stream string, principals ...string) model.Identity {
+		id := model.Identity{ID: "agent://x/bot", Type: model.IdentityAgent, Source: "tokenfuse"}
+		for _, p := range principals {
+			id.OnBehalfOf = append(id.OnBehalfOf, model.Chain{Source: "tokenfuse", Stream: stream, Undeclared: stream == "zz", Principals: []string{"user://root", p}})
+		}
+		return id
+	}
+	flood := make([]string, model.MaxChains+3)
+	for i := range flood {
+		flood[i] = fmt.Sprintf("user://%03d", i)
+	}
+	inventory := reports()["agents"]
+	silent := reports()["agents"]
+	silent.OnBehalfOf = nil
+	long := bot("tokenfuse-mcp")
+	long.OnBehalfOf = []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse-mcp", Undeclared: true, Principals: append([]string{"role:admin"}, slices.Repeat([]string{"user://z"}, 32)...)}}
+	type load struct {
+		ids   []model.Identity
+		lists Lists
+	}
+	s, mem := testDB(t), New(nil)
+	for i, l := range []load{
+		{[]model.Identity{bot("tokenfuse", "b", "a"), bot("tokenfuse-mcp", "c"), bot("tokenfuse", "a", "d")}, Lists{}}, // one load, three words
+		{[]model.Identity{inventory}, listedBy["agents"]},
+		{[]model.Identity{bot("zz", "e")}, Lists{}},             // another file
+		{[]model.Identity{bot("tokenfuse", "a", "f")}, Lists{}}, // the first again: b and d are withdrawn
+		{[]model.Identity{bot("tokenfuse")}, Lists{}},           // and silent
+		{[]model.Identity{silent}, listedBy["agents"]},
+		{[]model.Identity{bot("tokenfuse-mcp", flood...)}, Lists{}},
+		{[]model.Identity{bot("tokenfuse-mcp", "c")}, Lists{}}, // the flood is over
+		{[]model.Identity{long}, Lists{}},                      // a chain too long, and no other
+		{[]model.Identity{bot("tokenfuse-mcp")}, Lists{}},      // silence does not clear the mark
+		{[]model.Identity{bot("zz", "e")}, Lists{}},            // nor does another file
+		{[]model.Identity{bot("tokenfuse-mcp", "c")}, Lists{}}, // the same file does
+	} {
+		mem.AddLoad(l.ids, l.lists)
+		if err := s.IngestIdentities(context.Background(), l.ids, l.lists); err != nil {
+			t.Fatalf("load %d: %v", i, err)
+		}
+		got, want := snapshotIdentities(t, s)[0].OnBehalfOf, mem.Identities()[0].OnBehalfOf
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("after load %d: Postgres %v, in memory %v", i, got, want)
+		}
+		if marked := slices.ContainsFunc(want, func(c model.Chain) bool { return c.Cut }); marked != (i == 6 || i >= 8 && i <= 10) {
+			t.Errorf("after load %d: order lost %v: %v", i, marked, want)
+		}
+		if kept := []int{4, 5, 6, 5, 5, 4, 3 + model.MaxChains + 1 + 4, 4, 6, 6, 6, 4}[i]; len(want) != kept {
+			t.Errorf("after load %d: %d chains, want %d: %v", i, len(want), kept, want)
+		}
+	}
+}
+
+// TestPgASourceWithNoLoadOnRecordIsListed, and so is one that nothing declares,
+// whether it is on record or not. They come in stream.Order, and the statement for
+// one removes that source and no other, whatever its name does to a quoted string.
+func TestPgASourceWithNoLoadOnRecordIsListed(t *testing.T) {
+	s := testDB(t)
+	ctx := context.Background()
+	hostile := []string{`it's`, `\' OR true; --`, "a\nDELETE FROM identities;", "\u0430gents", "tab\tbell\a", `back\slash`, "agents ", "\U0001F600", "zz"}
+	sort.Strings(hostile)
+	var chains []model.Chain
+	loaded := map[string]int{"wardryx": 0}
+	for _, source := range append([]string{"wardryx", "", "typryx", "mcp"}, hostile...) {
+		chains = append(chains, model.Chain{Source: source, Stream: source, Principals: []string{"p"}}, model.Chain{Source: source, Stream: source, Cut: true})
+	}
+	for i := range chains[8:] { // of the first the chain says it, of the next the mark
+		chains[8+i].Undeclared = i%4 == 0 || i%4 == 3
+		loaded[chains[8+i].Source] = 0
+	}
+	if err := s.IngestIdentities(ctx, []model.Identity{{ID: "bot", OnBehalfOf: chains}}, Lists{}); err != nil {
 		t.Fatal(err)
 	}
-	load(s, bare("tokenfuse"))
-	has("an old chain, after a bus that named none", s, 0, 2, 0)
-	load(s, bare("agents"))
-	has("an old chain, after an inventory that named none", s, 0, 0, 0)
+	if err := s.RecordLoad(ctx, loaded); err != nil {
+		t.Fatal(err)
+	}
+	left := []model.Chain{{Source: "mcp"}, {Source: "typryx"}}
+	for _, source := range hostile {
+		left = append(left, model.Chain{Source: source, Undeclared: true})
+	}
+	for {
+		got, err := s.UnloadedChainSources(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(left) || len(left) > 0 && !reflect.DeepEqual(got, left) {
+			t.Fatalf("listed %v, want %v", got, left)
+		}
+		if len(left) == 0 {
+			break
+		}
+		literal := QuoteLiteral(left[0].Source)
+		if strings.ContainsFunc(literal, func(r rune) bool { return r < ' ' || r > '~' }) {
+			t.Errorf("%q is written as %q, which a terminal would not show as it is", left[0].Source, literal)
+		}
+		if _, err := s.db.Exec(RemoveSource(left[0].Source)); err != nil {
+			t.Fatalf("%s: %v", literal, err)
+		}
+		left = left[1:]
+	}
+	if got := snapshotIdentities(t, s)[0].OnBehalfOf; len(got) != 4 {
+		t.Errorf("left %v, want the loaded source's and the one with no source", got)
+	}
+}
+
+// TestPgAChainWithNoRecordedSourceIsKeptAndCounted: a chain stored before its
+// source was recorded may be anybody's, so no load takes it back, not the
+// inventory's either. It used to, and erased what the bus had said. The count
+// is what tells an operator it is still there.
+func TestPgAChainWithNoRecordedSourceIsKeptAndCounted(t *testing.T) {
+	for _, release := range []struct{ name, schema string }{{"1.4.2", schema142}, {"1.4.3", schema143}} {
+		t.Run(release.name, func(t *testing.T) {
+			dsn := emptySchema(t)
+			old := openRaw(t, dsn)
+			for _, q := range []string{release.schema,
+				`INSERT INTO identities (id, type) VALUES ('agent://x/bot', 'agent')`,
+				`INSERT INTO on_behalf_of (identity_id, position, principal) VALUES ('agent://x/bot', 0, 'user://ann'), ('agent://x/bot', 1, 'role:admin')`} {
+				if _, err := old.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			openStore(t, dsn)
+			s := openStore(t, dsn) // and a second start changes nothing
+			unowned := model.Chain{Principals: []string{"user://ann", "role:admin"}}
+			wantChains(t, "after the upgrade", s, unowned)
+
+			wardryx := onFile(reports()["wardryx"], "wardryx")
+			for source, id := range map[string]model.Identity{"agents": reports()["agents"], "wardryx": wardryx} {
+				if err := s.IngestIdentities(context.Background(), []model.Identity{id}, listedBy[source]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			wantChains(t, "after an inventory and a bus", s, unowned, reports()["agents"].OnBehalfOf[0], wardryx.OnBehalfOf[0])
+			none := reports()["agents"]
+			none.OnBehalfOf = nil
+			if err := s.IngestIdentities(context.Background(), []model.Identity{none}, listedBy["agents"]); err != nil {
+				t.Fatal(err)
+			}
+			wantChains(t, "after an inventory that names nobody", s, unowned, wardryx.OnBehalfOf[0])
+
+			if n, err := s.UnownedChains(context.Background()); err != nil || n != 1 {
+				t.Errorf("UnownedChains = %d, %v, want 1 identity", n, err)
+			}
+			if _, err := s.db.Exec(`DELETE FROM on_behalf_of WHERE ` + UnownedWhere); err != nil {
+				t.Fatal(err)
+			}
+			wantChains(t, "after the operator removed it", s, wardryx.OnBehalfOf[0])
+			if n, err := s.UnownedChains(context.Background()); err != nil || n != 0 {
+				t.Errorf("UnownedChains = %d, %v, want none", n, err)
+			}
+		})
+	}
+}
+
+// TestPgEarlierReleasesRunOnAChainPerSource runs what 1.4.2 and 1.4.3 run, their
+// schema at start and their statements for a load and a read, on a database that
+// holds a chain per source. They start, read every principal, and load; a load
+// that names a chain leaves only that one, which was their rule.
+func TestPgEarlierReleasesRunOnAChainPerSource(t *testing.T) {
+	const bot = "agent://x/bot"
+	for _, release := range []struct {
+		name, schema, insert string
+		left                 model.Chain
+	}{
+		{"1.4.2", schema142, `INSERT INTO on_behalf_of (identity_id, position, principal) VALUES ($1, $2, $3)`, model.Chain{Principals: []string{"user://bob"}}},
+		{"1.4.3", schema143, `INSERT INTO on_behalf_of (identity_id, position, principal, source) VALUES ($1, $2, $3, 'typryx')`, model.Chain{Source: "typryx", Principals: []string{"user://bob"}}},
+	} {
+		t.Run(release.name, func(t *testing.T) {
+			dsn := emptySchema(t)
+			s := openStore(t, dsn)
+			for _, source := range []string{"agents", "wardryx"} {
+				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}, listedBy[source]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			old := openRaw(t, dsn)
+			if _, err := old.Exec(release.schema); err != nil {
+				t.Fatalf("%s cannot start: %v", release.name, err)
+			}
+			var read []string
+			rows, err := old.Query(`SELECT principal FROM on_behalf_of WHERE identity_id = $1 ORDER BY identity_id, position`, bot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var p string
+				if err := rows.Scan(&p); err != nil {
+					t.Fatal(err)
+				}
+				read = append(read, p)
+			}
+			if len(read) != 3 {
+				t.Errorf("%s reads %v, want all three principals", release.name, read)
+			}
+			wantChains(t, "after it started and read", openStore(t, dsn), reports()["agents"].OnBehalfOf[0], reports()["wardryx"].OnBehalfOf[0])
+
+			if _, err := old.Exec(`DELETE FROM on_behalf_of WHERE identity_id = $1`, bot); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := old.Exec(release.insert, bot, 0, "user://bob"); err != nil {
+				t.Fatalf("%s cannot load: %v", release.name, err)
+			}
+			s = openStore(t, dsn)
+			wantChains(t, "after it loaded", s, release.left)
+			if err := s.IngestIdentities(context.Background(), []model.Identity{reports()["agents"]}, listedBy["agents"]); err != nil {
+				t.Fatalf("this release cannot load after it: %v", err)
+			}
+			if got := principalsOf(snapshotIdentities(t, s)[0]); got != 2 {
+				t.Errorf("%d principals after going forward and loading the inventory, want its own and the one left", got)
+			}
+		})
+	}
 }
