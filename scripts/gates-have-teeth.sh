@@ -641,6 +641,24 @@ run_case "no-reader-leaves-a-pipe-early: no workflow step is read" fail \
 	"$(py 'edit("scripts/no-reader-leaves-a-pipe-early.sh", "elif path.startswith(\".github/workflows/\") and", "elif path.startswith(\".github/flows/\") and")')" \
 	'measured NOTHING'
 
+# --- ./scripts/detect-every-mutants.sh --------------------------------------
+echo
+echo "=== detect-every-mutants: a mutant nothing judged is not a killed one ==="
+run_case "detect-every-mutants: a test that no longer asserts what its mutant breaks" fail \
+	'./scripts/detect-every-mutants.sh V4' \
+	"$(py 'edit("cmd/idryx/every_test.go", "if slack.count() != 1 {", "if false {")')" \
+	'SURVIVED'
+
+run_case "detect-every-mutants: a test that skips" fail \
+	'./scripts/detect-every-mutants.sh V4' \
+	"$(py 'edit("cmd/idryx/every_test.go", "func TestEveryRetriesAFailedSinkAndOnlyThatSink(t *testing.T) {", "func TestEveryRetriesAFailedSinkAndOnlyThatSink(t *testing.T) {\n\tt.Skip()")')" \
+	'does not pass on the unchanged tree'
+
+run_case "detect-every-mutants: a mutant whose text has moved" fail \
+	'./scripts/detect-every-mutants.sh V3' \
+	"$(py 'edit("cmd/idryx/every.go", "!ok || a.Severity > held", "!ok || held < a.Severity")')" \
+	'STALE'
+
 # --- ./scripts/postgres-parity-mutants.sh -----------------------------------
 # A mutant is judged by a test run, and each way that run can say nothing looks
 # like an answer: no database, so every test skips; a test that skips on its
