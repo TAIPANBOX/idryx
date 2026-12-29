@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-570-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-594-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -552,6 +552,7 @@ make build
 ./bin/idryx detect --webhook <url> <log.json>       # deliver alerts to a SIEM/SOAR
 IDRYX_OTLP_ENDPOINT=<url> ./bin/idryx detect ...    # deliver alerts as OTLP/HTTP trace spans
 IDRYX_EVENTS=<file> IDRYX_TRUST_DOMAIN=acme.example ./bin/idryx detect ...  # write findings to the agent-event journal (the domain is required with the path)
+./bin/idryx detect --every 24h <log.json>             # stay up and run again every day, each finding delivered once
 ./bin/idryx detect --min-severity critical ...      # delivery threshold (default high)
 
 # least-privilege: enrich inventory with observed usage to flag unused grants
@@ -614,6 +615,20 @@ make serve     # then open http://localhost:8080
 ```
 
 ---
+
+### Running detect on an interval
+
+`idryx detect --every 24h ...` stays up and runs detect again and again. The interval is from `10m` to `168h`; `0`, or the flag left out, is one pass, and anything else is refused at start. The first pass runs at once, the next ones at the interval counted from the start of the one before. Two passes never run at once: a pass longer than the interval delays the next, which then starts at once.
+
+**What is read again each pass**, so it cannot go stale: the input file, every `--load` file and glob, `--cloudtrail`, `--gcp-audit`, `--passports`, the file named by `--webhook-header-file` (or `IDRYX_WEBHOOK_HEADER_FILE`), so a rotated credential is picked up, and the event journal, which is opened for each pass, so a rotated or removed one is replaced. With `--db` each pass opens a new connection and reads the graph as it is then, so a connection that died costs at most one pass; one read is bounded at an hour. **What is fixed for the life of the process:** the flags and the environment (`--privileged`, `--slack`, `--webhook`, `--webhook-header`, `IDRYX_STREAMS`, `IDRYX_OTLP_ENDPOINT`, `IDRYX_EVENTS`, `IDRYX_TRUST_DOMAIN`) and the system's certificate roots; restart to change them.
+
+**The other flags.** `--format human|json` prints the whole report of each pass to stdout, delivered or not; with `json` that is one array per pass, one after another. `--min-severity` applies to the sinks as before. There is no flag that changes the exit code of a run with `--every`: a failed delivery is retried, not turned into exit 3.
+
+**Delivery.** Each finding goes to each sink once in the life of the process. A sink that failed gets it again with the next pass, and only that sink. A finding that a pass no longer finds is forgotten, so if it comes back it is delivered again; a finding whose severity rose is delivered again. Two findings are the same one when detector, identity and summary agree, leaving out the figures that move (counts, days ago, an interval, the example destination picked from several), and for `mfa_fatigue`, `new_device`, `behavior_anomaly` and `impossible_travel` also the time of the event. What has been delivered is held in memory, so a restarted process delivers everything once more.
+
+**Failures and stopping.** A pass that fails says why on stderr and the next one tries again, a first pass against a database that is not up yet included. What no later pass could mend ends the run at start: a bad flag or source name, a `--db` string or a sink address that does not parse, an unreadable header file, a journal that cannot be opened, or an input that is a pipe or a terminal and could be read only once. A file that does not exist yet is not such a thing. `SIGINT` and `SIGTERM` end the process with exit 0; a pass in progress has eight seconds to finish, and no journal line is left half written.
+
+The journal named by `IDRYX_EVENTS` takes `identity_finding` events only, and should have this process as its one writer.
 
 ### What a bus file may carry
 

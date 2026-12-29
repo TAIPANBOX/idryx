@@ -22,6 +22,7 @@ go test ./...                     # all packages MUST be ok
 ./scripts/features-are-bound.sh   # invariant 17, every scenario names a test that exists
 ./scripts/usage-gaps-complete.sh  # invariant 19, the usage report's names are one list
 ./scripts/no-reader-leaves-a-pipe-early.sh  # invariant 20
+./scripts/detect-every-mutants.sh # invariant 24, each promise of --every can still fail
 ./scripts/gates-have-teeth.sh     # invariant 9, the gates above can still fail
                                   # (mutates tracked files; needs a clean tree)
 
@@ -1013,6 +1014,39 @@ an absent invariant.
     `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57, M66 to M89
     and M91 to M148 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/each-source-keeps-its-own-chain.feature`)*
+
+24. **`detect --every` delivers each finding once, loses none, and ends only on
+    a signal or on what no later pass could mend.** `@decided 2026-12-29`: the
+    interval is 10m to 168h, 0 or absent is one pass with nothing changed (the
+    scheduled jobs that run it rely on that), and `detect` writes findings and no
+    other event to its journal. `@claude 2026-12-29`, the shape below.
+
+    One pass at a time (`everyLoop`); the interval runs from start to start and a
+    longer pass delays the next. Every pass reads its inputs anew, opens its own
+    database connection and its own journal. **What is read once must be listed
+    in the README**; add to that list before adding anything a pass does not
+    read again.
+
+    Each sink holds what it was given in the last pass only (`ledger`), so memory
+    is bounded and a finding that came back is new. A failed delivery is not held,
+    and only that sink gets it again; the journal is given one finding at a time,
+    so a failed line is the only one written again. **A finding's identity**
+    (`fingerprint`) is detector, identity and summary with the moving figures
+    blanked (`grownFigures`), plus the event time for the detectors in
+    `eventTimed`. `grownFigures` names phrases and is kept narrow on purpose: a
+    phrase it misses repeats a finding, a pattern too wide would silence a new
+    one. **A detector whose summary counts something adds its phrase there, and
+    one that stamps an event's time adds itself to `eventTimed`.**
+
+    A pass that fails is reported and forgets nothing. A signal lets a pass run
+    `everyGrace` longer, under `docker stop`'s ten seconds, and then leaves it
+    once the journal line in progress is written (`journalGate`).
+    *(test: `cmd/idryx/every_test.go`, `every_signal_test.go`, and with a
+    database `TestEveryReadsTheDatabaseAsItIsNow`; `eventTimed` against the
+    detectors' source: `TestEveryEventTimedDetectorsAreListed`; gate:
+    `scripts/detect-every-mutants.sh`, V1 to V18, with three cases in
+    `gates-have-teeth.sh`; scenarios: `features/detect-every.feature`. The
+    phrase rule for a new detector is held by review, not by a gate)*
 
 ## Decisions that have no gate yet
 

@@ -368,17 +368,23 @@ func withUsagePaths(spec loadSpec, ctPath, auditPath string) loadSpec {
 // enriches an identity's static metadata (owner/runtime/parent/attestation), it
 // never substitutes for a behavioral or inventory source.
 func buildGraph(source, privileged, path, db, ctPath, auditPath, passports string, loads loadList) (graph.Reader, error) {
+	return buildGraphContext(context.Background(), source, privileged, path, db, ctPath, auditPath, passports, loads)
+}
+
+// buildGraphContext is buildGraph with a context that bounds and ends the
+// database read.
+func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath, auditPath, passports string, loads loadList) (graph.Reader, error) {
 	if err := checkUsageFlags(source, db, ctPath, auditPath, loads); err != nil {
 		return nil, err
 	}
 
 	if db != "" {
-		store, err := graph.OpenPg(context.Background(), db)
+		store, err := graph.OpenPg(ctx, db)
 		if err != nil {
 			return nil, err
 		}
 		defer store.Close()
-		snap, err := store.Snapshot(context.Background())
+		snap, err := store.Snapshot(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -793,6 +799,7 @@ func runDetect(args []string) error {
 	fs.Var(&loads, "load", "source:path to stitch into one graph; repeatable (e.g. --load agents:a.json --load mcp:m.json)")
 	fs.Var(webhookHdr, "webhook-header", "\"Name: Value\" header for --webhook; repeatable (e.g. --webhook-header \"Authorization: Bearer KEY\"). A credential here is on the process list: prefer --webhook-header-file")
 	webhookHdrFile := fs.String("webhook-header-file", "", "file of \"Name: Value\" lines for --webhook: owned by you at 0600 or stricter, or by root at 0640 or stricter (env IDRYX_WEBHOOK_HEADER_FILE); on Windows the owner rule is not made, a named limit")
+	every := fs.String("every", "", "run again at this interval, from 10m to 168h, reading the inputs anew and delivering each finding once (0 or unset: one pass); ends on SIGINT or SIGTERM")
 	db := fs.String("db", "", "Postgres DSN to read the graph from instead of a file")
 	fs.Usage = func() {
 		fmt.Fprintf(os.Stderr, "usage: idryx detect [flags] <log.json>\n\nflags:\n")
@@ -809,14 +816,19 @@ func runDetect(args []string) error {
 	if err != nil {
 		return err
 	}
+	interval, err := parseEvery(*every)
+	if err != nil {
+		return err
+	}
 
 	// The webhook's headers are read before the graph is built, so a refused
 	// header file ends the run before it has read any input. The environment
 	// names the file only when the flag does not, and only a webhook uses it: a
 	// deployment that sets the variable must not fail the runs that send nothing.
 	var hdrs headerList
+	var headerFile string
 	if *webhookURL != "" {
-		headerFile := *webhookHdrFile
+		headerFile = *webhookHdrFile
 		if headerFile == "" {
 			headerFile = os.Getenv("IDRYX_WEBHOOK_HEADER_FILE")
 		}
@@ -824,6 +836,19 @@ func runDetect(args []string) error {
 		if err != nil {
 			return err
 		}
+	}
+
+	if interval > 0 {
+		threshold, ok := parseSeverity(*minSev)
+		if !ok {
+			return fmt.Errorf("invalid --min-severity %q", *minSev)
+		}
+		return runDetectEvery(detectRun{
+			format: *format, privileged: *privileged, source: *source, path: path, db: *db,
+			ctPath: *ctPath, auditPath: *auditPath, passports: *passports, loads: loads,
+			slackURL: *slackURL, webhookURL: *webhookURL, headerFile: headerFile,
+			flaggedHeaders: webhookHdr, threshold: threshold,
+		}, interval)
 	}
 
 	g, err := buildGraph(*source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
@@ -883,51 +908,13 @@ func runDetect(args []string) error {
 	// filtered by severity answers "what happened" with "the parts somebody
 	// thought were interesting". heraldyx applies the threshold at the other
 	// end, where the reader is.
-	if path := os.Getenv("IDRYX_EVENTS"); path != "" {
-		// The operator's own trust domain. Required WITH the path rather than
-		// optional beside it: idryx inventories identities under its own ids
-		// (`agent:ops-helper`), the envelope wants
-		// `agent://<trust-domain>/<name>`, and only the operator can say the
-		// domain. Configuring the path and not the domain would produce a
-		// journal that is created, opened, and forever empty, which reads as "no
-		// findings" and is "not finished being configured".
-		domain := os.Getenv("IDRYX_TRUST_DOMAIN")
-		if domain == "" {
-			return fmt.Errorf("IDRYX_EVENTS is set and IDRYX_TRUST_DOMAIN is not. " +
-				"The event envelope needs agent://<trust-domain>/<name> and only you can say " +
-				"the domain; inventing one would put every agent here under a name nobody chose. " +
-				"Set IDRYX_TRUST_DOMAIN=acme.example, or unset IDRYX_EVENTS")
-		}
-		bus, err := events.New(path, runID, domain)
-		if err != nil {
-			return err
-		}
-		if bus != nil {
-			defer func() {
-				if skipped, claimed, failed := bus.Counts(); skipped > 0 || claimed > 0 || failed > 0 {
-					// Said out loud rather than kept inside. On an estate whose
-					// identities are mostly service accounts the skip count will
-					// be most of them, which is correct and is exactly the number
-					// somebody reading "12 findings, 2 events" needs to see.
-					//
-					// The claimed count is separated because it is a different
-					// fact about the estate, not a smaller version of the same
-					// one: those findings rest on what a process said about
-					// itself. It was a count of what could NOT be written until
-					// 2026-08-10, when the envelope grew a way to carry the
-					// distinction; it is now a count of what WAS, under v0.3.
-					// See events.WrittenClaimed.
-					fmt.Fprintf(os.Stderr,
-						"idryx: agent-event journal: %d finding(s) had no agent subject and were not written, "+
-							"%d were written about a self-declared (claimed:) identity under schema v0.3, %d failed\n",
-						skipped, claimed, failed)
-				}
-				if err := bus.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "idryx: closing the agent-event journal: %v\n", err)
-				}
-			}()
-			sinks = append(sinks, bus)
-		}
+	bus, err := openJournal(runID)
+	if err != nil {
+		return err
+	}
+	if bus != nil {
+		defer closeJournal(bus)
+		sinks = append(sinks, bus)
 	}
 	var failedSinks int
 	for _, s := range sinks {
@@ -943,6 +930,55 @@ func runDetect(args []string) error {
 		return fmt.Errorf("%d of %d alert sink(s) failed to deliver: %w", failedSinks, len(sinks), errSinkDelivery)
 	}
 	return nil
+}
+
+// openJournal opens the agent-event journal IDRYX_EVENTS names, or returns nil
+// when it names none.
+func openJournal(runID string) (*events.Sink, error) {
+	path := os.Getenv("IDRYX_EVENTS")
+	if path == "" {
+		return nil, nil
+	}
+	// The operator's own trust domain. Required WITH the path rather than
+	// optional beside it: idryx inventories identities under its own ids
+	// (`agent:ops-helper`), the envelope wants
+	// `agent://<trust-domain>/<name>`, and only the operator can say the
+	// domain. Configuring the path and not the domain would produce a
+	// journal that is created, opened, and forever empty, which reads as "no
+	// findings" and is "not finished being configured".
+	domain := os.Getenv("IDRYX_TRUST_DOMAIN")
+	if domain == "" {
+		return nil, fmt.Errorf("IDRYX_EVENTS is set and IDRYX_TRUST_DOMAIN is not. " +
+			"The event envelope needs agent://<trust-domain>/<name> and only you can say " +
+			"the domain; inventing one would put every agent here under a name nobody chose. " +
+			"Set IDRYX_TRUST_DOMAIN=acme.example, or unset IDRYX_EVENTS")
+	}
+	return events.New(path, runID, domain)
+}
+
+// closeJournal says what the journal did not take, and closes it.
+func closeJournal(bus *events.Sink) {
+	if skipped, claimed, failed := bus.Counts(); skipped > 0 || claimed > 0 || failed > 0 {
+		// Said out loud rather than kept inside. On an estate whose
+		// identities are mostly service accounts the skip count will
+		// be most of them, which is correct and is exactly the number
+		// somebody reading "12 findings, 2 events" needs to see.
+		//
+		// The claimed count is separated because it is a different
+		// fact about the estate, not a smaller version of the same
+		// one: those findings rest on what a process said about
+		// itself. It was a count of what could NOT be written until
+		// 2026-08-10, when the envelope grew a way to carry the
+		// distinction; it is now a count of what WAS, under v0.3.
+		// See events.WrittenClaimed.
+		fmt.Fprintf(os.Stderr,
+			"idryx: agent-event journal: %d finding(s) had no agent subject and were not written, "+
+				"%d were written about a self-declared (claimed:) identity under schema v0.3, %d failed\n",
+			skipped, claimed, failed)
+	}
+	if err := bus.Close(); err != nil {
+		fmt.Fprintf(os.Stderr, "idryx: closing the agent-event journal: %v\n", err)
+	}
 }
 
 // runBom builds the same graph detect does and renders it as an Agent Bill
