@@ -125,7 +125,7 @@ func TestAnUndeclaredStemIsMarkedNotTrusted(t *testing.T) {
 // undeclared file of that name, not in another plane's file, and not where a
 // policy was extended with it past ParseExtra.
 func TestNoStreamMayCarryASourceThatIsNotOnTheBus(t *testing.T) {
-	for name := range offBus {
+	for _, name := range []string{"okta", "entra", "cloudtrail", "egress", "aws_iam", "gcp_iam", "azure", "agents", "mcp", "passport"} {
 		p := Default().Extend(map[string][]string{"events": {name}, name: {name}})
 		for _, stem := range []string{name, "tokenfuse", "events"} {
 			for _, claim := range []string{name, strings.ToUpper(name)} {

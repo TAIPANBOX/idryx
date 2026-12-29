@@ -24,8 +24,11 @@ func mcpGraph() *graph.Store {
 		ID: "mcp:github", Type: model.IdentityMCPServer, Source: "mcp", Shadow: false,
 		Permissions: []model.Permission{{Name: "repo_admin", Admin: true}},
 	})
-	// non-MCP NHI -> ignored
-	g.AddIdentity(model.Identity{ID: "arn:role/x", Type: model.IdentityServiceAccount, Source: "aws_iam", Shadow: true})
+	// an NHI no MCP inventory names -> ignored
+	g.AddIdentity(model.Identity{ID: "arn:role/x", Type: model.IdentityServiceAccount, Source: "aws_iam"})
+	// a shadow server another inventory names too: whose type counts hides nothing
+	g.AddIdentity(model.Identity{ID: "mcp:both", Type: model.IdentityMCPServer, Source: "mcp", Shadow: true})
+	g.AddIdentity(model.Identity{ID: "mcp:both", Type: model.IdentityAgent, Source: "agents"})
 	return g
 }
 
@@ -45,6 +48,9 @@ func TestShadowMCP(t *testing.T) {
 	}
 	if _, ok := got["mcp:github"]; ok {
 		t.Error("sanctioned MCP server must not be flagged")
+	}
+	if _, ok := got["mcp:both"]; !ok {
+		t.Error("a shadow server that the agent inventory names too should be flagged")
 	}
 	if _, ok := got["arn:role/x"]; ok {
 		t.Error("non-MCP identity must not be flagged by shadow_mcp")

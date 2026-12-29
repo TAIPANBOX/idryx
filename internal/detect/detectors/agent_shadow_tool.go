@@ -21,14 +21,18 @@ func NewAgentShadowTool() *AgentShadowTool { return &AgentShadowTool{} }
 func (d *AgentShadowTool) Name() string { return "agent_shadow_tool" }
 
 func (d *AgentShadowTool) Detect(g graph.Reader) []model.Alert {
-	// Tools exposed by shadow MCP servers, mapped to whether the tool is high-risk.
-	shadowTools := map[string]bool{}
+	// Tools exposed by shadow MCP servers, by server, with whether the tool is
+	// high-risk.
+	shadowTools := map[string]map[string]bool{}
 	for _, id := range g.Identities() {
-		if id.Type != model.IdentityMCPServer || !id.Shadow {
+		if !id.Shadow { // of MCP servers alone, see shadow_mcp
 			continue
 		}
 		for _, p := range id.Permissions {
-			shadowTools[p.Name] = shadowTools[p.Name] || p.Admin
+			if shadowTools[p.Name] == nil {
+				shadowTools[p.Name] = map[string]bool{}
+			}
+			shadowTools[p.Name][id.ID] = shadowTools[p.Name][id.ID] || p.Admin
 		}
 	}
 	if len(shadowTools) == 0 {
@@ -43,13 +47,16 @@ func (d *AgentShadowTool) Detect(g graph.Reader) []model.Alert {
 		var matched []string
 		risky := false
 		for _, p := range id.Permissions {
-			hr, ok := shadowTools[p.Name]
-			if !ok {
-				continue
+			used, high := false, p.Admin
+			for server, risk := range shadowTools[p.Name] {
+				// A server the bus calls an agent does not use its own tools.
+				if server != id.ID {
+					used, high = true, high || risk
+				}
 			}
-			matched = append(matched, p.Name)
-			if hr || p.Admin {
-				risky = true
+			if used {
+				matched = append(matched, p.Name)
+				risky = risky || high
 			}
 		}
 		if len(matched) == 0 {

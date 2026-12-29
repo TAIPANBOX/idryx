@@ -18,7 +18,9 @@ func (d *ShadowMCP) Name() string { return "shadow_mcp" }
 func (d *ShadowMCP) Detect(g graph.Reader) []model.Alert {
 	var alerts []model.Alert
 	for _, id := range g.Identities() {
-		if id.Type != model.IdentityMCPServer || !id.Shadow {
+		// Only the MCP inventory says this of an identity, so it needs no type
+		// beside it: another inventory may name the same one and settle the type.
+		if !id.Shadow {
 			continue
 		}
 		sev := model.SeverityHigh

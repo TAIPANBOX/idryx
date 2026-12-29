@@ -155,6 +155,15 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 	return err
 }
 
+// declaredSource is what the column of that name holds for an identity. Read back,
+// the word is an undeclared file's where it is not equal to source. See schema.sql.
+func declaredSource(id model.Identity) string {
+	if id.Undeclared {
+		return ""
+	}
+	return id.Source
+}
+
 // Lists says which lists of an identity the source being loaded names in full,
 // so that an empty one means "none" and takes back what the source said before.
 // From any other source an empty list means it does not know, and the stored
@@ -207,22 +216,37 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 			lastUsedVal = id.LastUsed
 		}
 
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO identities (id, privileged, type, source, owner, created, last_used, runtime, parent, attestation, shadow)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		// The statement locks the row and leaves alone whose word it is, which
+		// is for model.Identity.Attribute to settle, here as in memory. Until the
+		// transaction ends no other load reads what this one is about to change.
+		var typ, declared string
+		var is model.Identity
+		if err := tx.QueryRowContext(ctx,
+			`INSERT INTO identities (id, privileged, type, source, owner, created, last_used, runtime, parent, attestation, shadow, declared_source, agent, passport)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			 ON CONFLICT (id) DO UPDATE SET
 			 	privileged = identities.privileged OR EXCLUDED.privileged,
-			 	type = CASE WHEN EXCLUDED.type <> '' THEN EXCLUDED.type ELSE identities.type END,
-			 	source = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source ELSE identities.source END,
 			 	owner = CASE WHEN EXCLUDED.owner <> '' THEN EXCLUDED.owner ELSE identities.owner END,
 			 	created = COALESCE(EXCLUDED.created, identities.created),
 			 	last_used = CASE WHEN EXCLUDED.last_used > identities.last_used OR identities.last_used IS NULL THEN EXCLUDED.last_used ELSE identities.last_used END,
 			 	runtime = CASE WHEN EXCLUDED.runtime <> '' THEN EXCLUDED.runtime ELSE identities.runtime END,
 			 	parent = CASE WHEN EXCLUDED.parent <> '' THEN EXCLUDED.parent ELSE identities.parent END,
 			 	attestation = CASE WHEN EXCLUDED.attestation <> '' THEN EXCLUDED.attestation ELSE identities.attestation END,
-			 	shadow = identities.shadow OR EXCLUDED.shadow`,
-			id.ID, id.Privileged, string(id.Type), id.Source, id.Owner, createdVal, lastUsedVal, id.Runtime, id.Parent, id.Attestation, id.Shadow); err != nil {
+			 	shadow = identities.shadow OR EXCLUDED.shadow
+			 RETURNING type, source, declared_source, agent, passport`,
+			id.ID, id.Privileged, string(id.Type), id.Source, id.Owner, createdVal, lastUsedVal, id.Runtime, id.Parent, id.Attestation, id.Shadow, declaredSource(*id), id.Agent, id.Passport).
+			Scan(&typ, &is.Source, &declared, &is.Agent, &is.Passport); err != nil {
 			return fmt.Errorf("upsert identity %q: %w", id.ID, err)
+		}
+		is.Type, is.Undeclared = model.IdentityType(typ), is.Source != declared
+		was := is
+		is.Attribute(*id)
+		if is.Type != was.Type || is.Source != was.Source || is.Undeclared != was.Undeclared || is.Agent != was.Agent || is.Passport != was.Passport {
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE identities SET type = $2, source = $3, declared_source = $4, agent = $5, passport = $6 WHERE id = $1`,
+				id.ID, string(is.Type), is.Source, declaredSource(is), is.Agent, is.Passport); err != nil {
+				return fmt.Errorf("attribute identity %q: %w", id.ID, err)
+			}
 		}
 
 		// Delete existing permissions and insert the new ones.
@@ -453,7 +477,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	// Retrieve all full identities (including NHIs and agents; delegation
 	// chains are loaded separately below)
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, type, source, owner, created, last_used, runtime, privileged, parent, attestation, shadow
+		`SELECT id, type, source, owner, created, last_used, runtime, privileged, parent, attestation, shadow, declared_source, agent, passport
 		 FROM identities`)
 	if err != nil {
 		return nil, err
@@ -461,12 +485,12 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var id model.Identity
-		var typStr string
+		var typStr, declared string
 		var createdVal, lastUsedVal sql.NullTime
-		if err := rows.Scan(&id.ID, &typStr, &id.Source, &id.Owner, &createdVal, &lastUsedVal, &id.Runtime, &id.Privileged, &id.Parent, &id.Attestation, &id.Shadow); err != nil {
+		if err := rows.Scan(&id.ID, &typStr, &id.Source, &id.Owner, &createdVal, &lastUsedVal, &id.Runtime, &id.Privileged, &id.Parent, &id.Attestation, &id.Shadow, &declared, &id.Agent, &id.Passport); err != nil {
 			return nil, err
 		}
-		id.Type = model.IdentityType(typStr)
+		id.Type, id.Undeclared = model.IdentityType(typStr), id.Source != declared
 		if createdVal.Valid {
 			id.Created = createdVal.Time
 		}

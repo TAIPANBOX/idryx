@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/TAIPANBOX/idryx/internal/aiusage"
 	"github.com/TAIPANBOX/idryx/internal/graph"
 )
 
@@ -82,10 +83,6 @@ func answers(t *testing.T, g graph.Reader) []string {
 		t.Fatal(err)
 	}
 	return append(out, "ai-inventory | "+string(rep))
-}
-
-func chainLine(source, agent string) string {
-	return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"` + agent + `","on_behalf_of":["PRINCIPAL"]}` + "\n"
 }
 
 // TestEveryDetectorAnswersTheSameOverPostgres runs every registered detector and
@@ -636,6 +633,63 @@ func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
 		}
 		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain"; got != want {
 			t.Errorf("after: %s\nwant   %s", got, want)
+		}
+	}
+}
+
+// TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres is the same rule with one
+// load per source, and a Passport that declares no model beside them: read as a
+// source of the bus, it was no declaration at all.
+func TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres(t *testing.T) {
+	dir, all := disputes(t)
+	passports := busDir(t, map[string]string{"p.json": `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"agent://acme.example/quiet","owner":"o"}`})
+	load := func(dsn string, args ...string) {
+		t.Helper()
+		captureStderr(t, func() {
+			if err := run(append([]string{"load", "--db", dsn}, args...)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	open := func(dsn string) graph.Reader {
+		t.Helper()
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
+	for _, c := range all {
+		for _, order := range permutations(len(c.loads)) {
+			dsn, named := emptyDSN(t), []string{}
+			for _, i := range order {
+				source, file, _ := strings.Cut(c.loads[i], ":")
+				named = append(named, file)
+				load(dsn, "--source", source, filepath.Join(dir, file))
+			}
+			if got := saidOf(t, open(dsn), c.id); got != c.want {
+				t.Errorf("%s, loaded as %v: %q, want %q", c.name, named, got, c.want)
+			}
+		}
+	}
+
+	const quiet = "agent://acme.example/quiet"
+	files := busDir(t, map[string]string{"wardryx.ndjson": chainLine("wardryx", quiet), "agents.json": `{"agents":[{"id":"` + quiet + `","owner":"o","created":"2020-01-01T00:00:00Z"}]}`})
+	passport := []string{"--source", "agents", "--passports", passports, "../../testdata/agents.json"}
+	inventory := []string{"--source", "agents", filepath.Join(files, "agents.json")}
+	bus := []string{"--source", "wardryx", filepath.Join(files, "wardryx.ndjson")}
+	for _, order := range permutations(3) {
+		dsn := emptyDSN(t)
+		for _, i := range order {
+			load(dsn, [][]string{passport, inventory, bus}[i]...)
+		}
+		if got, want := saidOf(t, open(dsn), quiet), "agent by agents; rotation; bom_incomplete"; got != want {
+			t.Errorf("passport, inventory, bus loaded as %v: %q, want %q: a Passport took the advice away too", order, got, want)
+		}
+		for _, row := range aiInventoryReport(open(dsn), nil).Subjects {
+			if row.Subject == quiet && row.Gap != aiusage.GapDeclaresNoModels {
+				t.Errorf("passport, inventory, bus loaded as %v: %s, want %s", order, row.Gap, aiusage.GapDeclaresNoModels)
+			}
 		}
 	}
 }

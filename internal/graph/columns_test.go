@@ -215,6 +215,9 @@ var identityPersistence = map[string]persistence{
 	"Attestation":    {Table: "identities", Column: "attestation"},
 	"DeclaredModels": {Table: "declared_models", Column: "identity_id"},
 	"Shadow":         {Table: "identities", Column: "shadow"},
+	"Undeclared":     {Table: "identities", Column: "declared_source"},
+	"Agent":          {Table: "identities", Column: "agent"},
+	"Passport":       {Table: "identities", Column: "passport"},
 }
 
 var permissionPersistence = map[string]persistence{

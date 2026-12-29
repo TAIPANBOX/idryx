@@ -37,6 +37,7 @@ STREAM = "internal/ingest/stream/stream.go"
 WALK = "internal/graph/delegation.go"
 AGENCY = "internal/detect/detectors/excessive_agency.go"
 MODEL = "internal/model/identity.go"
+WORD = "internal/model/attribution.go"
 GRAPH, CLI = "./internal/graph", "./cmd/idryx"
 DETECT, TOKENFUSE = "./internal/detect/detectors", "./internal/ingest/tokenfuse"
 
@@ -68,6 +69,9 @@ SILENT, STALE = "TestAChainWithNoOrderStillNamesTheAdmin", "TestPgASourceWithNoL
 FORM, SLACK = "TestASourceIsSaidInOneFormAndCannotPassForAnother", "internal/sink/slack.go"
 NOBODY, LONG = "TestAChainSetLosesNobody", "TestATooLongChainCostsItsOrderAndNothingElse"
 LISTED, PUSHED = "TestLoadListsTheChainSourcesWithNoLoadOnRecord", "TestTheRealSourceIsNotPushedOutOfTheStaleList"
+ORDERS, CORRECTS = "TestWhoseWordAnIdentityIsDoesNotDependOnTheOrder", "TestASourceMayCorrectItself"
+PGWORD, ACROSS = "TestPgWhoseWordAnIdentityIsAsInMemory", "TestPgWhoseWordAnIdentityIsAcrossReleases"
+RENAMES = "TestALineOnTheBusDoesNotRenameAnIdentity"
 SERVER, SERVED = "internal/server/server.go", "./internal/server"
 
 M = [
@@ -229,10 +233,10 @@ M = [
   "if OffBus(source) {", "if OffBus(source) && source != stem {", CLI, FORGED),
  ("M63", "an operator may declare an inventory's name for a bus file", STREAM,
   "if OffBus(s) {", "if false {", CLI, "TestADeclarationOfASourceThatIsNotOnTheBusRefusesTheLoad"),
- ("M64", "a connector's name is left open to the bus", STREAM,
+ ("M64", "a connector's name is left open to the bus", WORD,
   "\"agents\": true, \"mcp\": true,", "\"agents\": true,", CLI, "TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt"),
- ("M65", "the name spelled in another case is let through", STREAM,
-  "offBus[strings.ToLower(source)]", "offBus[source]", "./internal/ingest/stream", "TestNoStreamMayCarryASourceThatIsNotOnTheBus"),
+ ("M65", "the name spelled in another case is let through", WORD,
+  "offBus[strings.ToLower(source)]", "offBus[strings.TrimSpace(source)]", "./internal/ingest/stream", "TestNoStreamMayCarryASourceThatIsNotOnTheBus"),
 
  # A delegation chain per source, in both stores.
  ("M66", "an inventory that names nobody keeps the principal it named", PG,
@@ -482,6 +486,52 @@ M = [
  ("M148", "the rotation advice does not say that an order was not kept", "internal/remediation/remediate.go",
   "\t\tif c.Cut {\n",
   "\t\tif false && c.Cut {\n", "./internal/remediation", "TestTheAdviceSaysThatAnOrderWasNotKept"),
+
+ # Whose word an identity is.
+ ("M149", "the last source to describe an identity decides", WORD,
+  "better := is < was || is == was && said.Source <= i.Source",
+  "better := is <= was || is < unsaid", CLI, RENAMES),
+ ("M150", "between two sources of one rank the last decides", WORD,
+  " && said.Source <= i.Source", "", "./internal/model", ORDERS),
+ ("M151", "a source cannot correct itself", WORD,
+  "said.Source <= i.Source", "said.Source < i.Source", "./internal/model", CORRECTS),
+ ("M152", "a type nobody gave is not filled", WORD,
+  "(better || i.Type == IdentityHuman)", "better", "./internal/model", ORDERS),
+ ("M153", "a file nothing declares ranks as a declared stream", WORD,
+  "return Rank(i.Source, i.Undeclared)", "return Rank(i.Source, false)", "./internal/model", ORDERS),
+ ("M154", "Postgres keeps the word of the first load", PG,
+  "\t\tis.Attribute(*id)\n", "", GRAPH, PGWORD),
+ ("M155", "a load goes by what stood there before it waited", PG,
+  "RETURNING type, source,",
+  "RETURNING type, COALESCE((SELECT i.source FROM identities i WHERE i.id = identities.id), source),",
+  GRAPH, "TestPgTwoLoadsAtOnceSettleWhoseWordItIs"),
+ ("M156", "a file nothing declares is stored as a declared stream", PG,
+  "if id.Undeclared {", "if id.Source == \"\" {", GRAPH, PGWORD),
+ ("M157", "what 1.4.3 wrote takes the rank that stood there", PG,
+  "model.IdentityType(typ), is.Source != declared", "model.IdentityType(typ), declared == \"\"", GRAPH, ACROSS),
+ ("M158", "a stream declared since stays undeclared in the database", PG,
+  " || is.Undeclared != was.Undeclared", "", GRAPH, ACROSS),
+ ("M159", "the first line of a file decides whose word an agent is", BUS,
+  "identities[i].Attribute(said)", "_ = i", TOKENFUSE, "TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs"),
+ ("M160", "the first line of a file decides whose word a principal is", BUS,
+  "identities[i].Attribute(human)", "_ = i", TOKENFUSE, "TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs"),
+ ("M161", "the first file of a glob decides", BUS,
+  "identities[i].Attribute(id)", "_ = i", CLI, RENAMES),
+ ("M162", "a shadow server another inventory names is not flagged", "internal/detect/detectors/shadow_mcp.go",
+  "if !id.Shadow {", "if !id.Shadow || id.Type != model.IdentityMCPServer {", DETECT, "TestShadowMCP"),
+ ("M163", "nor is the agent that holds its tool", "internal/detect/detectors/agent_shadow_tool.go",
+  "if !id.Shadow {", "if !id.Shadow || id.Type != model.IdentityMCPServer {", CLI, RENAMES),
+ ("M164", "an agent with a Passport and another source reads as undeclared", "internal/aiusage/subjects.go",
+  "return id.Passport || len", "return id.Source == \"passport\" || len", CLI, RENAMES + "OverPostgres"),
+ ("M165", "a Passport is not remembered", WORD,
+  "i.Passport = i.Passport || said.Passport || i.Source == passport || said.Source == passport",
+  "i.Passport = said.Source == passport", GRAPH, PGWORD),
+ ("M166", "an IAM user that acts as an agent on the bus is asked nothing of an agent", WORD,
+  "i.Agent = i.IsAgent() || said.IsAgent()", "i.Agent = false", CLI, RENAMES),
+ ("M167", "in Postgres that a source calls it an agent is lost", PG,
+  "|| is.Agent != was.Agent ", "", GRAPH, PGWORD),
+ ("M168", "a shadow server the bus calls an agent is said to use its own tools", "internal/detect/detectors/agent_shadow_tool.go",
+  "if server != id.ID {", "if server != \"\" {", CLI, RENAMES),
 ]
 
 wanted = set(sys.argv[1:])

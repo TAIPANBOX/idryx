@@ -97,12 +97,7 @@ func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 
 func (s *Store) merge(in model.Identity) {
 	id := s.ensure(in.ID)
-	if in.Type != model.IdentityHuman {
-		id.Type = in.Type
-	}
-	if in.Source != "" {
-		id.Source = in.Source
-	}
+	id.Attribute(in)
 	if in.Owner != "" {
 		id.Owner = in.Owner
 	}

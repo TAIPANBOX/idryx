@@ -116,40 +116,20 @@ var exceptions = map[string][]string{
 	"keyryx-custody":   {"keyryx"},
 }
 
-// offBus are the sources idryx reads by a loader of their own: inventories, logs
-// and passports. They are never on the bus, so no bus file may carry their
-// names, not one nothing declares and not one an operator declares. An
-// inventory is trusted to say an identity has no grants left, and its name in
-// source_loads says that somebody read it; a co-tenant that could speak it would
-// have both. The names are held equal to what the command line accepts by
-// TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt in cmd/idryx.
-var offBus = map[string]bool{
-	"okta": true, "entra": true, "cloudtrail": true, "egress": true,
-	"aws_iam": true, "gcp_iam": true, "azure": true, "agents": true, "mcp": true,
-	"passport": true,
-}
-
 // OffBus reports whether source is the name of something that is not read from
-// the bus. The case does not matter: a reader would not tell the two apart.
-func OffBus(source string) bool { return offBus[strings.ToLower(source)] }
+// the bus, so that no bus file may carry it: not one nothing declares and not one
+// an operator declares. The table is model.OffBus.
+func OffBus(source string) bool { return model.OffBus(source) }
 
-// The ranks of whose word a chain is.
+// The ranks of whose word something is (model.Rank).
 const (
-	Inventory  = iota // what the operator's own inventory declares
-	Declared          // a stream of the bus somebody declared, or one not recorded
-	Undeclared        // a file on the bus nothing declares
+	Inventory  = model.Inventory
+	Declared   = model.Declared
+	Undeclared = model.Undeclared
 )
 
 // Rank tells whose word a chain is.
-func Rank(c model.Chain) int {
-	switch {
-	case OffBus(c.Source):
-		return Inventory
-	case c.Undeclared:
-		return Undeclared
-	}
-	return Declared
-}
+func Rank(c model.Chain) int { return model.Rank(c.Source, c.Undeclared) }
 
 // Order is the one order the words of several sources are shown in, to be used
 // with a sort by everything that lists them: a finding, the rotation advice, the

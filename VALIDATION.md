@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 148 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 168 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -664,6 +664,13 @@ each of the 24 orders, give the identity the in-memory graph holds
 other order had one. Now both orders give "agent reaches admin via agent://acme.example/lead (delegation
 depth 1), named by agents", and so does a database the older binary filled, once the inventory is loaded
 again.
+
+**A bus line about somebody else's identity.** @measured 2026-12-29 with binaries built from `73feccb` and
+from this change. An MCP inventory with one unsanctioned server, an agent inventory, and a
+`wardryx.ndjson` with a line whose `agent_id` is the server's and one whose `agent_id` is the agent's.
+Before, `idryx detect --load mcp:... --load agents:... --load wardryx:...` had no `shadow_mcp` and no
+`agent_shadow_tool` finding, `idryx remediate` had no rotation advice for the agent, and with the bus
+file first all three were there. Now both orders have all three.
 
 **Two files of one source.** @measured 2026-12-29, `TestAnotherFileOfTheSameSourceHidesNothing` against
 a tree that kept one chain per source: `tokenfuse.ndjson` names an admin, `tokenfuse-mcp.ndjson` names

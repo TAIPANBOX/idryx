@@ -1033,3 +1033,201 @@ func TestPgEarlierReleasesRunOnAChainPerSource(t *testing.T) {
 		})
 	}
 }
+
+// ordersOf is every order of n things.
+func ordersOf(n int) (out [][]int) {
+	var walk func(done []int)
+	walk = func(done []int) {
+		if len(done) == n {
+			out = append(out, done)
+		}
+		for i := range n {
+			if !slices.Contains(done, i) {
+				walk(append(done[:len(done):len(done)], i))
+			}
+		}
+	}
+	walk(nil)
+	return out
+}
+
+// TestPgWhoseWordAnIdentityIsAsInMemory loads five sources in every order, an
+// identity to each order, and compares the stores after every load.
+func TestPgWhoseWordAnIdentityIsAsInMemory(t *testing.T) {
+	words := []model.Identity{
+		{Source: "mcp", Type: model.IdentityMCPServer, Shadow: true},
+		{Source: "passport", Type: model.IdentityAgent},
+		{Source: "tokenfuse"},
+		{Source: "wardryx", Type: model.IdentityAgent},
+		{Source: "000", Undeclared: true, Type: model.IdentityAgent},
+	}
+	orders := ordersOf(len(words))
+	s, mem := testDB(t), New(nil)
+	for step := range words {
+		var load []model.Identity
+		for i, order := range orders {
+			id := words[order[step]]
+			id.ID = fmt.Sprintf("id%03d", i)
+			load = append(load, id)
+		}
+		mem.AddLoad(load, Lists{})
+		if err := s.IngestIdentities(context.Background(), load, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.Snapshot(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, want := range mem.Identities() {
+			if id := got.Identities()[i]; !reflect.DeepEqual(id, want) {
+				t.Errorf("%v after load %d: Postgres %+v, in memory %+v", orders[i], step, *id, *want)
+			}
+		}
+	}
+	for _, id := range mem.Identities() {
+		if id.Type != model.IdentityMCPServer || id.Source != "mcp" || !id.Agent || !id.Passport {
+			t.Errorf("%s: %s by %s, passport %v", id.ID, id.Type, id.Source, id.Passport)
+		}
+	}
+}
+
+// TestPgTwoLoadsAtOnceSettleWhoseWordItIs: a load that waited for another one's row
+// has to go by what that one left there and not by what it saw before. Then the
+// same without a hand on the row, many times.
+func TestPgTwoLoadsAtOnceSettleWhoseWordItIs(t *testing.T) {
+	ctx := context.Background()
+	server := func(id string) model.Identity {
+		return model.Identity{ID: id, Source: "mcp", Type: model.IdentityMCPServer}
+	}
+	bus := func(id string) model.Identity {
+		return model.Identity{ID: id, Source: "wardryx", Type: model.IdentityAgent}
+	}
+	s := testDB(t)
+	if err := s.IngestIdentities(ctx, []model.Identity{{ID: "a", Source: "zz", Undeclared: true, Type: model.IdentityAgent}}, Lists{}); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := tx.Exec(`UPDATE identities SET type = 'mcp_server', source = 'mcp', declared_source = '' WHERE id = 'a'`); err != nil {
+		t.Fatal(err)
+	}
+	loaded := make(chan error, 1)
+	go func() { loaded <- s.IngestIdentities(ctx, []model.Identity{bus("a")}, Lists{}) }()
+	select {
+	case err := <-loaded:
+		t.Fatalf("the load did not wait for the row: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-loaded; err != nil {
+		t.Fatal(err)
+	}
+	if id := snapshotIdentities(t, s)[0]; id.Type != model.IdentityMCPServer || id.Source != "mcp" {
+		t.Errorf("after waiting: %s by %s, want mcp_server by mcp", id.Type, id.Source)
+	}
+
+	for round := range 10 {
+		var servers, agents []model.Identity
+		for i := range 20 {
+			id := fmt.Sprintf("r%d-%d", round, i)
+			servers, agents = append(servers, server(id)), append(agents, bus(id))
+		}
+		errs := make(chan error, 2)
+		for _, load := range [][]model.Identity{servers, agents} {
+			go func() { errs <- s.IngestIdentities(ctx, load, Lists{}) }()
+		}
+		for range 2 {
+			if err := <-errs; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, id := range snapshotIdentities(t, s) {
+		if id.Type != model.IdentityMCPServer || id.Source != "mcp" {
+			t.Errorf("%s: %s by %s, want mcp_server by mcp", id.ID, id.Type, id.Source)
+		}
+	}
+}
+
+// upsert143 is how 1.4.3 and earlier store whose word an identity is: the last one.
+const upsert143 = `INSERT INTO identities (id, privileged, type, source, owner, created, last_used, runtime, parent, attestation, shadow)
+	VALUES ($1, FALSE, $2, $3, '', NULL, NULL, '', '', '', FALSE)
+	ON CONFLICT (id) DO UPDATE SET
+		type = CASE WHEN EXCLUDED.type <> '' THEN EXCLUDED.type ELSE identities.type END,
+		source = CASE WHEN EXCLUDED.source <> '' THEN EXCLUDED.source ELSE identities.source END`
+
+// TestPgWhoseWordAnIdentityIsAcrossReleases: rows of 1.4.3 answer as they did until
+// the next load, which puts them right; 1.4.3 starts and loads after a rollback,
+// and what it wrote is not taken for a word of the rank that stood there before.
+func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
+	dsn := emptySchema(t)
+	old := openRaw(t, dsn)
+	if _, err := old.Exec(schema143); err != nil {
+		t.Fatal(err)
+	}
+	write := func(id, typ, source string) {
+		t.Helper()
+		if _, err := old.Exec(upsert143, id, typ, source); err != nil {
+			t.Fatalf("1.4.3 cannot load: %v", err)
+		}
+	}
+	var s *PgStore
+	load := func(id, source string, typ model.IdentityType, undeclared bool) {
+		t.Helper()
+		if err := s.IngestIdentities(context.Background(), []model.Identity{{ID: id, Source: source, Type: typ, Undeclared: undeclared}}, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when string, all ...string) {
+		t.Helper()
+		var got []string
+		for _, id := range snapshotIdentities(t, s) {
+			said := fmt.Sprintf("%s: %s by %s", id.ID, id.Type, id.Source)
+			if id.Undeclared {
+				said += " (least)"
+			}
+			if id.Passport {
+				said += " (passport)"
+			}
+			got = append(got, said)
+		}
+		if !reflect.DeepEqual(got, all) {
+			t.Errorf("%s:\n got %q\nwant %q", when, got, all)
+		}
+	}
+	const agent, server = model.IdentityAgent, model.IdentityMCPServer
+	write("a", "mcp_server", "mcp") // and nothing after it
+	write("b", "mcp_server", "mcp")
+	write("b", "agent", "wardryx") // renamed
+	write("c", "agent", "passport")
+	write("d", "agent", "wardryx")
+
+	openStore(t, dsn)
+	s = openStore(t, dsn) // a second start changes nothing
+	want("after the upgrade", "a: mcp_server by mcp", "b: agent by wardryx (least)", "c: agent by passport (passport)", "d: agent by wardryx (least)")
+	load("a", "wardryx", agent, false)
+	load("b", "mcp", server, false)
+	load("c", "agents", agent, false)
+	load("d", "wardryx", agent, false)
+	want("after each was loaded again", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx")
+
+	if _, err := old.Exec(schema143); err != nil {
+		t.Fatalf("1.4.3 cannot start after a rollback: %v", err)
+	}
+	write("a", "agent", "tokenfuse")
+	write("d", "agent", "aa") // would stay if it had the rank of a declared stream
+	write("e", "agent", "zz")
+	s = openStore(t, dsn)
+	want("after 1.4.3 loaded", "a: agent by tokenfuse (least)", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by aa (least)", "e: agent by zz (least)")
+	load("a", "mcp", server, false)
+	load("d", "wardryx", agent, false)
+	load("e", "zz", agent, true)
+	want("and forward again", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx", "e: agent by zz (least)")
+	load("e", "zz", agent, false) // declared since
+	want("after a declaration", "a: mcp_server by mcp", "b: mcp_server by mcp", "c: agent by agents (passport)", "d: agent by wardryx", "e: agent by zz")
+}
