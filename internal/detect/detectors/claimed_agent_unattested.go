@@ -1,7 +1,7 @@
 package detectors
 
 import (
-	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -40,11 +40,12 @@ import (
 // method.
 //
 // A bus event under the established name is likewise NOT proof the declared
-// method was exercised. A plane authenticates with its own credential, not with
-// the Passport's `attestation.method`. What such an event proves is that some
-// infrastructure established the identity, which is enough to make this
-// detector silent: something other than the process itself vouched for the
-// name.
+// method was exercised, and most are not proof of anything about the agent: the
+// name in them is what a caller wrote in a header, or whoever wrote the line. Only
+// an event a plane writes after it has checked a credential of the agent makes
+// this detector silent (model.Event.Proven; the list, with its reasons, is
+// internal/ingest/tokenfuse/proven.go), and never one from a file nothing
+// declares. Then something other than the process itself vouched for the name.
 //
 // # THE PRECONDITION, BECAUSE ONE SILENCE WOULD OTHERWISE BE TWO FACTS
 //
@@ -102,11 +103,15 @@ func (d *ClaimedAgentUnattested) Detect(g graph.Reader) []model.Alert {
 		if !ok {
 			continue // no declared binding to be the only carrier of
 		}
-		if len(established.Events) > 0 {
-			// Something other than the process itself has spoken about this
-			// agent. That is not proof the declared method was exercised, and
-			// it is enough: the name is carried by more than a self-declaration.
+		if slices.ContainsFunc(established.Events, func(e model.Event) bool { return e.Proven }) {
+			// A plane checked a credential of this agent. That is not proof the
+			// declared method was exercised, and it is enough: the name is
+			// carried by more than a self-declaration.
 			continue
+		}
+		spoken := "nothing that authenticates identities has spoken about this agent in this graph"
+		if len(established.Events) > 0 {
+			spoken = "the events in its name in this graph were written without a check of its credential"
 		}
 
 		sev := model.SeverityMedium
@@ -114,14 +119,13 @@ func (d *ClaimedAgentUnattested) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityHigh
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("a process claiming to be %s was observed %d time(s), and that agent's Passport declares its identity is bound to a workload (attestation=%s); %s. Either the attested workload runs where no plane feeding this graph can see it, or the name is being worn by something the binding does not cover",
+			name, grown{len(id.Events)}, attestationLabel(established.Attestation), spoken).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf("a process claiming to be %s was observed %d time(s), and that agent's Passport declares its identity is bound to a workload (attestation=%s); nothing that authenticates identities has spoken about this agent in this graph. Either the attested workload runs where no plane feeding this graph can see it, or the name is being worn by something the binding does not cover",
-				name, len(id.Events), attestationLabel(established.Attestation)),
-		})
+		}))
 	}
 
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].IdentityID < alerts[j].IdentityID })

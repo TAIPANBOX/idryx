@@ -33,3 +33,21 @@ Feature: What an identity is, is for the best source to say, whatever was loaded
     When the inventory is loaded again after the upgrade
     Then the identity is the inventory's again, and the earlier release still starts and loads
   # @test:TestPgWhoseWordAnIdentityIsAcrossReleases
+
+  Scenario: a finding says when only an undeclared file calls the identity an agent
+    Given an IAM user that one file nothing declares names as an agent
+    When the agent detectors find something about it
+    Then the finding names that file as the only one that says so
+  # @test:TestAFindingSaysThatOnlyAnUndeclaredStreamCallsItAnAgent
+
+  Scenario: the operator removes what an undeclared file said
+    Given such a file loaded into Postgres once
+    When the operator runs the statement idryx load prints for it
+    Then nothing it said is left, and what other sources said is
+  # @test:TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement
+
+  Scenario: a Passport is layered onto an inventory, whichever was loaded last
+    Given a Passport and two inventories that each name an owner
+    When they are loaded in any order
+    Then the owner is the Passport's, and without one that of the inventory whose name sorts first
+  # @test:TestTwoInventoriesDoNotTakeTurnsOverAnOwner

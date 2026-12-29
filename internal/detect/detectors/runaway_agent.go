@@ -1,9 +1,7 @@
 package detectors
 
 import (
-	"fmt"
 	"sort"
-	"strings"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -129,35 +127,35 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 
 		reach := delegations.From(id.ID)
 		depth, _ := reach.Depth()
-		delegation := fmt.Sprintf("delegation depth %d", depth)
+		delegation := say("delegation depth %d", depth)
 		if depth > 0 {
-			delegation += " (named by " + namedBy(reach.Sources()) + ")"
+			delegation = delegation.add(say(" (named by %s)", namedBy(reach.Sources())))
 		}
-		delegation += atLeast(reach.OrderLost())
+		delegation = delegation.add(atLeast(reach.OrderLost()))
 		blast := reach.Grants()
 		unattested := id.Attestation == "" || id.Attestation == "none"
 
 		facts := 0
-		var reasons []string
+		var reasons []text
 		if id.Privileged || id.HasAdmin() {
 			facts++
-			reasons = append(reasons, "privileged")
+			reasons = append(reasons, say("privileged"))
 		}
 		if depth >= 1 {
 			facts++
-			reasons = append(reasons, fmt.Sprintf("delegation depth %d", depth))
+			reasons = append(reasons, say("delegation depth %d", depth))
 		}
 		if unattested {
 			facts++
-			reasons = append(reasons, "unattested")
+			reasons = append(reasons, say("unattested"))
 		}
 		if len(blast) >= blastRadiusThreshold {
 			facts++
-			reasons = append(reasons, fmt.Sprintf("blast radius %d", len(blast)))
+			reasons = append(reasons, say("blast radius %d", len(blast)))
 		}
 		total := totalEvents(counts)
 		if total >= repeatedIncidentThreshold {
-			reasons = append(reasons, fmt.Sprintf("%d incidents", total))
+			reasons = append(reasons, say("%d incidents", grown{total}))
 		}
 
 		sev := model.SeverityMedium
@@ -185,18 +183,20 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityHigh
 		}
 		if len(reasons) == 0 {
-			reasons = []string{"none"}
+			reasons = []text{say("none")}
+		}
+		why := reasons[0]
+		for _, r := range reasons[1:] {
+			why = why.add(say(", %s", r))
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("agent spend incident: %s; %s; attestation=%s; blast radius %d permission(s); corroborating: %s",
+			formatEventCounts(counts), delegation, attestationLabel(id.Attestation), len(blast), why).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf(
-				"agent spend incident: %s; %s; attestation=%s; blast radius %d permission(s); corroborating: %s",
-				formatEventCounts(counts), delegation, attestationLabel(id.Attestation), len(blast), strings.Join(reasons, ", ")),
-		})
+		}))
 	}
 	// g.Identities() is documented to return identities sorted by ID for
 	// the in-memory/Postgres backends, but graph.Reader itself makes no such
@@ -209,17 +209,20 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 // formatEventCounts renders a spend-event breakdown as "type=count, ..." in
 // a fixed (sorted) order, since Go map iteration order is randomized and the
 // summary must be identical across repeated runs on the same input.
-func formatEventCounts(counts map[model.EventType]int) string {
+func formatEventCounts(counts map[model.EventType]int) text {
 	types := make([]string, 0, len(counts))
 	for t := range counts {
 		types = append(types, string(t))
 	}
 	sort.Strings(types)
-	parts := make([]string, 0, len(types))
-	for _, t := range types {
-		parts = append(parts, fmt.Sprintf("%s=%d", t, counts[model.EventType(t)]))
+	var out text
+	for i, t := range types {
+		if i > 0 {
+			out = out.add(say(", "))
+		}
+		out = out.add(say("%s=%d", t, grown{counts[model.EventType(t)]}))
 	}
-	return strings.Join(parts, ", ")
+	return out
 }
 
 // attestationLabel renders an Identity.Attestation value for a Summary

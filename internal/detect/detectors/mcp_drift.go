@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -63,15 +62,13 @@ func (d *MCPDrift) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityCritical
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("%d MCP config/tooling drift event(s) within %s (supply-chain integrity signal)",
+			grown{count}, mcpDriftWindow).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf(
-				"%d MCP config/tooling drift event(s) within %s (supply-chain integrity signal)",
-				count, mcpDriftWindow),
-		})
+		}))
 	}
 	return alerts
 }

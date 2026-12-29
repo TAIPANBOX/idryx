@@ -222,7 +222,10 @@ rather than folding into the table above:
   promise above forbids for the same reason JA3/JA4 was decided against. What it
   compares is two facts already here: an organisation declaring a strong binding
   for an agent, and a graph in which the only runtime carrier of that name is a
-  process that named itself.
+  process that named itself. An event on the bus in the agent's name counts against
+  it only where the plane that wrote it had checked a credential of the agent
+  (AGENTS.md invariant 25 has the list); a name in a header or in a line anybody can
+  write does not.
 
   **Owner and parent are decided against rather than pending**, and the
   difference matters to anyone reading this as a roadmap. Owner has no observed
@@ -232,7 +235,7 @@ rather than folding into the table above:
   chain, so their disagreement is not evidence.
 
   Two things none of this establishes, said here because "corroborated" would
-  overstate both. It does not make the claim true: a journal entry proves a
+  overstate both. It does not make the claim true: such a journal entry proves a
   plane served an agent of that name through an authenticated credential, and
   the process on the host still only says it is that agent. And making a claim
   ATTESTED is permanently out of scope at this layer.

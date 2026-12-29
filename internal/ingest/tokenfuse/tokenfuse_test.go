@@ -853,3 +853,28 @@ func TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs(t *testing.T) {
 		}
 	}
 }
+
+// TestOnlyADeclaredFileIsAskedForProof: the same line proves that a credential was
+// checked in a file the policy knows, and nothing in one it does not, nor where
+// nobody named the file.
+func TestOnlyADeclaredFileIsAskedForProof(t *testing.T) {
+	const line = `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"vouchryx","type":"delegation_issued","agent_id":"agent://x/bot"}`
+	path := filepath.Join(t.TempDir(), "vouchryx.ndjson")
+	if err := os.WriteFile(path, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		load func() ([]model.Event, error)
+		want bool
+	}{
+		{"declared", func() ([]model.Event, error) { _, e, _, err := LoadWith(path, stream.Default()); return e, err }, true},
+		{"undeclared", func() ([]model.Event, error) { _, e, _, err := LoadWith(path, stream.Policy{}); return e, err }, false},
+		{"no file", func() ([]model.Event, error) { _, e, _ := parse([]byte(line), "", nil); return e, nil }, false},
+	} {
+		events, err := c.load()
+		if err != nil || len(events) != 1 || events[0].Proven != c.want {
+			t.Errorf("%s: %+v, %v, want one event, proven %v", c.name, events, err, c.want)
+		}
+	}
+}

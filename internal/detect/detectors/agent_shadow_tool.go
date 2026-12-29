@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -67,14 +66,13 @@ func (d *AgentShadowTool) Detect(g graph.Reader) []model.Alert {
 		if risky {
 			sev = model.SeverityCritical
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("agent uses tool(s) from an unsanctioned MCP server: %s",
+			strings.Join(matched, ", ")).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf("agent uses tool(s) from an unsanctioned MCP server: %s",
-				strings.Join(matched, ", ")),
-		})
+		}))
 	}
 	return alerts
 }

@@ -77,6 +77,12 @@ type Event struct {
 	// concept (Okta, Entra, CloudTrail, egress); the zero value leaves all
 	// existing connectors and detectors untouched.
 	Source string
+
+	// Proven says that the plane that wrote the event had checked a credential of
+	// the identity it names, so that the name is not the caller's word. Which events
+	// those are is for the bus loader to know (internal/ingest/tokenfuse). It is not
+	// part of what makes two events one.
+	Proven bool
 }
 
 // IdentityType distinguishes humans from non-human identities (NHIs) and, in
@@ -352,12 +358,18 @@ type Identity struct {
 	// NHI metadata (zero for humans).
 	Source      string       // whose word its type is, e.g. "aws_iam" (Attribute)
 	Undeclared  bool         // Source is a bus file nothing declares
-	Agent       bool         // a source calls it an agent, whatever Type says (IsAgent)
-	Passport    bool         // a Passport described it, whatever Source says
 	Owner       string       // mapped owner, when known
 	Created     time.Time    // when the identity was created
 	LastUsed    time.Time    // last observed use (zero if never)
 	Permissions []Permission // granted permissions
+
+	// CalledAgentBy is every file of every source that calls it an agent, whatever
+	// Type says: ask IsAgent. In a graph it is sorted, one word for each file.
+	CalledAgentBy []Word
+
+	// SaidBy is whose word Owner, Runtime, Parent, Attestation and Created are, by
+	// the Field names. A field nobody's word is known for is not in it.
+	SaidBy map[string]string
 
 	// Agent / delegation metadata (zero for non-agents).
 	Runtime string // where the agent executes, e.g. "langgraph", "bedrock"
@@ -428,7 +440,7 @@ func (i *Identity) Principals() []string {
 // IsAgent reports whether the identity is an AI agent.
 // It is one if any source says so: an IAM user that acts on the bus as an agent
 // has the type its inventory gives, and every question asked of an agent.
-func (i *Identity) IsAgent() bool { return i.Agent || i.Type == IdentityAgent }
+func (i *Identity) IsAgent() bool { return len(i.CalledAgentBy) > 0 || i.Type == IdentityAgent }
 
 // IsNHI reports whether the identity is non-human.
 func (i *Identity) IsNHI() bool { return i.Type != IdentityHuman }
@@ -479,4 +491,9 @@ type Alert struct {
 	Severity   Severity
 	Time       time.Time
 	Summary    string
+
+	// Same is Summary without the figures that move while the finding stays the
+	// same one, and empty where the detector writes none: `detect --every` tells
+	// two findings apart by it. No sink and no report shows it.
+	Same string
 }

@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -55,21 +54,20 @@ func (d *UnmanagedEgress) Detect(g graph.Reader) []model.Alert {
 		}
 
 		sev := model.SeverityMedium
-		summary := fmt.Sprintf("network activity observed via eBPF, attributable only to process name (%d destination(s), e.g. %s) -- no IAM, agent-event, or Passport record for this identity",
-			len(destinations), destinations[0])
+		summary := say("network activity observed via eBPF, attributable only to process name (%d destination(s), e.g. %s) -- no IAM, agent-event, or Passport record for this identity",
+			grown{len(destinations)}, grown{destinations[0]})
 		if len(llmProviders) > 0 {
 			sev = model.SeverityHigh
-			summary = fmt.Sprintf("unattributed process reached an external LLM API directly (%s), observed via eBPF with no governed connector recording it",
+			summary = say("unattributed process reached an external LLM API directly (%s), observed via eBPF with no governed connector recording it",
 				strings.Join(sortedKeys(llmProviders), ", "))
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, summary.on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    summary,
-		})
+		}))
 	}
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].IdentityID < alerts[j].IdentityID })
 	return alerts

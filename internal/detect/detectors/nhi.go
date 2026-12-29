@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -46,13 +45,12 @@ func (d *StaleNHI) Detect(g graph.Reader) []model.Alert {
 		if id.HasAdmin() {
 			sev = model.SeverityHigh
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("NHI stale: %s %dd ago", ref, grown{int(age.Hours() / 24)}).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    fmt.Sprintf("NHI stale: %s %dd ago", ref, int(age.Hours()/24)),
-		})
+		}))
 	}
 	return alerts
 }
@@ -97,13 +95,12 @@ func (d *OrphanedNHI) Detect(g graph.Reader) []model.Alert {
 		if !id.IsNHI() || id.Owner != "" {
 			continue
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("NHI has no mapped owner").add(restsOnType(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   model.SeverityLow,
 			Time:       now(),
-			Summary:    "NHI has no mapped owner",
-		})
+		}))
 	}
 	return alerts
 }

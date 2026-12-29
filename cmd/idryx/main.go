@@ -1383,8 +1383,9 @@ func runLoad(args []string) error {
 	return ingestPassportsPg(store, *passports)
 }
 
-// reportStaleChains says which chains no load has to come and replace, and how
-// each leaves: those stored before their file was recorded, those of a source that
+// reportStaleChains says which chains, and which words on who is an agent, no load
+// has to come and replace, and how each leaves: those stored before their file was
+// recorded, those of a source that
 // has no load on record, and those of a file nothing declares. A chain goes on
 // counting until it is replaced, so without the line a principal taken away since
 // would be found with nobody told why.
@@ -1397,6 +1398,13 @@ func reportStaleChains(store *graph.PgStore) error {
 		fmt.Fprintf(os.Stderr, "idryx: %d identity(ies) have a delegation chain stored before its file was recorded, and it still counts. "+
 			"Once every source has been loaded again, remove those: DELETE FROM on_behalf_of WHERE %s;\n", n, graph.UnownedWhere)
 	}
+	if n, err = store.UnownedWords(context.Background()); err != nil {
+		return err
+	}
+	if n > 0 {
+		fmt.Fprintf(os.Stderr, "idryx: %d identity(ies) were called an agent by a bus source before its file was recorded, and it still counts. "+
+			"Once every source has been loaded again, remove what is left: DELETE FROM called_agent_by WHERE %s;\n", n, graph.UnownedWordsWhere())
+	}
 	sources, err := store.UnloadedChainSources(context.Background())
 	if err != nil {
 		return err
@@ -1405,7 +1413,7 @@ func reportStaleChains(store *graph.PgStore) error {
 		if i == maxStaleSources {
 			// What is left out is the end anybody can write to: the order is
 			// stream.Order, by which the undeclared come last.
-			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains that no load has to replace. "+
+			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains or names of agents that no load has to replace. "+
 				"To remove those of every undeclared stream: %s\n", len(sources)-i, graph.RemoveUndeclared)
 			break
 		}
@@ -1413,7 +1421,7 @@ func reportStaleChains(store *graph.PgStore) error {
 		if source.Undeclared {
 			why = "nothing declares that stream, so no load has to come and replace them"
 		}
-		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and %s. If it is not one of yours, remove them: %s\n",
+		fmt.Fprintf(os.Stderr, "idryx: delegation chains and names of agents given by %s count, and %s. If it is not one of yours, remove them: %s\n",
 			source.Named(), why, graph.RemoveSource(source.Source))
 	}
 	return nil

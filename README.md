@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-599-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-609-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -210,12 +210,15 @@ file said before of the agents it names a chain for, which is how a chain is
 withdrawn. A file is known by its source and its whole name (`tokenfuse.ndjson`).
 
 An agent the file no longer names **keeps** the chains the file gave it, because a
-silence on the bus withdraws nothing. In a database an operator withdraws them, for
-one agent and one file, from both tables:
+silence on the bus withdraws nothing. The same goes for its word that the identity
+is an agent. In a database an operator withdraws both, for one agent and one file. The last statement takes away
+the type as well, where no other file of that source gives it:
 
 ```sql
 DELETE FROM on_behalf_of WHERE identity_id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse.ndjson';
 DELETE FROM on_behalf_of_cut WHERE identity_id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse.ndjson';
+DELETE FROM called_agent_by WHERE identity_id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse.ndjson';
+UPDATE identities SET type = '', source = '', declared_source = '' WHERE id = 'agent://acme.example/planner' AND source = 'tokenfuse' AND NOT EXISTS (SELECT 1 FROM called_agent_by c WHERE c.identity_id = identities.id AND c.source = identities.source);
 ```
 
 **Delegation depth** is the number of principals on the longest line of
@@ -318,7 +321,7 @@ suppresses scoring during a learning period to avoid false positives.
 | `beaconing` | Agents / AI | medium, high if the destination is a known LLM API | connections to one destination on a regular cadence, measured as the coefficient of variation of their intervals: the shape of a process checking in on a timer rather than doing work. Cron and metrics agents beacon too, so the finding names the cadence for an operator to match against their own schedules |
 | `claimed_agent_unknown` | Agents / AI | high, critical if it also reached a known LLM API | a process that declared itself an `agent://` identity via `AGENT_PASSPORT_ID` (agent-passport SPEC 3.3) which no Passport, IAM record or agent-event in the graph names: an undeclared agent, or a wrong value. A self-declaration, never proof of identity |
 | `claimed_agent_drift` | Agents / AI | high | a process that declared itself an `agent://` identity (SPEC 3.3) reached an LLM provider that agent's Passport does not declare. The finding keeps both readings open: the agent drifted from its own declaration, or something else is using its name |
-| `claimed_agent_unattested` | Agents / AI | medium, high if the claimed agent is privileged or holds admin | an agent whose Passport declares its identity is bound to a workload (SPEC §4.3) and whose only runtime carrier in the graph is a process that named itself. The binding is never verified and cannot be: idryx has no connector to an attestation plane and reading a handshake is a payload the sensor promises never to read. What it compares is two facts already in the graph, and it judges nothing unless some agent-event producer feeds that graph, so "nothing established this agent" cannot quietly mean "no bus file was loaded" |
+| `claimed_agent_unattested` | Agents / AI | medium, high if the claimed agent is privileged or holds admin | an agent whose Passport declares its identity is bound to a workload (SPEC §4.3) and whose only runtime carrier in the graph is a process that named itself. The binding is never verified and cannot be: idryx has no connector to an attestation plane and reading a handshake is a payload the sensor promises never to read. What it compares is two facts already in the graph. Only an event a plane wrote after it had checked a credential of the agent makes it silent: a token issued by vouchryx, a wardryx decision under the agent's own token, a scopyx fetch, or a tokenfuse event with a `delegation_proof` for the agent, and never one from a file nothing declares. It judges nothing unless some agent-event producer feeds that graph, so "nothing established this agent" cannot quietly mean "no bus file was loaded" |
 | `unrouted_egress` | Agents / AI | medium, high if the plane had already refused that agent, info for a coverage gap | an agent whose web egress is governed by an enforcement point (`scopyx`, from its own journal) which the eBPF sensor nevertheless saw opening its own connections to public addresses. A governed fetch is performed by the enforcement point's process, so those connections cannot have passed it. Private, loopback and carrier-NAT destinations are not judged (the plane's own address rules refuse those ranges) and model APIs are left to the shadow-AI detectors; both are counted in the finding rather than dropped |
 | `shadow_mcp` | Agents / AI | high, critical if high-risk tools exposed | an MCP server in use but absent from the sanctioned registry (OWASP MCP Top 10: Shadow MCP Servers) |
 | `agent_shadow_tool` | Agents / AI | high, critical if the shared tool is high-risk | an AI agent whose declared tools are exposed by a shadow MCP server, the path a poisoned tool takes to reach a model |
@@ -682,7 +685,7 @@ runs deterministic detectors.
 | `agents` | agent inventory | AI agents with runtime, tools/scopes, used tools, and the identity each acts `on_behalf_of` |
 | `mcp` | MCP inventory | MCP servers and their exposed tools, checked against the sanctioned registry to surface shadow servers |
 | `tokenfuse` / `wardryx` / `mockryx` / `verdryx` / `scopyx` | agent identities + behavioral events | NDJSON [agent-passport](https://github.com/TAIPANBOX/agent-passport) `taipanbox.dev/agent-event` envelopes (the reader checks the required fields, not the schema string; one file or a glob via `--load tokenfuse:`/`wardryx:`/`mockryx:`/`verdryx:`/`scopyx:path/*.ndjson`), one connector shared by every bus producer |
-| `--passports <dir-or-glob>` | agent identity enrichment | static [agent-passport](https://github.com/TAIPANBOX/agent-passport) `taipanbox.dev/agent-passport/v0.1` or `v1.0` JSON documents, one per agent, layered onto whichever source/`--load`/`--db` built the graph |
+| `--passports <dir-or-glob>` | agent identity enrichment | static [agent-passport](https://github.com/TAIPANBOX/agent-passport) `taipanbox.dev/agent-passport/v0.1` or `v1.0` JSON documents, one per agent, layered onto whichever source/`--load`/`--db` built the graph, in any order of loading: its owner, runtime, parent and attestation come before an inventory's |
 
 **Detectors** - see the [Detectors](#detectors) table above: 27 detectors across
 ITDR, NHI, agents/AI, and least-privilege.
@@ -882,8 +885,10 @@ time each source was last loaded and how many of its records that load refused
 (`source_loads`), the Passport-derived
 `identities.parent`/`identities.attestation` columns, the MCP
 `identities.shadow` flag, whose word the type of an identity is
-(`identities.declared_source`) and whether a source called it an agent or a
-Passport described it (`identities.agent`, `identities.passport`), an ordered `declared_models` join table for the
+(`identities.declared_source`), every file that calls it an agent
+(`called_agent_by`), whose word its owner, runtime, parent, attestation and time of
+creation are (`field_sources`), whether the plane that wrote an event had checked the
+agent's credential (`events.proven`), an ordered `declared_models` join table for the
 Passport's declared LLM providers (SPEC §4.5), an ordered `permission_actions`
 join table for the cloud actions each grant allows, and an ordered
 `on_behalf_of` join table for full delegation chains (agent-passport SPEC §5),
@@ -893,8 +898,8 @@ before 1.4.3 have no recorded producer and read as unknown; load the same files
 again to fill it in, which adds no second copy. A delegation chain stored before
 1.5.0 has no recorded file, unless it is the inventory's: it still counts, no load
 removes it, and `idryx load` says how many there are and how to remove them once
-every source has been loaded again. It also lists the sources whose chains no load has
-to replace, those with no load on record and those nothing declares, with the
+every source has been loaded again. It also lists the sources whose chains and names
+of agents no load has to replace, those with no load on record and those nothing declares, with the
 statement that removes each. Load the sources one after
 another in any order: what one says of an identity is kept when the next one does
 not mention it, and a source loaded again replaces what it said before (its

@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 
@@ -60,24 +59,23 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 		if depth > 1 || len(lost) > 0 {
 			severity = model.SeverityCritical
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, adminSummary(reach, admins, depth, by).add(atLeast(lost), restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   severity,
-			Summary:    adminSummary(reach, admins, depth, by) + atLeast(lost),
 			Time:       now(),
-		})
+		}))
 	}
 	return alerts
 }
 
 // atLeast says that the depth before it is a lower bound and by whose chains, or
 // nothing where there are none.
-func atLeast(orderLost []string) string {
+func atLeast(orderLost []string) text {
 	if len(orderLost) == 0 {
-		return ""
+		return text{}
 	}
-	return fmt.Sprintf("; the depth is AT LEAST that: the order of a delegation chain was not kept (longer than %d, or one more than %d in a file), named by %s",
+	return say("; the depth is AT LEAST that: the order of a delegation chain was not kept (longer than %d, or one more than %d in a file), named by %s",
 		chain.MaxDepth, model.MaxChains, namedBy(orderLost))
 }
 
@@ -89,16 +87,16 @@ const maxAdminsNamed = 8
 // inventories lead to come first: a producer on the bus can name as many as it
 // likes, and must not push out the one an inventory declares. What is not spelled
 // out is counted by kind.
-func adminSummary(reach graph.Reach, admins [stream.Undeclared + 1][]string, depth int, deepBy []string) string {
-	var b strings.Builder
+func adminSummary(reach graph.Reach, admins [stream.Undeclared + 1][]string, depth int, deepBy []string) text {
+	var b text
 	all, listed := slices.Concat(admins[:]...), len(admins[stream.Inventory])
 	for i, admin := range all {
 		if i == maxAdminsNamed {
 			if n := listed - i; n > 0 {
-				fmt.Fprintf(&b, "; +%d more by an inventory", n)
+				b = b.add(say("; +%d more by an inventory", grown{n}))
 			}
 			if n := len(all) - max(listed, i); n > 0 {
-				fmt.Fprintf(&b, "; +%d more on the word of the bus", n)
+				b = b.add(say("; +%d more on the word of the bus", grown{n}))
 			}
 			break
 		}
@@ -106,19 +104,19 @@ func adminSummary(reach graph.Reach, admins [stream.Undeclared + 1][]string, dep
 		if i == 0 {
 			// The depth sets the severity, and it may rest on a source that is
 			// not on the way to this admin: one that says who the admin acts for.
-			by := ""
+			var by text
 			for _, s := range deepBy {
 				if !slices.Contains(sources, s) {
-					by = " by " + namedBy(deepBy)
+					by = say(" by %s", namedBy(deepBy))
 				}
 			}
-			fmt.Fprintf(&b, "agent reaches admin via %s (delegation depth %d%s)", admin, depth, by)
+			b = b.add(say("agent reaches admin via %s (delegation depth %d%s)", admin, depth, by))
 		} else {
-			fmt.Fprintf(&b, "; also via %s", admin)
+			b = b.add(say("; also via %s", admin))
 		}
-		fmt.Fprintf(&b, ", named by %s", namedBy(sources))
+		b = b.add(say(", named by %s", namedBy(sources)))
 	}
-	return b.String()
+	return b
 }
 
 // maxSourcesNamed bounds how many sources one list spells out. Whoever can
@@ -127,10 +125,10 @@ const maxSourcesNamed = 8
 
 // namedBy lists sources for a summary. They come in stream.Order, so the ones
 // left out are those of the least known files.
-func namedBy(names []string) string {
-	more := ""
+func namedBy(names []string) text {
+	var more text
 	if n := len(names) - maxSourcesNamed; n > 0 {
-		names, more = names[:maxSourcesNamed], fmt.Sprintf(" +%d more", n)
+		names, more = names[:maxSourcesNamed], say(" +%d more", grown{n})
 	}
-	return strings.Join(names, ", ") + more
+	return say("%s", strings.Join(names, ", ")).add(more)
 }

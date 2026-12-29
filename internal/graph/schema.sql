@@ -28,19 +28,38 @@ ALTER TABLE identities ADD COLUMN IF NOT EXISTS parent TEXT NOT NULL DEFAULT '';
 ALTER TABLE identities ADD COLUMN IF NOT EXISTS attestation TEXT NOT NULL DEFAULT '';
 
 -- Whose word type and source are (model.Identity.Attribute). declared_source is
--- the source the word was recorded for, unless a file nothing declares said it. So
--- the word is an inventory's where source is the name of one, a declared stream's
--- while the two are equal, and otherwise the least there is. A rank of its own would go stale: release
+-- the source the word was recorded for, with a '!' before it if a file nothing
+-- declares said it. So the word is an inventory's where source is the name of one, a
+-- declared stream's while the two are equal, and otherwise the least there is. A
+-- rank of its own would go stale: release
 -- 1.4.3 and earlier write source and do not know this column, and it then no
 -- longer equals it. A row from before has the least rank unless an inventory
 -- named it, so whatever is loaded next puts it right.
 ALTER TABLE identities ADD COLUMN IF NOT EXISTS declared_source TEXT NOT NULL DEFAULT '';
 
--- A source called it an agent, whichever source its type is by.
-ALTER TABLE identities ADD COLUMN IF NOT EXISTS agent BOOLEAN NOT NULL DEFAULT FALSE;
+-- Every file of every source that calls the identity an agent, whichever source its
+-- type is by; a Passport is the source 'passport'. stream and undeclared are those
+-- of on_behalf_of below. stream is empty for an inventory, and for what an earlier
+-- release stored, which goes once a file of the same source says it.
+CREATE TABLE IF NOT EXISTS called_agent_by (
+    identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL,
+    stream      TEXT NOT NULL,
+    undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (identity_id, source, stream)
+);
 
--- A Passport described the identity, whichever source its type is by.
-ALTER TABLE identities ADD COLUMN IF NOT EXISTS passport BOOLEAN NOT NULL DEFAULT FALSE;
+-- Whose word the owner, runtime, parent, attestation and created of an identity
+-- are. A row counts while value is what the column of that name holds: release 1.4.3
+-- and earlier write the column and not this table, and nobody then knows whose word
+-- it is.
+CREATE TABLE IF NOT EXISTS field_sources (
+    identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    field       TEXT NOT NULL,
+    source      TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    PRIMARY KEY (identity_id, field)
+);
 
 -- MCP inventory (OWASP MCP Top 10, Shadow MCP Servers): a server observed in
 -- use but absent from the sanctioned registry. Without this column the
@@ -178,6 +197,11 @@ ALTER TABLE events ADD COLUMN IF NOT EXISTS severity TEXT NOT NULL DEFAULT '';
 -- fills it in on the row that is already there.
 ALTER TABLE events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
 
+-- The producer named in source had checked a credential of the identity
+-- (model.Event.Proven). Not part of the natural key either. A row from before the
+-- column says no, and loading the same file again puts it right.
+ALTER TABLE events ADD COLUMN IF NOT EXISTS proven BOOLEAN NOT NULL DEFAULT FALSE;
+
 CREATE INDEX IF NOT EXISTS events_identity_ts ON events (identity_id, ts);
 
 -- Re-running `idryx load --source okta okta.json` twice (or naming the same
@@ -221,6 +245,7 @@ CREATE TABLE IF NOT EXISTS event_sources (
     source   TEXT   NOT NULL,
     PRIMARY KEY (event_id, source)
 );
+ALTER TABLE event_sources ADD COLUMN IF NOT EXISTS proven BOOLEAN NOT NULL DEFAULT FALSE;
 
 -- When each source was last loaded by "idryx load". A graph with no event from a
 -- source looks the same whether the source was read and had nothing to say or

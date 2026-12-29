@@ -493,7 +493,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 		// refused line is counted and ingested as nothing: the identity graph
 		// is what idryx reasons over, and an event that claims a plane it does
 		// not belong to must not put a node or a behaviour into it.
-		undeclared := false
+		undeclared, declared := false, false
 		if pol != nil {
 			switch pol.Check(stem, env.Source) {
 			case stream.Foreign:
@@ -514,6 +514,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 					unknown[file] = &UnknownFile{File: file, Stem: stem, Count: 1}
 				}
 			case stream.Allowed:
+				declared = true
 			}
 		}
 
@@ -522,6 +523,9 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			// The first line about an agent does not decide whose word it is: a
 			// file may carry several sources, and a glob several files.
 			said.Type = identities[i].Type
+			if said.Type == model.IdentityAgent {
+				said.CalledAgentBy = []model.Word{{Source: env.Source, Stream: name, Undeclared: undeclared}}
+			}
 			identities[i].Attribute(said)
 		} else {
 			agentAt[env.AgentID] = len(identities)
@@ -554,6 +558,9 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			// literal (review finding L3): a wardryx/mockryx/verdryx file must
 			// not come out mislabeled "tokenfuse".
 			said.ID, said.Type = env.AgentID, kind
+			if kind == model.IdentityAgent {
+				said.CalledAgentBy = []model.Word{{Source: env.Source, Stream: name, Undeclared: undeclared}}
+			}
 			identities = append(identities, said)
 		}
 
@@ -609,6 +616,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			// on one agent's Events slice (e.g. tokenfuse spend events
 			// alongside wardryx policy events for the same agent_id).
 			Source: env.Source,
+			Proven: declared && proven(env, line),
 		})
 	}
 	for agent, set := range chains {

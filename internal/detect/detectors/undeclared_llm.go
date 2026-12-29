@@ -104,13 +104,12 @@ func (d *UndeclaredLLM) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityCritical
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("%s", undeclaredLLMSummary(declaredProviders, undeclared)).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    undeclaredLLMSummary(declaredProviders, undeclared),
-		})
+		}))
 	}
 	return alerts
 }

@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"math"
 	"sort"
 	"time"
@@ -106,21 +105,20 @@ func (d *Beaconing) Detect(g graph.Reader) []model.Alert {
 			}
 
 			sev := model.SeverityMedium
-			summary := fmt.Sprintf("%d connections to %s on a regular cadence: every %s, varying by %.0f%%. A heartbeat, not work; identify what schedules it",
-				len(times), dest, roundedInterval(mean), cv*100)
+			summary := say("%d connections to %s on a regular cadence: every %s, varying by %.0f%%. A heartbeat, not work; identify what schedules it",
+				grown{len(times)}, dest, grown{roundedInterval(mean)}, grown{cv * 100})
 			if provider, ok := matchLLM(dest); ok {
 				sev = model.SeverityHigh
-				summary = fmt.Sprintf("%d connections to %s (%s) on a regular cadence: every %s, varying by %.0f%%. A fixed cadence to a model API is a poll, not a conversation",
-					len(times), dest, provider.display, roundedInterval(mean), cv*100)
+				summary = say("%d connections to %s (%s) on a regular cadence: every %s, varying by %.0f%%. A fixed cadence to a model API is a poll, not a conversation",
+					grown{len(times)}, dest, provider.display, grown{roundedInterval(mean)}, grown{cv * 100})
 			}
 
-			alerts = append(alerts, model.Alert{
+			alerts = append(alerts, summary.on(model.Alert{
 				Detector:   d.Name(),
 				IdentityID: id.ID,
 				Severity:   sev,
 				Time:       now(),
-				Summary:    summary,
-			})
+			}))
 		}
 	}
 

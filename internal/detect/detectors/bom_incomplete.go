@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"strings"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -42,13 +41,12 @@ func (d *BOMIncomplete) Detect(g graph.Reader) []model.Alert {
 		if len(missing) == 0 {
 			continue
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("agent-bom incomplete: missing %s", strings.Join(missing, ", ")).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   model.SeverityMedium,
 			Time:       now(),
-			Summary:    fmt.Sprintf("agent-bom incomplete: missing %s", strings.Join(missing, ", ")),
-		})
+		}))
 	}
 	return alerts
 }

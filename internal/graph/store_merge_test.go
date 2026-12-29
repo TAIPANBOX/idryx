@@ -74,7 +74,7 @@ func TestAddIdentityAMinimalRecordNeverErasesWhatIsKnown(t *testing.T) {
 
 	// A later observation of use moves LastUsed forward.
 	later := used.Add(24 * time.Hour)
-	g.AddIdentity(model.Identity{ID: "agent:a", LastUsed: later, Owner: "team-y"})
+	g.AddIdentity(model.Identity{ID: "agent:a", LastUsed: later, Source: "agents", Owner: "team-y"})
 	got = g.Identities()[0]
 	if !got.LastUsed.Equal(later) || got.Owner != "team-y" {
 		t.Errorf("LastUsed=%s owner=%s, want %s and team-y", got.LastUsed, got.Owner, later)

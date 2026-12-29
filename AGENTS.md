@@ -49,7 +49,7 @@ together with its own cases from `gates-have-teeth.sh`, and that job is a
 required check. If you touched `connect.c`, you changed that object and CI will
 say so; the container the job uses is the way to settle it locally.
 
-**`./scripts/postgres-parity-mutants.sh` (invariants 21 and 22) is not on it either**,
+**`./scripts/postgres-parity-mutants.sh` (invariants 21, 22, 23 and 25) is not on it either**,
 because it needs a Postgres: set `DATABASE_URL` and run it after
 `make test-integration`. It refuses to start without one. CI runs both in the
 `integration` job, with the script's own cases from `gates-have-teeth.sh`.
@@ -876,7 +876,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 172 named mutants with those of invariants 22 and 23, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 206 named mutants with those of invariants 22, 23 and 25, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1022,8 +1022,8 @@ an absent invariant.
     bus line turned a shadow MCP server into an agent and hid `shadow_mcp`, and
     took the rotation advice from an IAM user.
 
-    **One rule, `model.Identity.Attribute`**, settles `Type`, `Source` and
-    `Undeclared` in memory, in Postgres and in the bus loader. The rank is that of
+    **One rule, `model.Identity.Attribute`**, settles `Type`, `Source`,
+    `Undeclared`, `CalledAgentBy` and the fields of `SaidBy` in memory, in Postgres and in the bus loader. The rank is that of
     `stream.Order`: an inventory, then a declared stream, then a file nothing
     declares. A better rank replaces a worse one in either order of loading; a
     worse one only fills a type nobody gave. Between two sources of one rank the
@@ -1032,42 +1032,63 @@ an absent invariant.
     the row lock, returns what is stored, and Go decides, so two loads at once
     settle it as two in turn do.
 
-    **What a source calls an identity is also kept as a fact.** An IAM user that
-    acts on the bus as an agent has the type of its inventory and is still an
-    agent to every detector that asks (`IsAgent`, `model.Identity.Agent`); a
-    Passport stays on record when an inventory names the same agent. Ask
-    `IsAgent()` and not `Type`, or an inventory hides what the bus shows.
-    `shadow` is a fact of the same kind: `shadow_mcp` and `agent_shadow_tool` go
+    **Who calls an identity an agent is kept beside the type, a word for each file
+    of each source** (`model.Identity.CalledAgentBy`, table `called_agent_by`), by
+    the rule chains have (invariant 22): a new load of a file replaces what that
+    file said, an inventory takes its own word back, and a bus file clears nothing
+    by silence. A Passport is the source `passport`. An IAM user that acts on the
+    bus as an agent has the type of its inventory and is still an agent to every
+    detector that asks. Ask `IsAgent()` and not `Type`, or an inventory hides what
+    the bus shows. A finding that is made only of an agent ends with
+    `restsOn(id)`, which says so when nobody but a file nothing declares calls it
+    one. `shadow` is a fact of the same kind: `shadow_mcp` and `agent_shadow_tool` go
     by it and not by the type.
 
     **The rank is stored as `identities.declared_source`**, the source it was
     recorded for, and not as a number. Release 1.4.3 writes `source` and knows no
     other column, so a number would stay behind from the source before; a name that
     is no longer equal says so. A row from before has the least rank unless an
-    inventory named it, and answers as it did until the next load.
+    inventory named it, and answers as it did until the next load. A file nothing
+    declares is recorded with a `!` before its name, so that its word can be removed
+    with what it says; a word such a row lacks was removed and does not come back,
+    and one a row of 1.4.3 lacks is added when its type changes.
+
+    **The owner, runtime, parent, attestation and time of creation go by the same
+    order, field by field** (`model.Identity.SaidBy`, table `field_sources`), with a
+    Passport before the inventories: the README has always layered it onto whichever
+    source built the graph, and a load of the inventory after it used to undo that. An
+    empty field says nothing. `field_sources.value` repeats the value it speaks for,
+    so an owner 1.4.3 wrote since is nobody's word and the next load decides.
 
     **Named limits, not defects.** An identity known only from a log or as a
     principal has no type of its own, so a bus line can type it an agent: that adds
-    findings and takes none. The owner, the runtime, the parent and the attestation
-    are still those of the last inventory or Passport that gave one; the bus writes
-    none of them. An inventory that stops naming an identity keeps its word on it,
+    findings and takes none. The bus writes no owner. A source that stops giving an
+    owner keeps the one it gave, since an empty field says nothing. An inventory that stops naming an identity keeps its word on it,
     since no load deletes a row. Between two inventories the alphabet decides, so
     an IAM role the agent inventory names too gets the rotation advice for agents.
-    No load takes the facts `agent` and `passport` back, and a file nothing
-    declares is enough to give the first: over `--db`, run
-    `UPDATE identities SET agent = FALSE, passport = FALSE` and load every source
-    again.
+    A file nothing declares is enough to call an identity an agent, and need never be
+    loaded again: `idryx load` lists it with the statement that removes all it said,
+    chains and types included (`RemoveSource`, `RemoveUndeclared`). An identity left
+    with no type by it is an agent by the best word that remains (`TypeByWord`).
     *(test: `TestWhoseWordAnIdentityIsDoesNotDependOnTheOrder` (every order of
-    seven kinds of word), `TestASourceMayCorrectItself` (`internal/model`),
+    seven kinds of word), `TestASourceMayCorrectItself`,
+    `TestAFileReplacesOnlyItsOwnWord`, `TestWhoseWordAnOwnerIs`,
+    `TestWhoAloneCallsItAnAgentIsNamedSafely`,
+    `TestAnIdentityWhoseTypeWasRemovedIsWhatTheRestSay` (`internal/model`),
     `TestTheOrderOfLinesDoesNotDecideWhoseWordAnIdentityIs`
     (`internal/ingest/tokenfuse`), `TestShadowMCP` (`internal/detect/detectors`),
-    `TestALineOnTheBusDoesNotRenameAnIdentity` (`cmd/idryx`),
+    `TestALineOnTheBusDoesNotRenameAnIdentity`,
+    `TestAFindingSaysThatOnlyAnUndeclaredStreamCallsItAnAgent`,
+    `TestTwoInventoriesDoNotTakeTurnsOverAnOwner` (`cmd/idryx`),
     `TestAnIdentityJudgedAsAnAgentIsShownAsOne` (`internal/server`), and with a database
     `TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres`,
-    `TestTheDocumentedStatementTakesTheAgentFlagOff`,
+    `TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement`,
+    `TestAWordOfAnEarlierReleaseIsReportedUntilItsFileSaysIt`,
+    `TestAPassportIsLayeredOntoAnInventoryOverPostgres`,
+    `TestPgWhoseWordAnOwnerIsAcrossReleases`,
     `TestPgWhoseWordAnIdentityIsAsInMemory`,
     `TestPgTwoLoadsAtOnceSettleWhoseWordItIs`,
-    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M172 of
+    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M189 of
     `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/the-bus-does-not-rename-an-identity.feature`)*
 
@@ -1087,12 +1108,13 @@ an absent invariant.
     is bounded and a finding that came back is new. A failed delivery is not held,
     and only that sink gets it again; the journal is given one finding at a time,
     so a failed line is the only one written again. **A finding's identity**
-    (`fingerprint`) is detector, identity and summary with the moving figures
-    blanked (`grownFigures`), plus the event time for the detectors in
-    `eventTimed`. `grownFigures` names phrases and is kept narrow on purpose: a
-    phrase it misses repeats a finding, a pattern too wide would silence a new
-    one. **A detector whose summary counts something adds its phrase there, and
-    one that stamps an event's time adds itself to `eventTimed`.**
+    (`fingerprint`) is detector, identity and summary without the moving figures
+    (`model.Alert.Same`), plus the event time for the detectors in `eventTimed`. The
+    detector that writes a figure says that it moves, and nothing reads one back out
+    of the finished line: a summary repeats names from the bus, and one that looks
+    like a count would hide the next finding. **A detector whose summary counts
+    something writes it with `say` and `grown{}` (`internal/detect/detectors/summary.go`),
+    and one that stamps an event's time adds itself to `eventTimed`.**
 
     A pass that fails is reported and forgets nothing. A signal lets a pass run
     `everyGrace` longer, under `docker stop`'s ten seconds, and then leaves it
@@ -1101,8 +1123,44 @@ an absent invariant.
     database `TestEveryReadsTheDatabaseAsItIsNow`; `eventTimed` against the
     detectors' source: `TestEveryEventTimedDetectorsAreListed`; gate:
     `scripts/detect-every-mutants.sh`, V1 to V18, with three cases in
-    `gates-have-teeth.sh`; scenarios: `features/detect-every.feature`. The
-    phrase rule for a new detector is held by review, not by a gate)*
+    `gates-have-teeth.sh`; the figures of every detector that counts:
+    `TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs`,
+    `TestANameThatReadsLikeAFigureIsAName` (`internal/detect/detectors`), M205 and
+    M206 of `scripts/postgres-parity-mutants.sh`;
+    scenarios: `features/detect-every.feature`. That a new detector is added to the
+    first of these is held by review, not by a gate)*
+
+25. **An event in an agent's name is no proof that the agent is attested, unless
+    the plane that wrote it had checked a credential of the agent.**
+    `@decided 2026-12-29`. Any event under the established name used to take
+    `claimed_agent_unattested` away, one of an unknown type in a file nothing
+    declares as well, so whoever could write a line could silence it. The rule was
+    built on the reading that a bus event means some infrastructure established the
+    identity. For most events that is not so: the agent id of a tokenfuse event is a
+    header, and that of a wardryx decision under a static key is the caller's word.
+
+    **One list, `proven` in `internal/ingest/tokenfuse/proven.go`**, read from what
+    each producer writes: vouchryx `delegation_issued`; wardryx `policy_allow`,
+    `policy_deny` and `approval_requested` with `identity_source` `agent-token`;
+    scopyx `web_fetch` and `web_blocked`; any tokenfuse event with a
+    `delegation_proof` whose chain ends in the agent it names. Add to it only from the
+    producer's code, and never for a type because it is new. A file nothing declares
+    is not asked. A stream the operator declared is believed, as everywhere: this
+    says which plane checked, and does not check the plane.
+
+    The answer is kept with the event (`model.Event.Proven`, `events.proven`,
+    `event_sources.proven`) and is no part of the event's natural key: two copies of
+    which one is proven are one proven event. A row from before 1.5.0 says no until
+    its file is loaded again, since nothing in it tells the two apart.
+    *(test: `TestOnlyACheckedCredentialSaysTheAgentIsAttested` (`cmd/idryx`, every
+    case of the list and what looks like it),
+    `TestAnAgentIsSilentOnceAPlaneHasCheckedItsCredential`
+    (`internal/detect/detectors`), `TestOnlyADeclaredFileIsAskedForProof`
+    (`internal/ingest/tokenfuse`), and with a database
+    `TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres`,
+    `TestPgAProvenEventAsInMemory`; gate: M190 to M204 of
+    `scripts/postgres-parity-mutants.sh`; scenarios:
+    `features/an-event-is-not-an-attestation.feature`)*
 
 ## Decisions that have no gate yet
 
