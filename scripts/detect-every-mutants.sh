@@ -65,9 +65,9 @@ M = [
  ("V16", "two events at two times are one finding",
   "if eventTimed[a.Detector] {", "if false && eventTimed[a.Detector] {", "TestEveryDifferentFindingsStayApart"),
  ("V17", "a count that grew makes a new finding",
-  "`|\\b[a-z_]+=\\d+`)", "`|\\b[a-z_]+:\\d+`)", "TestEveryAGrownFigureIsTheSameFinding"),
- ("V18", "every number is blanked, so two addresses are one finding",
-  "grownFigures.ReplaceAllStringFunc(", "regexp.MustCompile(`[0-9.]+`).ReplaceAllStringFunc(",
+  "what := a.Same\n", "what := a.Summary\n", "TestEveryAGrownFigureIsTheSameFinding"),
+ ("V18", "a finding with no figure in it is any other of its detector",
+  "what = a.Summary", "what = \"\"",
   "TestEveryDifferentFindingsStayApart"),
 ]
 

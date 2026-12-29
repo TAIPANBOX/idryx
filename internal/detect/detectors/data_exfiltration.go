@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -67,15 +66,13 @@ func (d *DataExfiltration) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityCritical
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("%d DLP-blocked action(s) within %s (possible data exfiltration attempt)",
+			grown{count}, dlpBlockWindow).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf(
-				"%d DLP-blocked action(s) within %s (possible data exfiltration attempt)",
-				count, dlpBlockWindow),
-		})
+		}))
 	}
 	return alerts
 }

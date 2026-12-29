@@ -127,7 +127,7 @@ func isCaptured(id string) bool {
 // all. A Passport that names no model is still a declaration; an agent known
 // only from the bus has none. The two get different names.
 func hasDeclaration(id *model.Identity) bool {
-	return id.Passport || len(id.DeclaredModels) > 0 || id.Attestation != ""
+	return id.InPassport() || len(id.DeclaredModels) > 0 || id.Attestation != ""
 }
 
 func classify(id *model.Identity) (kind, attribution string) {

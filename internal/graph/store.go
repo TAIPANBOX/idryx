@@ -22,7 +22,8 @@ type Reader interface {
 type Store struct {
 	privileged map[string]bool
 	identities map[string]*model.Identity
-	seenEvents map[model.Event]bool
+	seenEvents map[model.Event]bool // whether any copy of it was proven
+	proven     map[string]bool      // identities with a copy proven after the first
 }
 
 // New returns a Store. The privileged set marks identities whose anomalies are
@@ -32,6 +33,7 @@ func New(privileged map[string]bool) *Store {
 		privileged: privileged,
 		identities: make(map[string]*model.Identity),
 		seenEvents: make(map[model.Event]bool),
+		proven:     make(map[string]bool),
 	}
 }
 
@@ -47,12 +49,19 @@ func New(privileged map[string]bool) *Store {
 // microsecond. A time.Time also carries an offset, and the same line parsed
 // twice from "+02:00" gives two values that are not ==, so a replayed file was
 // counted twice here and once over --db.
+//
+// Two copies of which one is proven (model.Event.Proven) are one proven event.
 func (s *Store) AddEvent(e model.Event) {
 	e.Time = e.Time.Truncate(time.Microsecond).UTC()
-	if s.seenEvents[e] {
+	key := e
+	key.Proven = false
+	if was, seen := s.seenEvents[key]; seen {
+		if e.Proven && !was {
+			s.seenEvents[key], s.proven[e.IdentityID] = true, true
+		}
 		return
 	}
-	s.seenEvents[e] = true
+	s.seenEvents[key] = e.Proven
 	id := s.ensure(e.IdentityID)
 	id.Events = append(id.Events, e)
 }
@@ -98,26 +107,11 @@ func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 func (s *Store) merge(in model.Identity) {
 	id := s.ensure(in.ID)
 	id.Attribute(in)
-	if in.Owner != "" {
-		id.Owner = in.Owner
-	}
-	if !in.Created.IsZero() {
-		id.Created = in.Created
-	}
 	if in.LastUsed.After(id.LastUsed) {
 		id.LastUsed = in.LastUsed
 	}
 	if in.Privileged {
 		id.Privileged = true
-	}
-	if in.Runtime != "" {
-		id.Runtime = in.Runtime
-	}
-	if in.Parent != "" {
-		id.Parent = in.Parent
-	}
-	if in.Attestation != "" {
-		id.Attestation = in.Attestation
 	}
 	if len(in.DeclaredModels) > 0 {
 		id.DeclaredModels = append([]model.DeclaredModel(nil), in.DeclaredModels...)
@@ -262,6 +256,14 @@ func (s *Store) ensure(id string) *model.Identity {
 func (s *Store) Identities() []*model.Identity {
 	out := make([]*model.Identity, 0, len(s.identities))
 	for _, id := range s.identities {
+		if s.proven[id.ID] {
+			for i := range id.Events {
+				key := id.Events[i]
+				key.Proven = false
+				id.Events[i].Proven = id.Events[i].Proven || s.seenEvents[key]
+			}
+			delete(s.proven, id.ID)
+		}
 		sort.SliceStable(id.Events, func(i, j int) bool {
 			return id.Events[i].Time.Before(id.Events[j].Time)
 		})

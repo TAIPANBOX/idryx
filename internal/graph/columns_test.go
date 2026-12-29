@@ -216,8 +216,8 @@ var identityPersistence = map[string]persistence{
 	"DeclaredModels": {Table: "declared_models", Column: "identity_id"},
 	"Shadow":         {Table: "identities", Column: "shadow"},
 	"Undeclared":     {Table: "identities", Column: "declared_source"},
-	"Agent":          {Table: "identities", Column: "agent"},
-	"Passport":       {Table: "identities", Column: "passport"},
+	"CalledAgentBy":  {Table: "called_agent_by", Column: "identity_id"},
+	"SaidBy":         {Table: "field_sources", Column: "source"},
 }
 
 var permissionPersistence = map[string]persistence{
@@ -258,6 +258,13 @@ var eventPersistence = map[string]persistence{
 	"Resource":   {Table: "events", Column: "resource"},
 	"Severity":   {Table: "events", Column: "severity"},
 	"Source":     {Table: "events", Column: "source"},
+	"Proven":     {Table: "events", Column: "proven"},
+}
+
+var wordPersistence = map[string]persistence{
+	"Source":     {Table: "called_agent_by", Column: "source"},
+	"Stream":     {Table: "called_agent_by", Column: "stream"},
+	"Undeclared": {Table: "called_agent_by", Column: "undeclared"},
 }
 
 // TestModelFieldsAllHaveAPersistenceDecision fails when a field exists on a
@@ -305,6 +312,7 @@ func TestModelFieldsAllHaveAPersistenceDecision(t *testing.T) {
 	check("model.Identity", reflect.TypeOf(model.Identity{}), identityPersistence)
 	check("model.Event", reflect.TypeOf(model.Event{}), eventPersistence)
 	check("model.Permission", reflect.TypeOf(model.Permission{}), permissionPersistence)
+	check("model.Word", reflect.TypeOf(model.Word{}), wordPersistence)
 	check("model.Chain", reflect.TypeOf(model.Chain{}), chainPersistence)
 	check("model.DeclaredModel", reflect.TypeOf(model.DeclaredModel{}), declaredModelPersistence)
 }

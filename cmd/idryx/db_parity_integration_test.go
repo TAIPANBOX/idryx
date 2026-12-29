@@ -12,13 +12,16 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/aiusage"
+	"github.com/TAIPANBOX/idryx/internal/ebpfcapture"
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // emptyDSN returns a DSN whose search_path is a new, empty Postgres schema, so
@@ -520,7 +523,8 @@ func TestLoadListsTheChainSourcesWithNoLoadOnRecord(t *testing.T) {
 		})
 	}
 	const name1 = `E'it''s\U0000000A\U00000430gents'`
-	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `;`
+	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `; DELETE FROM called_agent_by WHERE source = ` + name1 +
+		`; UPDATE identities SET type = '', source = '', declared_source = '' WHERE source = ` + name1 + ` AND declared_source = '!' || source;`
 	// The load puts the file on record as it reads it. Nothing declares that file,
 	// so nothing says that it will ever be loaded again.
 	first, second := load("wardryx", name+".ndjson"), load("agents", "agents.json")
@@ -588,15 +592,15 @@ func TestTheRealSourceIsNotPushedOutOfTheStaleList(t *testing.T) {
 // note tell an operator to paste: a stream that no longer names an agent keeps the
 // chains it gave, since a silence on the bus withdraws nothing.
 func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
-	statement := regexp.MustCompile(`DELETE FROM on_behalf_of(_cut)? WHERE identity_id = 'agent://acme\.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse\.ndjson';`)
+	statement := regexp.MustCompile(`(?m)^(?:DELETE FROM|UPDATE identities SET) .*'agent://acme\.example/planner'.*;$`)
 	for _, doc := range []string{"README.md", "docs/releases/v1.5.0.md"} {
 		body, err := os.ReadFile(filepath.Join("..", "..", doc))
 		if err != nil {
 			t.Fatal(err)
 		}
 		statements := statement.FindAllString(string(body), -1)
-		if len(statements) != 2 || statements[0] == statements[1] {
-			t.Errorf("%s: %q, want one statement for each of the two tables", doc, statements)
+		if len(slices.Compact(slices.Clone(statements))) != 4 {
+			t.Errorf("%s: %q, want one statement for each of the four tables", doc, statements)
 			continue
 		}
 		dsn := emptyDSN(t)
@@ -617,13 +621,16 @@ func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
 		defer db.Close()
 		left := func() string {
 			var s string
-			if err := db.QueryRow(`SELECT COALESCE(string_agg(DISTINCT identity_id || ' ' || stream || ' ' || kind, ', ' ORDER BY identity_id || ' ' || stream || ' ' || kind), '') FROM
-				(SELECT identity_id, stream, 'chain' AS kind FROM on_behalf_of UNION ALL SELECT identity_id, stream, 'mark' FROM on_behalf_of_cut) x`).Scan(&s); err != nil {
+			if err := db.QueryRow(`SELECT COALESCE(string_agg(DISTINCT line, ', ' ORDER BY line), '') FROM
+				(SELECT (identity_id || ' ' || stream || ' ' || kind) COLLATE "C" AS line FROM
+				(SELECT identity_id, stream, 'chain' AS kind FROM on_behalf_of UNION ALL SELECT identity_id, stream, 'mark' FROM on_behalf_of_cut
+				 UNION ALL SELECT identity_id, stream, 'word' FROM called_agent_by
+				 UNION ALL SELECT id, source, 'type' FROM identities WHERE type = 'agent') x) y`).Scan(&s); err != nil {
 				t.Fatal(err)
 			}
 			return strings.ReplaceAll(s, "agent://acme.example/", "")
 		}
-		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain, planner tokenfuse.ndjson chain, planner tokenfuse.ndjson mark"; got != want {
+		if got, want := left(), "other tokenfuse type, other tokenfuse.ndjson chain, other tokenfuse.ndjson word, planner tokenfuse type, planner tokenfuse-mcp.ndjson chain, planner tokenfuse-mcp.ndjson word, planner tokenfuse.ndjson chain, planner tokenfuse.ndjson mark, planner tokenfuse.ndjson word"; got != want {
 			t.Errorf("before: %s\nwant    %s", got, want)
 		}
 		for _, s := range statements {
@@ -631,8 +638,30 @@ func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
 				t.Errorf("%s: %v", s, err)
 			}
 		}
-		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain"; got != want {
+		if got, want := left(), "other tokenfuse type, other tokenfuse.ndjson chain, other tokenfuse.ndjson word, planner tokenfuse type, planner tokenfuse-mcp.ndjson chain, planner tokenfuse-mcp.ndjson word"; got != want {
 			t.Errorf("after: %s\nwant   %s", got, want)
+		}
+		// What another source says next does not bring the word back, and the last
+		// statement takes the type.
+		for _, s := range statements[:3] {
+			if _, err := db.Exec(strings.ReplaceAll(s, "/planner'", "/other'")); err != nil {
+				t.Errorf("%s: %v", s, err)
+			}
+		}
+		wardryx := busDir(t, map[string]string{"wardryx.ndjson": chainLine("wardryx", "agent://acme.example/other")})
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "wardryx", filepath.Join(wardryx, "wardryx.ndjson")}); err != nil {
+				t.Error(err)
+			}
+		})
+		if got, want := left(), "other tokenfuse type, other wardryx.ndjson chain, other wardryx.ndjson word, planner"; !strings.HasPrefix(got, want) {
+			t.Errorf("after another source named it: %s, want %s and the planner's", got, want)
+		}
+		if _, err := db.Exec(strings.ReplaceAll(statements[3], "/planner'", "/other'")); err != nil {
+			t.Error(err)
+		}
+		if got, want := left(), "other wardryx.ndjson chain, other wardryx.ndjson word, planner"; !strings.HasPrefix(got, want) {
+			t.Errorf("after the type was taken: %s, want %s and the planner's", got, want)
 		}
 	}
 }
@@ -698,59 +727,303 @@ func TestALineOnTheBusDoesNotRenameAnIdentityOverPostgres(t *testing.T) {
 	}
 }
 
-// TestTheDocumentedStatementTakesTheAgentFlagOff runs what the release note and
-// invariant 23 tell an operator to paste once a line that called an identity an
-// agent is gone, and loads the sources again.
-func TestTheDocumentedStatementTakesTheAgentFlagOff(t *testing.T) {
-	statement := regexp.MustCompile(`UPDATE identities SET [^` + "`" + `;]*agent = FALSE[^` + "`" + `;]*`)
+// TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement: a file nothing
+// declares need never be loaded again, so its word on who is an agent stays until the
+// operator removes it, and load prints how. What anybody else said stays, and a later
+// load of another source does not bring the removed word back.
+func TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement(t *testing.T) {
 	dir, _ := disputes(t)
-	for _, doc := range []string{"AGENTS.md", "docs/releases/v1.5.0.md"} {
-		body, err := os.ReadFile(filepath.Join("..", "..", doc))
-		if err != nil {
-			t.Fatal(err)
-		}
-		statements := statement.FindAllString(string(body), -1)
-		if len(statements) != 1 {
-			t.Errorf("%s: %q, want the statement once", doc, statements)
-			continue
-		}
+	const fresh = "agent://acme.example/new"
+	second := busDir(t, map[string]string{"001.ndjson": strings.Replace(chainLine("001", fresh), `,"on_behalf_of":["PRINCIPAL"]`, "", 1)})
+	for statement, freshAfter := range map[string]string{
+		graph.RemoveSource("000"): "agent by 001; orphaned_nhi; bom_incomplete",
+		graph.RemoveUndeclared:    " by ",
+	} {
 		dsn := emptyDSN(t)
-		load := func(source, file string) {
+		load := func(source, file string) string {
 			t.Helper()
-			captureStderr(t, func() {
+			return captureStderr(t, func() {
 				if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
 					t.Error(err)
 				}
 			})
 		}
-		said := func() string {
+		said := func(id string) string {
 			t.Helper()
 			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
-			return saidOf(t, g, keyUser) + " | " + saidOf(t, g, planner)
+			return saidOf(t, g, id)
 		}
-		const agent = "agent by agents; rotation; attestation_missing; bom_incomplete"
 		load("aws_iam", "aws.json")
 		load("agents", "agents.json")
 		load("tokenfuse", "000.ndjson")
-		load("aws_iam", "aws.json") // the line is gone, and the flag is not
-		if got, want := said(), "service_account by aws_iam; rotation; orphaned_nhi; attestation_missing; bom_incomplete | "+agent; got != want {
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(second, "001.ndjson")}); err != nil {
+				t.Error(err)
+			}
+		})
+		out := load("aws_iam", "aws.json")
+		if !strings.Contains(out, graph.RemoveSource("000")+"\n") || strings.Contains(out, "'aws_iam'") || strings.Contains(out, "'agents'") {
+			t.Errorf("want 000 listed, and no inventory, with its statement: %s", out)
+		}
+		if !strings.Contains(out, graph.RemoveSource("001")+"\n") {
+			t.Errorf("001 names no principal and calls one an agent, and is not listed: %s", out)
+		}
+		const user = "service_account by aws_iam; rotation; orphaned_nhi"
+		if got, want := said(keyUser)+" | "+said(fresh), user+"; attestation_missing; bom_incomplete | agent by 000; orphaned_nhi; bom_incomplete"; got != want {
 			t.Errorf("before: %q, want %q", got, want)
 		}
 		db, err := sql.Open("pgx", dsn)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := db.Exec(statements[0]); err != nil {
-			t.Errorf("%s: %v", statements[0], err)
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
 		}
 		db.Close()
-		load("aws_iam", "aws.json")
-		load("agents", "agents.json")
-		if got, want := said(), "service_account by aws_iam; rotation; orphaned_nhi | "+agent; got != want {
-			t.Errorf("%s: after: %q, want %q", doc, got, want)
+		if out := load("aws_iam", "aws.json"); strings.Contains(out, "'000'") {
+			t.Errorf("after the operator removed it: %s", out)
+		}
+		if got, want := said(keyUser)+" | "+said(fresh)+" | "+said(planner), user+" | "+freshAfter+" | agent by agents; rotation; attestation_missing; bom_incomplete"; got != want {
+			t.Errorf("after %s: %q, want %q", statement, got, want)
+		}
+		load("wardryx", "wardryx.ndjson")
+		if got, want := said(keyUser), user+"; attestation_missing; bom_incomplete"; got != want {
+			t.Errorf("a declared stream calls it an agent now: %q, want %q", got, want)
+		}
+	}
+}
+
+// TestAWordOfAnEarlierReleaseIsReportedUntilItsFileSaysIt: 1.4.3 stored that a bus
+// source calls an IAM user an agent, and not in which file.
+func TestAWordOfAnEarlierReleaseIsReportedUntilItsFileSaysIt(t *testing.T) {
+	dir, _ := disputes(t)
+	dsn := emptyDSN(t)
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	load("aws_iam", "aws.json")
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE identities SET type = 'agent', source = 'wardryx'`); err != nil { // as 1.4.3 writes it
+		t.Fatal(err)
+	}
+	const remove = "DELETE FROM called_agent_by WHERE stream = '' AND lower(source) NOT IN ('agents', 'aws_iam', 'azure', 'cloudtrail', 'egress', 'entra', 'gcp_iam', 'mcp', 'okta', 'passport');"
+	if out := load("aws_iam", "aws.json"); !strings.Contains(out, "1 identity(ies) were called an agent") || !strings.Contains(out, remove+"\n") {
+		t.Errorf("want the word counted, with %s: %s", remove, out)
+	}
+	if _, err := db.Exec(remove); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE identities SET type = 'agent', source = 'wardryx'`); err != nil {
+		t.Fatal(err)
+	}
+	load("aws_iam", "aws.json")
+	if out := load("wardryx", "wardryx.ndjson"); strings.Contains(out, "called_agent_by WHERE stream") {
+		t.Errorf("the file has said it: %s", out)
+	}
+}
+
+// TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres is the same rule from
+// the database, with the other events of the agent loaded before the proof and after.
+func TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres(t *testing.T) {
+	passports, _ := claimedPlanner(t)
+	for _, w := range witnesses() {
+		for _, first := range []bool{true, false} {
+			dir := busDir(t, map[string]string{w.file: w.line, "mockryx.ndjson": witnessLine("mockryx", "run_started", "")})
+			if w.file == "mockryx.ndjson" {
+				first = true
+			}
+			dsn := emptyDSN(t)
+			loads := []string{w.file, "mockryx.ndjson"}
+			if !first {
+				slices.Reverse(loads)
+			}
+			captureStderr(t, func() {
+				for _, file := range loads {
+					if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", "--passports", passports, filepath.Join(dir, file)}); err != nil {
+						t.Error(err)
+					}
+				}
+			})
+			db, err := sql.Open("pgx", dsn)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(`INSERT INTO identities (id) VALUES ('claimed:` + planner + `')`); err != nil {
+				t.Fatal(err)
+			}
+			db.Close()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if quiet := unattested(g) == ""; quiet != w.proof {
+				t.Errorf("%s, proof first %v: quiet %v, want %v", w.name, first, quiet, w.proof)
+			}
+		}
+	}
+}
+
+// TestAPassportIsLayeredOntoAnInventoryOverPostgres, whichever was loaded last.
+func TestAPassportIsLayeredOntoAnInventoryOverPostgres(t *testing.T) {
+	passports, _ := claimedPlanner(t)
+	dir, _ := disputes(t)
+	for _, order := range permutations(3) {
+		dsn := emptyDSN(t)
+		captureStderr(t, func() {
+			for _, i := range order {
+				args := [][]string{
+					{"--source", "agents", filepath.Join(dir, "agents.json")},
+					{"--source", "aws_iam", "--passports", passports, filepath.Join(dir, "aws.json")},
+					{"--source", "wardryx", filepath.Join(dir, "wardryx.ndjson")},
+				}[i]
+				if err := run(append([]string{"load", "--db", dsn}, args...)); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+		g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range g.Identities() {
+			if id.ID == planner && (id.Owner != "o" || id.Attestation != "spiffe-svid" || id.Source != "agents") {
+				t.Errorf("loaded as %v: owner %q, attestation %q, by %s, want the Passport's owner o on the inventory's agent", order, id.Owner, id.Attestation, id.Source)
+			}
+		}
+	}
+}
+
+// TestACleanUpDoesNotVouchForAClaim: the statement load prints for an undeclared file
+// leaves the row of the identity with no source, and what the file said of it, its
+// events, in place. Neither is anybody's word that the agent is known. A log is.
+func TestACleanUpDoesNotVouchForAClaim(t *testing.T) {
+	dir := busDir(t, map[string]string{"zz.ndjson": witnessLine("zz", "run_started", "")})
+	for _, statement := range []string{graph.RemoveSource("zz"), graph.RemoveUndeclared} {
+		dsn := emptyDSN(t)
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, "zz.ndjson")}); err != nil {
+				t.Fatal(err)
+			}
+		})
+		s, err := graph.OpenPg(context.Background(), dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		event := func(id string) {
+			t.Helper()
+			if err := s.Ingest(context.Background(), []model.Event{{IdentityID: id, Type: model.EventEgress, Resource: "api.openai.com:443", Time: time.Unix(1, 0)}}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		event(ebpfcapture.ClaimedPrefix + planner)
+		finds := func() bool {
+			t.Helper()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return slices.ContainsFunc(runDetectors(g), func(a model.Alert) bool { return a.Detector == "claimed_agent_unknown" })
+		}
+		if !finds() {
+			t.Error("before the clean-up: no finding")
+		}
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+		if !finds() {
+			t.Errorf("after %s: the finding is gone", statement)
+		}
+		event(planner) // as a log names it
+		if finds() {
+			t.Error("a log names the agent, and it is still unknown")
+		}
+	}
+}
+
+// TestARowOfAnEarlierReleaseVouchesUntilItsFileIsLoadedAgain: 1.4.2 and earlier stored
+// an event of the bus with no source, as one of a log has none, so it counts. A load of
+// the file says whose it is, and for a file that is gone the release note has the
+// statement. 1.4.3 stored the source and not whether the file was declared.
+func TestARowOfAnEarlierReleaseVouchesUntilItsFileIsLoadedAgain(t *testing.T) {
+	note, err := os.ReadFile("../../docs/releases/v1.5.0.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remove := regexp.MustCompile(`DELETE FROM events WHERE source = '' AND [^;]+;`).FindString(string(note))
+	if remove == "" {
+		t.Error("the release note has no statement for events with no source")
+	}
+	for _, c := range []struct {
+		name, source, eventSource string
+		gone                      bool
+		before, after             bool // whether the claim is known
+	}{
+		{"1.4.2, undeclared, loaded again", "zz", "", false, true, false},
+		{"1.4.2, undeclared, gone", "zz", "", true, true, false},
+		{"1.4.2, declared, loaded again", "wardryx", "", false, true, true},
+		{"1.4.3, undeclared, loaded again", "zz", "zz", false, false, false},
+		{"1.4.3, declared, loaded again", "wardryx", "wardryx", false, false, true},
+	} {
+		dir := busDir(t, map[string]string{c.source + ".ndjson": witnessLine(c.source, "run_started", "")})
+		dsn := emptyDSN(t)
+		load := func() {
+			captureStderr(t, func() {
+				if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, c.source+".ndjson")}); err != nil {
+					t.Error(err)
+				}
+			})
+		}
+		load()
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		exec := func(q string) {
+			t.Helper()
+			if _, err := db.Exec(q); err != nil {
+				t.Fatalf("%s: %v", q, err)
+			}
+		}
+		// The rows as the earlier release left them.
+		exec(`UPDATE events SET source = '` + c.eventSource + `'; UPDATE identities SET declared_source = ''; DELETE FROM called_agent_by; DELETE FROM source_loads;
+			INSERT INTO identities (id) VALUES ('claimed:` + planner + `')`)
+		known := func() bool {
+			t.Helper()
+			g, err := buildGraph("", "", "", dsn, "", "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return !slices.ContainsFunc(runDetectors(g), func(a model.Alert) bool { return a.Detector == "claimed_agent_unknown" })
+		}
+		if got := known(); got != c.before {
+			t.Errorf("%s: known %v before, want %v", c.name, got, c.before)
+		}
+		if c.gone {
+			exec(remove)
+		} else {
+			load()
+		}
+		if got := known(); got != c.after {
+			t.Errorf("%s: known %v after, want %v", c.name, got, c.after)
 		}
 	}
 }

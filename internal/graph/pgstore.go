@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -115,12 +117,19 @@ func (s *PgStore) Ingest(ctx context.Context, events []model.Event, privileged m
 	return tx.Commit()
 }
 
+// producer is one that reported an event another is named for (event_sources).
+type producer struct {
+	source string
+	proven bool
+}
+
 // insertEvent stores one event, once per producer that reported it.
 //
 // The producer is not part of events' natural key. A row written before the
 // source column existed has an empty source, and with the source in the key,
 // loading the same file again would add a second copy of every such event. So
-// a conflict with a row whose producer is unknown names the producer instead.
+// a conflict with a row whose producer is unknown names the producer instead. One
+// with the same producer adds that the event is proven, if this copy says so.
 //
 // A conflict with a row that already names a different producer is a second
 // observation, which the in-memory Store keeps as an event of its own. It goes
@@ -130,12 +139,14 @@ func (s *PgStore) Ingest(ctx context.Context, events []model.Event, privileged m
 // happened to be loaded first.
 func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 	args := []any{e.IdentityID, e.Time, string(e.Type), e.Outcome,
-		e.IP, e.City, e.Country, e.Lat, e.Lon, e.Device, e.Resource, e.Severity, e.Source}
+		e.IP, e.City, e.Country, e.Lat, e.Lon, e.Device, e.Resource, e.Severity, e.Source, e.Proven}
 	res, err := tx.ExecContext(ctx,
-		`INSERT INTO events (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source)
-		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		`INSERT INTO events (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source, proven)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)
 		 ON CONFLICT (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity)
-		 DO UPDATE SET source = EXCLUDED.source WHERE events.source = '' AND EXCLUDED.source <> ''`, args...)
+		 DO UPDATE SET source = EXCLUDED.source, proven = EXCLUDED.proven
+		 WHERE (events.source = '' AND EXCLUDED.source <> '')
+		    OR (events.source = EXCLUDED.source AND EXCLUDED.proven AND NOT events.proven)`, args...)
 	if err != nil {
 		return err
 	}
@@ -147,21 +158,247 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 		return nil
 	}
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO event_sources (event_id, source)
-		 SELECT id, $13::text FROM events
+		`INSERT INTO event_sources (event_id, source, proven)
+		 SELECT id, $13::text, $14 FROM events
 		 WHERE identity_id = $1 AND ts = $2 AND type = $3 AND outcome = $4 AND ip = $5 AND city = $6 AND country = $7
 		   AND lat = $8 AND lon = $9 AND device = $10 AND resource = $11 AND severity = $12 AND source <> $13::text
-		 ON CONFLICT (event_id, source) DO NOTHING`, args...)
+		 ON CONFLICT (event_id, source) DO UPDATE SET proven = TRUE WHERE EXCLUDED.proven AND NOT event_sources.proven`, args...)
 	return err
 }
 
-// declaredSource is what the column of that name holds for an identity. Read back,
-// the word is an undeclared file's where it is not equal to source. See schema.sql.
+// undeclaredMark stands before the source in declared_source where a file nothing
+// declares said it. No source an operator can load has it at the start of its name
+// and is equal to another with it.
+const undeclaredMark = "!"
+
+// leastWord reads declared_source: the word is an undeclared file's, or one nobody
+// recorded, where it is not equal to source. An inventory's is known by its name.
+func leastWord(source, declared string) bool { return source != declared && !model.OffBus(source) }
+
+// declaredSource is what the column of that name holds for an identity.
 func declaredSource(id model.Identity) string {
 	if id.Undeclared {
-		return ""
+		return undeclaredMark + id.Source
 	}
 	return id.Source
+}
+
+// stored is an identity as its row has it, which the load holds locked, and what
+// the load says of it.
+type stored struct {
+	is, said model.Identity
+	declared string // declared_source
+}
+
+// attributeChunk is how many identities one round of statements settles. Reading
+// whose word each was one identity at a time is what a load would then spend its
+// time on.
+const attributeChunk = 1000
+
+// attribute settles what a load says of identities whose rows it holds locked, by
+// model.Identity.Attribute, and stores what changed.
+func attribute(ctx context.Context, tx *sql.Tx, all []stored) error {
+	ids := make([]string, len(all))
+	for i, id := range all {
+		ids[i] = id.is.ID
+	}
+	words, err := calledAgentBy(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	fields, err := saidBy(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+
+	var rows, by, said columns
+	var created []*time.Time
+	var undeclared []bool
+	var reworded []string
+	for _, s := range all {
+		is, declared := s.is, s.declared
+		is.CalledAgentBy, is.SaidBy = words[is.ID], fields[is.ID].of(is)
+		is.TypeByWord()
+		was := is
+		// An earlier release kept no word beside the type, and the type may go now. A
+		// row of this release has every word it was given, and one that is missing was
+		// removed by the operator.
+		//
+		// Nobody recorded whether that file was declared, and the word is not marked
+		// undeclared: a finding would then say so as a fact, and RemoveUndeclared
+		// would take what an operator's own producer said. It has no file, so it is
+		// one of UnownedWords, and load counts those out loud until they are gone.
+		recorded := declared == is.Source || declared == undeclaredMark+is.Source
+		if is.Type == model.IdentityAgent && !recorded && !slices.ContainsFunc(is.CalledAgentBy, func(w model.Word) bool { return w.Source == is.Source }) {
+			is.CalledAgentBy = append(slices.Clone(is.CalledAgentBy), model.Word{Source: is.Source})
+		}
+		is.Attribute(s.said)
+
+		values, before := fieldValues(is), fieldValues(was)
+		if is.Type != was.Type || declaredSource(is) != declared || is.Source != was.Source || !maps.Equal(values, before) {
+			rows.add(is.ID, string(is.Type), is.Source, declaredSource(is), is.Owner, is.Runtime, is.Parent, is.Attestation)
+			at := &is.Created
+			if is.Created.IsZero() {
+				at = nil
+			}
+			created = append(created, at)
+		}
+		if !slices.Equal(is.CalledAgentBy, was.CalledAgentBy) {
+			reworded = append(reworded, is.ID)
+			for _, w := range is.CalledAgentBy {
+				by.add(is.ID, w.Source, w.Stream)
+				undeclared = append(undeclared, w.Undeclared)
+			}
+		}
+		for field, source := range is.SaidBy {
+			if source == was.SaidBy[field] && values[field] == before[field] {
+				continue
+			}
+			said.add(is.ID, field, source, values[field])
+		}
+	}
+
+	for _, w := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE identities i SET type = n.type, source = n.source, declared_source = n.declared, owner = n.owner,
+		  runtime = n.runtime, parent = n.parent, attestation = n.attestation, created = n.created
+		  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::timestamptz[])
+		    AS n(id, type, source, declared, owner, runtime, parent, attestation, created) WHERE i.id = n.id`,
+			append(rows.args(), created)},
+		{`DELETE FROM called_agent_by WHERE identity_id = ANY($1::text[])`, []any{reworded}},
+		{`INSERT INTO called_agent_by (identity_id, source, stream, undeclared)
+		  SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[])`,
+			append(by.args(), undeclared)},
+		{`INSERT INTO field_sources (identity_id, field, source, value)
+		  SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+		  ON CONFLICT (identity_id, field) DO UPDATE SET source = EXCLUDED.source, value = EXCLUDED.value`,
+			said.args()},
+	} {
+		if first, _ := w.args[0].([]string); len(first) == 0 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, w.query, w.args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// columns are rows of text to write, column by column, as unnest takes them.
+type columns [][]string
+
+func (c *columns) add(row ...string) {
+	if *c == nil {
+		*c = make(columns, len(row))
+	}
+	for i, v := range row {
+		(*c)[i] = append((*c)[i], v)
+	}
+}
+
+func (c columns) args() []any {
+	if c == nil {
+		return []any{[]string(nil)}
+	}
+	out := make([]any, len(c))
+	for i := range c {
+		out[i] = c[i]
+	}
+	return out
+}
+
+// fieldValues is what field_sources.value holds for each field. The time is as
+// Postgres keeps it, to the microsecond.
+func fieldValues(id model.Identity) map[string]string {
+	created := ""
+	if !id.Created.IsZero() {
+		created = id.Created.Truncate(time.Microsecond).UTC().Format(time.RFC3339Nano)
+	}
+	return map[string]string{
+		model.FieldOwner: id.Owner, model.FieldRuntime: id.Runtime, model.FieldParent: id.Parent,
+		model.FieldAttestation: id.Attestation, model.FieldCreated: created,
+	}
+}
+
+// fieldRow is a row of field_sources without its keys.
+type fieldRow struct{ source, value string }
+
+// fieldRows are those of one identity, by field.
+type fieldRows map[string]fieldRow
+
+// of is model.Identity.SaidBy for an identity as its row has it: whose word a value
+// is counts for that value only.
+func (rows fieldRows) of(id model.Identity) map[string]string {
+	values := fieldValues(id)
+	var out map[string]string
+	for field, row := range rows {
+		if values[field] != row.value {
+			continue
+		}
+		if out == nil {
+			out = map[string]string{}
+		}
+		out[field] = row.source
+	}
+	return out
+}
+
+// of is the condition that reads the rows of these identities, or of every one where
+// ids is nil, and its arguments. Two statements and not one with an OR in it, which
+// no index serves.
+func of(ids []string) (where string, args []any) {
+	if ids == nil {
+		return "", nil
+	}
+	return " WHERE identity_id = ANY($1::text[])", []any{ids}
+}
+
+// calledAgentBy reads who calls these identities an agent, or every identity where ids
+// is nil, sorted as the model keeps it whatever the collation is.
+func calledAgentBy(ctx context.Context, tx *sql.Tx, ids []string) (map[string][]model.Word, error) {
+	where, args := of(ids)
+	rows, err := tx.QueryContext(ctx,
+		`SELECT identity_id, source, stream, undeclared FROM called_agent_by`+where+`
+		 ORDER BY identity_id, source COLLATE "C", stream COLLATE "C"`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]model.Word{}
+	for rows.Next() {
+		var identityID string
+		var w model.Word
+		if err := rows.Scan(&identityID, &w.Source, &w.Stream, &w.Undeclared); err != nil {
+			return nil, err
+		}
+		out[identityID] = append(out[identityID], w)
+	}
+	return out, rows.Err()
+}
+
+// saidBy reads field_sources the same way.
+func saidBy(ctx context.Context, tx *sql.Tx, ids []string) (map[string]fieldRows, error) {
+	where, args := of(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT identity_id, field, source, value FROM field_sources`+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]fieldRows{}
+	for rows.Next() {
+		var identityID, field string
+		var row fieldRow
+		if err := rows.Scan(&identityID, &field, &row.source, &row.value); err != nil {
+			return nil, err
+		}
+		if out[identityID] == nil {
+			out[identityID] = fieldRows{}
+		}
+		out[identityID][field] = row
+	}
+	return out, rows.Err()
 }
 
 // Lists says which lists of an identity the source being loaded names in full,
@@ -207,11 +444,19 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	defer tx.Rollback()
 
 	// Pass 1: Upsert identities without on_behalf_of to establish the rows.
-	for _, id := range identities {
-		var createdVal, lastUsedVal any
-		if !id.Created.IsZero() {
-			createdVal = id.Created
+	locked := make([]stored, 0, attributeChunk)
+	settle := func() error {
+		if len(locked) == 0 {
+			return nil
 		}
+		if err := attribute(ctx, tx, locked); err != nil {
+			return fmt.Errorf("upsert identity %q or one of the %d after it: %w", locked[0].is.ID, len(locked)-1, err)
+		}
+		locked = locked[:0]
+		return nil
+	}
+	for _, id := range identities {
+		var lastUsedVal any
 		if !id.LastUsed.IsZero() {
 			lastUsedVal = id.LastUsed
 		}
@@ -219,36 +464,32 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 		// The statement locks the row and leaves alone whose word it is, which
 		// is for model.Identity.Attribute to settle, here as in memory. Until the
 		// transaction ends no other load reads what this one is about to change.
+		is := model.Identity{ID: id.ID}
 		var typ, declared string
-		var is model.Identity
+		var created sql.NullTime
 		if err := tx.QueryRowContext(ctx,
-			`INSERT INTO identities (id, privileged, type, source, owner, created, last_used, runtime, parent, attestation, shadow, declared_source, agent, passport)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+			`INSERT INTO identities (id, privileged, type, source, owner, created, last_used, runtime, parent, attestation, shadow, declared_source)
+			 VALUES ($1, $2, '', '', '', NULL, $3, '', '', '', $4, '')
 			 ON CONFLICT (id) DO UPDATE SET
 			 	privileged = identities.privileged OR EXCLUDED.privileged,
-			 	owner = CASE WHEN EXCLUDED.owner <> '' THEN EXCLUDED.owner ELSE identities.owner END,
-			 	created = COALESCE(EXCLUDED.created, identities.created),
 			 	last_used = CASE WHEN EXCLUDED.last_used > identities.last_used OR identities.last_used IS NULL THEN EXCLUDED.last_used ELSE identities.last_used END,
-			 	runtime = CASE WHEN EXCLUDED.runtime <> '' THEN EXCLUDED.runtime ELSE identities.runtime END,
-			 	parent = CASE WHEN EXCLUDED.parent <> '' THEN EXCLUDED.parent ELSE identities.parent END,
-			 	attestation = CASE WHEN EXCLUDED.attestation <> '' THEN EXCLUDED.attestation ELSE identities.attestation END,
 			 	shadow = identities.shadow OR EXCLUDED.shadow
-			 RETURNING type, source, declared_source, agent, passport`,
-			id.ID, id.Privileged, string(id.Type), id.Source, id.Owner, createdVal, lastUsedVal, id.Runtime, id.Parent, id.Attestation, id.Shadow, declaredSource(*id), id.Agent, id.Passport).
-			Scan(&typ, &is.Source, &declared, &is.Agent, &is.Passport); err != nil {
+			 RETURNING type, source, owner, created, runtime, parent, attestation, declared_source`,
+			id.ID, id.Privileged, lastUsedVal, id.Shadow).
+			Scan(&typ, &is.Source, &is.Owner, &created, &is.Runtime, &is.Parent, &is.Attestation, &declared); err != nil {
 			return fmt.Errorf("upsert identity %q: %w", id.ID, err)
 		}
-		is.Type, is.Undeclared = model.IdentityType(typ), is.Source != declared
-		was := is
-		is.Attribute(*id)
-		if is.Type != was.Type || is.Source != was.Source || is.Undeclared != was.Undeclared || is.Agent != was.Agent || is.Passport != was.Passport {
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE identities SET type = $2, source = $3, declared_source = $4, agent = $5, passport = $6 WHERE id = $1`,
-				id.ID, string(is.Type), is.Source, declaredSource(is), is.Agent, is.Passport); err != nil {
-				return fmt.Errorf("attribute identity %q: %w", id.ID, err)
+		is.Type, is.Undeclared, is.Created = model.IdentityType(typ), leastWord(is.Source, declared), created.Time
+		if locked = append(locked, stored{is, *id, declared}); len(locked) == attributeChunk {
+			if err := settle(); err != nil {
+				return err
 			}
 		}
-
+	}
+	if err := settle(); err != nil {
+		return err
+	}
+	for _, id := range identities {
 		// Delete existing permissions and insert the new ones.
 		if len(id.Permissions) > 0 || lists.Grants {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE identity_id = $1", id.ID); err != nil {
@@ -370,30 +611,50 @@ func (s *PgStore) UnownedChains(ctx context.Context) (int, error) {
 	return n, err
 }
 
+// UnownedWords counts the identities that a bus source an earlier release stored is
+// still on record as calling an agent, with no file recorded. A file of that source
+// that names the identity takes the word's place, and otherwise it leaves by an
+// operator's hand, as such a chain does.
+func (s *PgStore) UnownedWords(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT identity_id) FROM called_agent_by WHERE `+UnownedWordsWhere()).Scan(&n)
+	return n, err
+}
+
+// UnownedWordsWhere is the condition UnownedWords counts by: an inventory's word has
+// no file to record.
+func UnownedWordsWhere() string {
+	return "stream = '' AND lower(source) NOT IN ('" + strings.Join(model.OffBusNames(), "', '") + "')"
+}
+
 // UnownedWhere is the condition UnownedChains counts by, for the statement an
 // operator is shown.
 const UnownedWhere = `stream = '' AND source <> 'agents'`
 
 // RemoveSource is the statements that remove all a source said of who acts for
-// whom, for an operator to paste.
+// whom and of who is an agent, for an operator to paste. An identity whose type is
+// by a file nothing declares is then what the rest say it is (Identity.TypeByWord).
 func RemoveSource(source string) string {
-	is := " WHERE source = " + QuoteLiteral(source) + ";"
-	return "DELETE FROM on_behalf_of" + is + " DELETE FROM on_behalf_of_cut" + is
+	name := QuoteLiteral(source)
+	is := " WHERE source = " + name + ";"
+	return "DELETE FROM on_behalf_of" + is + " DELETE FROM on_behalf_of_cut" + is + " DELETE FROM called_agent_by" + is +
+		" UPDATE identities SET type = '', source = '', declared_source = '' WHERE source = " + name + " AND declared_source = '" + undeclaredMark + "' || source;"
 }
 
-// RemoveUndeclared is the statements that remove all that files nothing declares
-// said of who acts for whom.
-const RemoveUndeclared = "DELETE FROM on_behalf_of WHERE undeclared; DELETE FROM on_behalf_of_cut WHERE undeclared;"
+// RemoveUndeclared is the same for all that files nothing declares said.
+const RemoveUndeclared = "DELETE FROM on_behalf_of WHERE undeclared; DELETE FROM on_behalf_of_cut WHERE undeclared; DELETE FROM called_agent_by WHERE undeclared;" +
+	" UPDATE identities SET type = '', source = '', declared_source = '' WHERE declared_source = '" + undeclaredMark + "' || source;"
 
 // UnloadedChainSources lists, in stream.Order, the sources with a chain in the
-// graph that no load has to come and replace: those with no load on record, and
-// every one that nothing declares, on record or not. Reading a file once puts it
+// graph, or with a word on who is an agent, that no load has to come and replace:
+// those with no load on record, and every one that nothing declares, on record or not. Reading a file once puts it
 // on record, and whoever dropped that file on the bus need not write it again. The
 // names are as whoever wrote them left them.
 func (s *PgStore) UnloadedChainSources(ctx context.Context) ([]model.Chain, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT o.source, bool_or(o.undeclared) FROM
-		   (SELECT source, undeclared FROM on_behalf_of UNION SELECT source, undeclared FROM on_behalf_of_cut) o
+		   (SELECT source, undeclared FROM on_behalf_of UNION SELECT source, undeclared FROM on_behalf_of_cut
+		    UNION SELECT source, undeclared FROM called_agent_by) o
 		 WHERE o.source <> '' GROUP BY o.source
 		 HAVING bool_or(o.undeclared) OR NOT EXISTS (SELECT 1 FROM source_loads l WHERE l.source = o.source)`)
 	if err != nil {
@@ -477,7 +738,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	// Retrieve all full identities (including NHIs and agents; delegation
 	// chains are loaded separately below)
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, type, source, owner, created, last_used, runtime, privileged, parent, attestation, shadow, declared_source, agent, passport
+		`SELECT id, type, source, owner, created, last_used, runtime, privileged, parent, attestation, shadow, declared_source
 		 FROM identities`)
 	if err != nil {
 		return nil, err
@@ -487,20 +748,38 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		var id model.Identity
 		var typStr, declared string
 		var createdVal, lastUsedVal sql.NullTime
-		if err := rows.Scan(&id.ID, &typStr, &id.Source, &id.Owner, &createdVal, &lastUsedVal, &id.Runtime, &id.Privileged, &id.Parent, &id.Attestation, &id.Shadow, &declared, &id.Agent, &id.Passport); err != nil {
+		if err := rows.Scan(&id.ID, &typStr, &id.Source, &id.Owner, &createdVal, &lastUsedVal, &id.Runtime, &id.Privileged, &id.Parent, &id.Attestation, &id.Shadow, &declared); err != nil {
 			return nil, err
 		}
-		id.Type, id.Undeclared = model.IdentityType(typStr), id.Source != declared
+		id.Type, id.Undeclared = model.IdentityType(typStr), leastWord(id.Source, declared)
 		if createdVal.Valid {
 			id.Created = createdVal.Time
 		}
 		if lastUsedVal.Valid {
 			id.LastUsed = lastUsedVal.Time
 		}
-		store.AddIdentity(id)
+		id.Privileged = id.Privileged || priv[id.ID]
+		store.identities[id.ID] = &id
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
+	}
+	words, err := calledAgentBy(ctx, tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for identityID, by := range words {
+		node := store.ensure(identityID)
+		node.CalledAgentBy = by
+		node.TypeByWord()
+	}
+	said, err := saidBy(ctx, tx, nil)
+	if err != nil {
+		return nil, err
+	}
+	for identityID, by := range said {
+		node := store.ensure(identityID)
+		node.SaidBy = by.of(*node)
 	}
 
 	// Retrieve every identity's delegation chains (agent-passport SPEC §5:
@@ -641,20 +920,20 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	}
 
 	// Further producers of an event that events.source already names one for.
-	alsoFrom := map[int64][]string{}
+	alsoFrom := map[int64][]producer{}
 	srcRows, err := tx.QueryContext(ctx,
-		`SELECT event_id, source FROM event_sources ORDER BY event_id, source`)
+		`SELECT event_id, source, proven FROM event_sources ORDER BY event_id, source`)
 	if err != nil {
 		return nil, err
 	}
 	defer srcRows.Close()
 	for srcRows.Next() {
 		var eventID int64
-		var source string
-		if err := srcRows.Scan(&eventID, &source); err != nil {
+		var from producer
+		if err := srcRows.Scan(&eventID, &from.source, &from.proven); err != nil {
 			return nil, err
 		}
-		alsoFrom[eventID] = append(alsoFrom[eventID], source)
+		alsoFrom[eventID] = append(alsoFrom[eventID], from)
 	}
 	if err := srcRows.Err(); err != nil {
 		return nil, err
@@ -662,7 +941,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 
 	// Retrieve all events and attach them, one per producer
 	evRows, err := tx.QueryContext(ctx,
-		`SELECT id, identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source
+		`SELECT id, identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source, proven
 		 FROM events `+eventsOrderBy)
 	if err != nil {
 		return nil, err
@@ -673,13 +952,13 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		var rowID int64
 		var typ string
 		if err := evRows.Scan(&rowID, &e.IdentityID, &e.Time, &typ, &e.Outcome,
-			&e.IP, &e.City, &e.Country, &e.Lat, &e.Lon, &e.Device, &e.Resource, &e.Severity, &e.Source); err != nil {
+			&e.IP, &e.City, &e.Country, &e.Lat, &e.Lon, &e.Device, &e.Resource, &e.Severity, &e.Source, &e.Proven); err != nil {
 			return nil, err
 		}
 		e.Type = model.EventType(typ)
 		store.AddEvent(e)
-		for _, source := range alsoFrom[rowID] {
-			e.Source = source
+		for _, from := range alsoFrom[rowID] {
+			e.Source, e.Proven = from.source, from.proven
 			store.AddEvent(e)
 		}
 	}

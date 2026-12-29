@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -115,13 +114,12 @@ func (d *ShadowAI) Detect(g graph.Reader) []model.Alert {
 		if id.IsNHI() {
 			sev = model.SeverityHigh
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("egress to external LLM API (%s)", strings.Join(sortedKeys(providers), ", ")).add(restsOnType(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    fmt.Sprintf("egress to external LLM API (%s)", strings.Join(sortedKeys(providers), ", ")),
-		})
+		}))
 	}
 	return alerts
 }

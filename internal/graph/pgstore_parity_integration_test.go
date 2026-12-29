@@ -10,6 +10,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"reflect"
@@ -129,6 +130,12 @@ func fill(t *testing.T, v reflect.Value, path string, seed int) {
 		v.Set(reflect.MakeSlice(v.Type(), 2, 2))
 		for i := 0; i < 2; i++ {
 			fill(t, v.Index(i), fmt.Sprintf("%s[%d]", path, i), seed+100*(i+1))
+		}
+	case reflect.Map:
+		// SaidBy is the one map, and only the fields it is kept for are its keys.
+		v.Set(reflect.MakeMap(v.Type()))
+		for _, key := range slices.Sorted(maps.Keys(fieldValues(model.Identity{}))) {
+			v.SetMapIndex(reflect.ValueOf(key), reflect.ValueOf(path+"."+key))
 		}
 	case reflect.String:
 		v.SetString(fmt.Sprintf("%s#%d", path, seed))
@@ -1055,8 +1062,8 @@ func ordersOf(n int) (out [][]int) {
 // identity to each order, and compares the stores after every load.
 func TestPgWhoseWordAnIdentityIsAsInMemory(t *testing.T) {
 	words := []model.Identity{
-		{Source: "mcp", Type: model.IdentityMCPServer, Shadow: true},
-		{Source: "passport", Type: model.IdentityAgent},
+		{Source: "mcp", Type: model.IdentityMCPServer, Shadow: true, Owner: "m", Runtime: "m"},
+		{Source: "passport", Type: model.IdentityAgent, Owner: "p", Attestation: "oidc"},
 		{Source: "tokenfuse"},
 		{Source: "wardryx", Type: model.IdentityAgent},
 		{Source: "000", Undeclared: true, Type: model.IdentityAgent},
@@ -1085,8 +1092,8 @@ func TestPgWhoseWordAnIdentityIsAsInMemory(t *testing.T) {
 		}
 	}
 	for _, id := range mem.Identities() {
-		if id.Type != model.IdentityMCPServer || id.Source != "mcp" || !id.Agent || !id.Passport {
-			t.Errorf("%s: %s by %s, passport %v", id.ID, id.Type, id.Source, id.Passport)
+		if id.Type != model.IdentityMCPServer || id.Source != "mcp" || len(id.CalledAgentBy) != 3 || !id.InPassport() || id.Owner != "p" || id.Runtime != "m" {
+			t.Errorf("%s: %s by %s, an agent by %v, owner %s, runtime %s", id.ID, id.Type, id.Source, id.CalledAgentBy, id.Owner, id.Runtime)
 		}
 	}
 }
@@ -1191,11 +1198,11 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 			if id.Undeclared {
 				said += " (least)"
 			}
-			if id.Agent {
-				said += " (agent)"
-			}
-			if id.Passport {
-				said += " (passport)"
+			for _, w := range id.CalledAgentBy {
+				said += " +" + w.Source
+				if w.Undeclared {
+					said += "?"
+				}
 			}
 			got = append(got, said)
 		}
@@ -1212,12 +1219,15 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 
 	openStore(t, dsn)
 	s = openStore(t, dsn) // a second start changes nothing
-	want("after the upgrade", "a: mcp_server by mcp", "b: agent by wardryx (least) (agent)", "c: agent by passport (agent) (passport)", "d: agent by wardryx (least) (agent)")
+	want("after the upgrade", "a: mcp_server by mcp", "b: agent by wardryx (least)", "c: agent by passport", "d: agent by wardryx (least)")
 	load("a", "wardryx", agent, false)
 	load("b", "mcp", server, false)
 	load("c", "agents", agent, false)
 	load("d", "wardryx", agent, false)
-	want("after each was loaded again", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)")
+	want("after each was loaded again", "a: mcp_server by mcp +wardryx", "b: mcp_server by mcp +wardryx", "c: agent by agents +agents +passport", "d: agent by wardryx +wardryx")
+	if n, err := s.UnownedWords(context.Background()); err != nil || n != 3 {
+		t.Errorf("%d identities with a word of no file, %v, want 3: a loader names the file", n, err)
+	}
 
 	if _, err := old.Exec(schema143); err != nil {
 		t.Fatalf("1.4.3 cannot start after a rollback: %v", err)
@@ -1226,11 +1236,145 @@ func TestPgWhoseWordAnIdentityIsAcrossReleases(t *testing.T) {
 	write("d", "agent", "aa") // would stay if it had the rank of a declared stream
 	write("e", "agent", "zz")
 	s = openStore(t, dsn)
-	want("after 1.4.3 loaded", "a: agent by tokenfuse (least) (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by aa (least) (agent)", "e: agent by zz (least) (agent)")
+	want("after 1.4.3 loaded", "a: agent by tokenfuse (least) +wardryx", "b: mcp_server by mcp +wardryx", "c: agent by agents +agents +passport", "d: agent by aa (least) +wardryx", "e: agent by zz (least)")
 	load("a", "mcp", server, false)
 	load("d", "wardryx", agent, false)
 	load("e", "zz", agent, true)
-	want("and forward again", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)", "e: agent by zz (least) (agent)")
+	want("and forward again", "a: mcp_server by mcp +tokenfuse +wardryx", "b: mcp_server by mcp +wardryx", "c: agent by agents +agents +passport", "d: agent by wardryx +aa +wardryx", "e: agent by zz (least) +zz?")
 	load("e", "zz", agent, false) // declared since
-	want("after a declaration", "a: mcp_server by mcp (agent)", "b: mcp_server by mcp (agent)", "c: agent by agents (agent) (passport)", "d: agent by wardryx (agent)", "e: agent by zz (agent)")
+	want("after a declaration", "a: mcp_server by mcp +tokenfuse +wardryx", "b: mcp_server by mcp +wardryx", "c: agent by agents +agents +passport", "d: agent by wardryx +aa +wardryx", "e: agent by zz +zz")
+}
+
+// TestPgWhoseWordAnOwnerIsAcrossReleases: 1.4.3 writes an owner and not whose word
+// it is, so the source on record from before says nothing about it.
+func TestPgWhoseWordAnOwnerIsAcrossReleases(t *testing.T) {
+	ctx := context.Background()
+	dsn := emptySchema(t)
+	old := openRaw(t, dsn)
+	if _, err := old.Exec(schema143); err != nil {
+		t.Fatal(err)
+	}
+	write := func(owner string) {
+		t.Helper()
+		if _, err := old.Exec(`INSERT INTO identities (id, owner, created) VALUES ('x', $1, '2020-01-01Z') ON CONFLICT (id) DO UPDATE SET owner = EXCLUDED.owner, created = EXCLUDED.created`, owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("old")
+	s := openStore(t, dsn)
+	load := func(source, owner string, created time.Time) {
+		t.Helper()
+		if err := s.IngestIdentities(ctx, []model.Identity{{ID: "x", Source: source, Type: model.IdentityAgent, Owner: owner, Created: created}}, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := func(when, owner, by, createdBy string) {
+		t.Helper()
+		id := snapshotIdentities(t, s)[0]
+		if id.Owner != owner || id.SaidBy[model.FieldOwner] != by || id.SaidBy[model.FieldCreated] != createdBy {
+			t.Errorf("%s: %q by %q, created by %q, want %q by %q and %q", when, id.Owner, id.SaidBy[model.FieldOwner], id.SaidBy[model.FieldCreated], owner, by, createdBy)
+		}
+	}
+	at := time.Date(2021, 1, 1, 0, 0, 0, 1500, time.UTC) // more than Postgres keeps
+	want("after the upgrade", "old", "", "")
+	load("passport", "p", time.Time{})
+	load("mcp", "m", at)
+	want("a Passport and an inventory", "p", "passport", "mcp")
+	load("mcp", "m", at)
+	want("the inventory again", "p", "passport", "mcp")
+
+	if _, err := old.Exec(schema143); err != nil {
+		t.Fatalf("1.4.3 cannot start after a rollback: %v", err)
+	}
+	write("rolled back")
+	s = openStore(t, dsn)
+	want("after 1.4.3 loaded", "rolled back", "", "")
+	load("mcp", "m", at)
+	want("whichever comes first now", "m", "mcp", "mcp")
+	load("passport", "p", time.Time{})
+	load("agents", "a", at)
+	want("and the Passport", "p", "passport", "agents")
+}
+
+// TestPgALoadOfThousandsIsSettledWhole: a load settles its identities a thousand at a
+// time, and each has its own word, owner and time whichever round it was in, also
+// where another source spoke first.
+func TestPgALoadOfThousandsIsSettledWhole(t *testing.T) {
+	s, mem := openStore(t, emptySchema(t)), New(nil)
+	for _, source := range []string{"mcp", "agents", "passport"} {
+		var ids []model.Identity
+		for i := range 2*attributeChunk + 7 {
+			id := model.Identity{ID: fmt.Sprintf("id%05d", i), Source: source, Type: model.IdentityAgent, Owner: fmt.Sprint(source, i)}
+			if source == "mcp" {
+				id.Type = model.IdentityMCPServer
+			}
+			if i%2 == 0 {
+				id.Created = time.Unix(int64(i+1), 0).UTC()
+			}
+			if source == "passport" && i%3 != 0 {
+				id.Owner = ""
+			}
+			ids = append(ids, id)
+		}
+		if err := s.IngestIdentities(context.Background(), ids, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+		mem.AddLoad(ids, Lists{})
+		got, want := snapshotIdentities(t, s), comparable(mem)
+		if len(got) != len(want) {
+			t.Fatalf("after %s: %d identities, want %d", source, len(got), len(want))
+		}
+		for i := range got {
+			if !reflect.DeepEqual(got[i], want[i]) {
+				t.Fatalf("after %s: Postgres %+v, in memory %+v", source, got[i], want[i])
+			}
+		}
+	}
+}
+
+// TestPgAProvenEventAsInMemory: that a credential was checked is kept for each
+// producer, by the copy that says so, whatever was loaded first, and it does not
+// make a second event of the same one.
+func TestPgAProvenEventAsInMemory(t *testing.T) {
+	event := func(source string, proven bool) model.Event {
+		return model.Event{Type: "t", Source: source, Proven: proven, Time: time.Unix(1, 0).UTC()}
+	}
+	copies := []model.Event{event("", false), event("wardryx", false), event("wardryx", true), event("scopyx", false), event("scopyx", true), event("keyryx", false)}
+	orders := ordersOf(len(copies)) // an identity to each
+	s, mem := testDB(t), New(nil)
+	for step := range copies {
+		var load []model.Event
+		for i, order := range orders {
+			e := copies[order[step]]
+			e.IdentityID = fmt.Sprintf("id%03d", i)
+			load = append(load, e)
+			mem.AddEvent(e)
+		}
+		if err := s.Ingest(context.Background(), load, nil); err != nil {
+			t.Fatal(err)
+		}
+		mem.Identities() // a reader in between
+	}
+	for name, g := range map[string]Reader{"Postgres": mustSnapshot(t, s), "in memory": mem} {
+		for i, id := range g.Identities() {
+			got := map[string]int{}
+			for _, e := range id.Events {
+				if e.Source != "" {
+					got[fmt.Sprint(e.Source, " ", e.Proven)]++
+				}
+			}
+			if want := map[string]int{"keyryx false": 1, "wardryx true": 1, "scopyx true": 1}; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, loaded as %v: %v, want %v", name, orders[i], got, want)
+			}
+		}
+	}
+}
+
+func mustSnapshot(t *testing.T, s *PgStore) Reader {
+	t.Helper()
+	g, err := s.Snapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
 }

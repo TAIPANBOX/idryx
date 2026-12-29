@@ -484,20 +484,12 @@ func TestEveryAGrownFigureIsTheSameFinding(t *testing.T) {
 	if len(a) != 1 || !slices.Equal(a, b) {
 		t.Errorf("beaconing fingerprints = %q then %q, want one and the same", a, b)
 	}
-	for _, pair := range [][2]string{
-		{"NHI stale: last used 91d ago", "NHI stale: last used 92d ago"},
-		{"3 DLP-blocked action(s) within 720h0m0s", "9 DLP-blocked action(s) within 720h0m0s"},
-		{"used across 3 IPs, 2 countries, 2 devices", "used across 30 IPs, 4 countries, 9 devices"},
-		{"spend: budget_exhausted=2; 5 incidents", "spend: budget_exhausted=7; 12 incidents"},
-		{"(4 destination(s), e.g. 10.0.0.1)", "(9 destination(s), e.g. 10.0.0.2)"},
-		{"observed 2 time(s)", "observed 40 time(s)"},
-		{"(3 refusal(s) of 8 journal event(s)) reached 1 public destination(s)", "(4 refusal(s) of 9 journal event(s)) reached 2 public destination(s)"},
-	} {
-		x := fingerprint(model.Alert{Detector: "d", IdentityID: "i", Summary: pair[0]})
-		y := fingerprint(model.Alert{Detector: "d", IdentityID: "i", Summary: pair[1]})
-		if x != y {
-			t.Errorf("%q and %q are two findings, want one", pair[0], pair[1])
-		}
+	// What moves in the summary of every other detector is held where it is
+	// written: TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs.
+	x := model.Alert{Detector: "d", IdentityID: "i", Summary: "3 things", Same: "# things"}
+	y := model.Alert{Detector: "d", IdentityID: "i", Summary: "9 things", Same: "# things"}
+	if fingerprint(x) != fingerprint(y) {
+		t.Errorf("%q and %q are two findings, want one", x.Summary, y.Summary)
 	}
 }
 
@@ -517,6 +509,13 @@ func TestEveryDifferentFindingsStayApart(t *testing.T) {
 		if fingerprint(base) == fingerprint(other) {
 			t.Errorf("findings that differ by %s have one fingerprint", name)
 		}
+	}
+	// A name from the bus may read like a count.
+	named := func(admin string) model.Alert {
+		return model.Alert{Detector: "excessive_agency", IdentityID: "a", Summary: "agent reaches admin via " + admin}
+	}
+	if fingerprint(named("role=1 (e.g. x)")) == fingerprint(named("role=2 (e.g. y)")) {
+		t.Error("two admins with figures in their names make one finding")
 	}
 	later := model.Alert{Detector: "stale_nhi", IdentityID: "a", Summary: "s", Time: at.Add(time.Hour)}
 	if fingerprint(later) != fingerprint(model.Alert{Detector: "stale_nhi", IdentityID: "a", Summary: "s", Time: at}) {

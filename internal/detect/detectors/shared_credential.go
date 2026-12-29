@@ -1,8 +1,6 @@
 package detectors
 
 import (
-	"fmt"
-
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
@@ -46,15 +44,14 @@ func (d *SharedCredential) Detect(g graph.Reader) []model.Alert {
 
 		// Flag if used across multiple origins (threshold > 2 distinct values)
 		if len(ips) > 2 || len(countries) > 2 || len(devices) > 2 {
-			summary := fmt.Sprintf("NHI credential sharing/leakage: used across %d IPs, %d countries, %d devices",
-				len(ips), len(countries), len(devices))
-			alerts = append(alerts, model.Alert{
+			summary := say("NHI credential sharing/leakage: used across %d IPs, %d countries, %d devices",
+				grown{len(ips)}, members{len(countries), sortedKeys(countries)}, members{len(devices), sortedKeys(devices)}).add(restsOnType(id))
+			alerts = append(alerts, summary.on(model.Alert{
 				Detector:   d.Name(),
 				IdentityID: id.ID,
 				Severity:   model.SeverityHigh,
 				Time:       now(),
-				Summary:    summary,
-			})
+			}))
 		}
 	}
 	return alerts

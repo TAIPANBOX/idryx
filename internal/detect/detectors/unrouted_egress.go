@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"net"
 	"net/netip"
 	"sort"
@@ -177,45 +176,42 @@ func (d *UnroutedEgress) Detect(g graph.Reader) []model.Alert {
 		gv := governed[agent]
 		node, seen := claimed[agent]
 		if !seen {
-			alerts = append(alerts, model.Alert{
+			alerts = append(alerts, say("%s is governed by the web-egress plane (%d journal event(s)) and was not judged: no connection the sensor observed carries its claim, so either nothing runs the sensor where it runs, or its process does not declare AGENT_PASSPORT_ID",
+				agent, grown{gv.events}).on(model.Alert{
 				Detector:   d.Name(),
 				IdentityID: agent,
 				Severity:   model.SeverityInfo,
 				Time:       now(),
-				Summary: fmt.Sprintf("%s is governed by the web-egress plane (%d journal event(s)) and was not judged: no connection the sensor observed carries its claim, so either nothing runs the sensor where it runs, or its process does not declare AGENT_PASSPORT_ID",
-					agent, gv.events),
-			})
+			}))
 			continue
 		}
 
 		sp := splitEgress(node)
 		if len(sp.public) == 0 {
-			alerts = append(alerts, model.Alert{
+			alerts = append(alerts, say("a process claiming to be %s is governed by the web-egress plane (%d journal event(s)) and no unrouted public egress was found%s",
+				agent, grown{gv.events}, notJudged(sp)).on(model.Alert{
 				Detector:   d.Name(),
 				IdentityID: node.ID,
 				Severity:   model.SeverityInfo,
 				Time:       now(),
-				Summary: fmt.Sprintf("a process claiming to be %s is governed by the web-egress plane (%d journal event(s)) and no unrouted public egress was found%s",
-					agent, gv.events, notJudged(sp)),
-			})
+			}))
 			continue
 		}
 
 		sev := model.SeverityMedium
-		summary := fmt.Sprintf("a process claiming to be %s reached %d public destination(s) directly (e.g. %s) while that agent's web egress is governed by the plane (%d journal event(s)): a governed fetch is performed by the enforcement point's own process, so these connections never passed it. Either the agent fetches outside its plane, or something else is using its name",
-			agent, len(sp.public), sp.public[0], gv.events)
+		summary := say("a process claiming to be %s reached %d public destination(s) directly (e.g. %s) while that agent's web egress is governed by the plane (%d journal event(s)): a governed fetch is performed by the enforcement point's own process, so these connections never passed it. Either the agent fetches outside its plane, or something else is using its name",
+			agent, grown{len(sp.public)}, grown{sp.public[0]}, grown{gv.events})
 		if gv.refused > 0 {
 			sev = model.SeverityHigh
-			summary = fmt.Sprintf("a process claiming to be %s was refused by the web-egress plane (%d refusal(s) of %d journal event(s)) and reached %d public destination(s) directly (e.g. %s): connections that never passed the enforcement point that had already said no to this agent",
-				agent, gv.refused, gv.events, len(sp.public), sp.public[0])
+			summary = say("a process claiming to be %s was refused by the web-egress plane (%d refusal(s) of %d journal event(s)) and reached %d public destination(s) directly (e.g. %s): connections that never passed the enforcement point that had already said no to this agent",
+				agent, grown{gv.refused}, grown{gv.events}, grown{len(sp.public)}, grown{sp.public[0]})
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, summary.add(notJudged(sp)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: node.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    summary + notJudged(sp),
-		})
+		}))
 	}
 
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].IdentityID < alerts[j].IdentityID })
@@ -226,18 +222,15 @@ func (d *UnroutedEgress) Detect(g graph.Reader) []model.Alert {
 // Rendered into every finding, positive and informational alike: a detector
 // that reports what it looked at and stays quiet about what it skipped is one
 // whose clean answer cannot be read.
-func notJudged(sp split) string {
-	var parts []string
+func notJudged(sp split) text {
+	var out text
 	if sp.private > 0 {
-		parts = append(parts, fmt.Sprintf("%d connection(s) to private, loopback or carrier-NAT ranges not judged (the plane's own address rules refuse those ranges, so they were never its to decide)", sp.private))
+		out = out.add(say("; %d connection(s) to private, loopback or carrier-NAT ranges not judged (the plane's own address rules refuse those ranges, so they were never its to decide)", grown{sp.private}))
 	}
 	if sp.llm > 0 {
-		parts = append(parts, fmt.Sprintf("%d connection(s) to model APIs left to the shadow-AI detectors, which own that traffic", sp.llm))
+		out = out.add(say("; %d connection(s) to model APIs left to the shadow-AI detectors, which own that traffic", grown{sp.llm}))
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return "; " + strings.Join(parts, "; ")
+	return out
 }
 
 // splitEgress sorts one claimed identity's observed egress into the three

@@ -94,3 +94,15 @@ Feature: detect can run again on an interval, in one process
     When the pass is left
     Then that line is finished and no other begins
   # @test:TestEveryAnAbandonedPassWritesNoFurtherLine
+
+  Scenario: a name that reads like a count is a name
+    Given two findings that differ only in a name with a figure in it
+    When both are found by one run
+    Then each is delivered
+  # @test:TestANameThatReadsLikeAFigureIsAName
+
+  Scenario: one more member of a set the summary only counts is news
+    Given an agent that reaches more admins than a summary names
+    When it reaches one more, or another in place of one that is not named
+    Then the finding is delivered again
+  # @test:TestAnotherMemberOfWhatWasFoundIsAnotherFinding

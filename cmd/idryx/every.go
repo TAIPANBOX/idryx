@@ -12,7 +12,6 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
-	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -121,33 +120,22 @@ var eventTimed = map[string]bool{
 	"new_device":        true,
 }
 
-// grownFigures matches the parts of a summary that move while the finding stays
-// the same one: how many, how long ago, how often, and the example picked from
-// what was counted. It is a list of the phrases the detectors write, not every
-// number: a phrase missing from it makes a finding be delivered again, and a
-// pattern too wide would keep a new one from being delivered at all.
-var grownFigures = regexp.MustCompile(`\b\d+d ago\b` +
-	`|\b\d+ (connections|connection\(s\)|destination\(s\)|public destination\(s\)|journal event\(s\)|refusal\(s\)|time\(s\)|DLP-blocked|taint-tracked|MCP config|incidents|IPs|countries|devices)` +
-	`|every [0-9a-zµ.]+, varying by \d+%` +
-	`|\(\d+ destination\(s\), e\.g\. [^)]*\)` +
-	`|\(e\.g\. [^)]*\)` +
-	`|\b[a-z_]+=\d+`)
-
-// fingerprint is what makes two findings, of two passes, the same finding.
+// fingerprint is what makes two findings, of two passes, the same finding. The
+// figures that move are left out by the detector that wrote them
+// (model.Alert.Same), and not by what the summary looks like: it repeats names from
+// the bus, and one that reads like a figure would hide the next finding.
 // The severity is not part of it: the ledger holds that beside it.
 func fingerprint(a model.Alert) string {
-	f := a.Detector + "\x00" + a.IdentityID + "\x00" + grownFigures.ReplaceAllStringFunc(a.Summary, func(m string) string {
-		// The words stay, so two phrases never fold into one.
-		return figure.ReplaceAllString(m, "#")
-	})
+	what := a.Same
+	if what == "" {
+		what = a.Summary
+	}
+	f := a.Detector + "\x00" + a.IdentityID + "\x00" + what
 	if eventTimed[a.Detector] {
 		f += "\x00" + a.Time.UTC().Format(time.RFC3339Nano)
 	}
 	return f
 }
-
-// figure is what is blanked inside a matched phrase: the number, or the example.
-var figure = regexp.MustCompile(`e\.g\. [^)]*|every [0-9a-zµ.]+|\d+`)
 
 // ledger is what one sink holds of the last pass: each finding delivered to it
 // and the severity it had. Only the last pass is kept, so a finding that went

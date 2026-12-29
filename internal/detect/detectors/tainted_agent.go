@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -69,15 +68,13 @@ func (d *TaintedAgent) Detect(g graph.Reader) []model.Alert {
 			sev = model.SeverityCritical
 		}
 
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("%d taint-tracked action(s) blocked within %s (blocked injection/exfiltration attempt)",
+			grown{count}, taintBlockWindow).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary: fmt.Sprintf(
-				"%d taint-tracked action(s) blocked within %s (blocked injection/exfiltration attempt)",
-				count, taintBlockWindow),
-		})
+		}))
 	}
 	return alerts
 }

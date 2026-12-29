@@ -1,8 +1,6 @@
 package detectors
 
 import (
-	"fmt"
-
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
@@ -34,13 +32,12 @@ func (d *AttestationMissing) Detect(g graph.Reader) []model.Alert {
 		if id.Attestation != "" && id.Attestation != "none" {
 			continue
 		}
-		alerts = append(alerts, model.Alert{
+		alerts = append(alerts, say("privileged agent has no attestation on record (attestation=%s)", attestationLabel(id.Attestation)).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   model.SeverityHigh,
 			Time:       now(),
-			Summary:    fmt.Sprintf("privileged agent has no attestation on record (attestation=%s)", attestationLabel(id.Attestation)),
-		})
+		}))
 	}
 	return alerts
 }

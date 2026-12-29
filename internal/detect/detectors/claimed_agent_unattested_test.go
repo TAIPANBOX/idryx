@@ -88,18 +88,24 @@ func TestAPrivilegedAgentInThatPositionIsHigh(t *testing.T) {
 	}
 }
 
-// Something other than the process itself has spoken about this agent. That is
-// NOT proof the declared method was exercised, and it is enough: the name is
-// carried by more than a self-declaration.
-func TestAnAgentSomeProducerHasSpokenAboutIsSilent(t *testing.T) {
+// A plane checked a credential of this agent. That is NOT proof the declared method
+// was exercised, and it is enough: the name is carried by more than a
+// self-declaration. An event without such a check is a name in somebody's line, and
+// the finding says that there are such events.
+func TestAnAgentIsSilentOnceAPlaneHasCheckedItsCredential(t *testing.T) {
 	withFixedNow(t)
+	const agent = "agent://acme.example/planner"
 	g := graph.New(nil)
-	declaredAgent(g, "agent://acme.example/planner", "spiffe-svid", false)
-	busEvidence(g, "agent://acme.example/planner") // the established node carries an event
-	sensorSawClaim(g, "agent://acme.example/planner", 2)
+	declaredAgent(g, agent, "spiffe-svid", false)
+	busEvidence(g, agent)
+	sensorSawClaim(g, agent, 2)
 
+	if got := NewClaimedAgentUnattested().Detect(g); len(got) != 1 || !strings.Contains(got[0].Summary, "none of the events in its name in this graph records a check of its credential") {
+		t.Errorf("an event nobody checked anything for: %+v, want a finding that says so", got)
+	}
+	g.AddEvent(model.Event{IdentityID: agent, Type: "policy_allow", Source: "wardryx", Time: fixedNow(), Proven: true})
 	if got := NewClaimedAgentUnattested().Detect(g); len(got) != 0 {
-		t.Errorf("want silence when a producer has established this agent, got %d: %+v", len(got), got)
+		t.Errorf("want silence once a plane has checked a credential, got %d: %+v", len(got), got)
 	}
 }
 
