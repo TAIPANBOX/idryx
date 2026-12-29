@@ -76,10 +76,10 @@ func TestRiskOverPostgresGoesByTheLatestLoadOfEachFile(t *testing.T) {
 	want("as loaded", "calm baseline ")
 
 	// The graph keeps what an earlier load said of calm. The inventory that no
-	// longer lists it has not seen it.
+	// longer lists it has not seen it. Its Passport still does.
 	write(e.agents, `{"agents":[{"id":"`+td+`other","owner":"team","runtime":"k8s"}]}`)
 	loadOne(t, dsn, "agents", e.agents)
-	want("the inventory lists another", "calm unknown not_observed:registry")
+	want("the inventory lists another", "calm unknown not_observed:permissions")
 	// The passport still describes it, and permissions have no word left.
 	write(e.agents, `{"agents":[]}`)
 	loadOne(t, dsn, "agents", e.agents)
