@@ -874,7 +874,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 125 named mutants with invariant 22's, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 137 named mutants with invariant 22's, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -920,23 +920,34 @@ an absent invariant.
     on the bus can add to what is reached and take nothing another file or source
     said away.
 
-    **A bound is heard of.** A bus line whose `on_behalf_of` has more than 32
-    entries (agent-passport SPEC 5.1) is refused whole and counted with the lines
-    not read. `model.MaxChains` (64) bounds the distinct chains kept for one agent
-    from one file, so a flood in one file cannot push out what another says. The
-    load names the agents that hit it, the mark is stored, and
-    `excessive_agency`, `runaway_agent`, the Agent-BOM and `/api/delegation` say
-    that the picture is incomplete: an agent past the bound is a finding even when
-    no admin is reached.
+    **A chain that is not taken is heard of, and costs nothing but itself.** A
+    chain longer than 32 entries (agent-passport SPEC 5.1) is not taken, whole or
+    in part, since a part would pass for the whole; neither is one past
+    `model.MaxChains` (64) distinct ones for one agent in one file. The line it
+    came on stands, with the agent and the event: dropping it would let whoever
+    can make a chain long hide what an agent did. In place of the chain the
+    identity gets a mark (`model.Chain.Cut`, in Postgres the table
+    `on_behalf_of_cut`), per file, so a flood in one cannot push out what another
+    says. It goes by the rule above: only the same file, naming somebody for that
+    agent again, replaces it. The load counts such lines and names the agents.
+    `excessive_agency` fires for the agent and for whoever reaches it even when no
+    admin is reached; `runaway_agent` counts what was not read as the worst it
+    could be; the Agent-BOM, the API and the dashboard say it. **Anything added
+    here that skips, refuses or stops counting on something a producer or an agent
+    controls has to end in more suspicion or in this mark, never in silence.**
 
     **A finding names its sources**, for each admin those of every way there. It
     is not the smallest set that has to be believed: where two sources each lead
-    there alone it names both. Admins the inventories alone lead to come first,
-    then the others, eight in all, with a count of each kind left out: a producer
-    can name as many admins as it likes. A source on the bus is named by whoever
-    creates the file, so `model.Chain.Named` quotes every name that is not a plain
-    one, with what is not ASCII escaped, and marks a stream nothing declares.
-    Print a source with it and in no other way.
+    there alone it names both. **There is one order of sources**, `stream.Order`:
+    the inventories, then the declared streams, then the files nothing declares.
+    The finding, the rotation advice, both API documents and the dashboard (which
+    draws the API's) use it, so what is left out of a list falls off the end
+    anybody can write to. Admins stand by the same ranks, eight in all, with a
+    count of each kind left out; the rotation advice repeats every principal an
+    inventory names, whatever their number. A source on the bus is named by
+    whoever creates the file, so `model.Chain.Named` quotes every name that is not
+    a plain one, with what is not ASCII escaped, and marks a stream nothing
+    declares. Print a source with it and in no other way.
 
     **A chain nothing will replace** is reported by `idryx load` with the
     statement that removes it. A chain whose file is not recorded (every one an
@@ -967,9 +978,11 @@ an absent invariant.
     `TestAFloodDoesNotSilenceTheFinding`,
     `TestTheSourceThatRaisedTheSeverityIsNamed` (`internal/detect/detectors`),
     `TestEveryChainOfEveryFileIsRead`,
-    `TestALineWithTooLongAChainIsRefusedAndCounted` (`internal/ingest/tokenfuse`),
+    `TestATooLongChainCostsTheChainAndNothingElse` (`internal/ingest/tokenfuse`),
     `TestASourceNameCannotPassForAnother` (`internal/model`),
-    `TestAnotherFileOfTheSameSourceHidesNothing` (`cmd/idryx`),
+    `TestAnotherFileOfTheSameSourceHidesNothing`,
+    `TestALongChainHidesNeitherTheAgentNorWhatItDid` (`cmd/idryx`),
+    `TestSourcesStandInOneOrderEverywhere`, `TestTheAPISaysThatAChainWasLeftOut`,
     `TestDelegationIsTheDetectorsWalk`, `TestIdentitiesKeepOneListAndAddEachSources`,
     `TestASourceIsSaidInOneFormAndCannotPassForAnother` (`internal/server`), and
     with a database `TestPgEveryChainOfEveryFileAsInMemory`,
@@ -980,7 +993,7 @@ an absent invariant.
     `TestLoadSaysWhichChainsNobodyOwns`,
     `TestLoadListsTheChainSourcesWithNoLoadOnRecord`,
     `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57, M66 to M89
-    and M91 to M125 of `scripts/postgres-parity-mutants.sh`; scenarios:
+    and M91 to M137 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/each-source-keeps-its-own-chain.feature`)*
 
 ## Decisions that have no gate yet

@@ -1,12 +1,14 @@
 package detectors
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
+	"github.com/TAIPANBOX/agent-stack-go/v2/chain"
+
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
@@ -46,11 +48,11 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 			continue
 		}
 		reach := delegations.From(id.ID)
-		listed, others := reach.Admins()
+		admins := reach.Admins()
 		missing := reach.Incomplete()
 		alert := model.Alert{Detector: d.Name(), IdentityID: id.ID, Severity: model.SeverityHigh, Time: now()}
 		switch {
-		case len(listed)+len(others) > 0:
+		case len(slices.Concat(admins[:]...)) > 0:
 			depth, by := reach.AdminDepth()
 			// Privilege reached through multiple hops is easy to miss and harder
 			// to reason about, and so is a depth that is only known to be at
@@ -58,14 +60,14 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 			if depth > 1 || len(missing) > 0 {
 				alert.Severity = model.SeverityCritical
 			}
-			alert.Summary = adminSummary(reach, listed, others, depth, by)
+			alert.Summary = adminSummary(reach, admins, depth, by)
 			if len(missing) > 0 {
-				alert.Summary += "; this is INCOMPLETE: " + tooMany(missing)
+				alert.Summary += "; this is INCOMPLETE: " + leftOut(missing)
 			}
 		case len(missing) > 0:
-			// Silence here would let whoever writes enough chains hide the one
-			// that leads to an admin.
-			alert.Summary = "agent may reach admin through delegation, which cannot be ruled out: " + tooMany(missing)
+			// Silence here would let whoever writes enough chains, or one long
+			// enough, hide the one that leads to an admin.
+			alert.Summary = "agent may reach admin through delegation, which cannot be ruled out: " + leftOut(missing)
 		default:
 			continue
 		}
@@ -74,26 +76,28 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 	return alerts
 }
 
-// tooMany says whose chains were not all kept.
-func tooMany(sources []string) string {
-	return fmt.Sprintf("more than %d distinct delegation chains in one file, the rest not read, named by %s", model.MaxChains, namedBy(sources))
+// leftOut says whose chains were not all taken.
+func leftOut(sources []string) string {
+	return fmt.Sprintf("a delegation chain was not read (longer than %d, or one more than %d in a file), named by %s", chain.MaxDepth, model.MaxChains, namedBy(sources))
 }
 
 // maxAdminsNamed bounds how many admin principals one finding spells out.
 const maxAdminsNamed = 8
 
-// adminSummary names the admin principals an agent reaches, nearest first, each
-// with the sources of every way to it. Those the inventories lead to come first:
-// a producer on the bus can name as many as it likes, and must not push out the
-// one an inventory declares. What is not spelled out is counted by kind.
-func adminSummary(reach graph.Reach, listed, others []string, depth int, deepBy []string) string {
+// adminSummary names the admin principals an agent reaches, by whose word it takes
+// (graph.Reach.Admins), each with the sources of every way to it. Those the
+// inventories lead to come first: a producer on the bus can name as many as it
+// likes, and must not push out the one an inventory declares. What is not spelled
+// out is counted by kind.
+func adminSummary(reach graph.Reach, admins [stream.Undeclared + 1][]string, depth int, deepBy []string) string {
 	var b strings.Builder
-	for i, admin := range slices.Concat(listed, others) {
+	all, listed := slices.Concat(admins[:]...), len(admins[stream.Inventory])
+	for i, admin := range all {
 		if i == maxAdminsNamed {
-			if n := len(listed) - i; n > 0 {
+			if n := listed - i; n > 0 {
 				fmt.Fprintf(&b, "; +%d more by an inventory", n)
 			}
-			if n := min(len(others), len(listed)+len(others)-i); n > 0 {
+			if n := len(all) - max(listed, i); n > 0 {
 				fmt.Fprintf(&b, "; +%d more on the word of the bus", n)
 			}
 			break
@@ -121,12 +125,9 @@ func adminSummary(reach graph.Reach, listed, others []string, depth int, deepBy 
 // create a file on the bus can add to it.
 const maxSourcesNamed = 8
 
-// namedBy lists sources for a summary, those of a declared stream first.
-func namedBy(sources []string) string {
-	names := slices.Clone(sources)
-	slices.SortStableFunc(names, func(a, b string) int {
-		return cmp.Compare(strings.Count(a, " "), strings.Count(b, " "))
-	})
+// namedBy lists sources for a summary. They come in stream.Order, so the ones
+// left out are those of the least known files.
+func namedBy(names []string) string {
 	more := ""
 	if n := len(names) - maxSourcesNamed; n > 0 {
 		names, more = names[:maxSourcesNamed], fmt.Sprintf(" +%d more", n)

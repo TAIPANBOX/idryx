@@ -229,7 +229,7 @@ var chainPersistence = map[string]persistence{
 	"Source":     {Table: "on_behalf_of", Column: "source"},
 	"Stream":     {Table: "on_behalf_of", Column: "stream"},
 	"Undeclared": {Table: "on_behalf_of", Column: "undeclared"},
-	"Cut":        {Table: "on_behalf_of", Column: "cut"},
+	"Cut":        {Table: "on_behalf_of_cut", Column: "stream"},
 	"Principals": {Table: "on_behalf_of", Column: "principal"},
 }
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -719,31 +720,51 @@ func TestEveryChainOfEveryFileIsRead(t *testing.T) {
 	}
 }
 
-// TestALineWithTooLongAChainIsRefusedAndCounted: SPEC 5.1 allows 32 entries.
-func TestALineWithTooLongAChainIsRefusedAndCounted(t *testing.T) {
+// TestATooLongChainCostsTheChainAndNothingElse: SPEC 5.1 allows 32 entries.
+// Whoever can make a chain longer must not be able to hide the agent and what it
+// did with it: the line counts, and the agent's delegation is incomplete.
+func TestATooLongChainCostsTheChainAndNothingElse(t *testing.T) {
 	line := func(agent string, n int) string {
-		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"` + agent +
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"budget_exhausted","severity":"high","agent_id":"` + agent +
 			`","on_behalf_of":["user://ann"` + strings.Repeat(`,"agent://x/a"`, n-1) + `]}` + "\n"
 	}
-	ids, events, rep := Parse([]byte(line("agent://x/at", 32) + line("agent://x/past", 33)))
-	if len(events) != 1 || events[0].IdentityID != "agent://x/at" || len(ids) != 2 || rep.TooLong != 1 || rep.Files[0].Refused != 1 {
-		t.Errorf("%d identities, %d events, %d too long, %d refused, want the first line alone and 1 and 1", len(ids), len(events), rep.TooLong, rep.Files[0].Refused)
+	ids, events, rep := Parse([]byte(line("agent://x/at", 32) + line("agent://x/p\u0430st", 33)))
+	if len(events) != 2 || events[1].IdentityID != "agent://x/p\u0430st" || events[1].Type != model.EventBudgetExhausted || events[1].Severity != "high" {
+		t.Fatalf("events %+v, want both lines whole", events)
 	}
-	if got := StderrSummary(rep); !strings.Contains(got, "1 line(s) NOT ingested: their on_behalf_of has more than 32 entries") {
-		t.Errorf("the report says %q", got)
+	past := slices.IndexFunc(ids, func(id model.Identity) bool { return id.ID == "agent://x/p\u0430st" })
+	if past < 0 || ids[past].Type != model.IdentityAgent || !reflect.DeepEqual(ids[past].OnBehalfOf, []model.Chain{{Source: "tokenfuse", Cut: true}}) {
+		t.Errorf("%+v, want the agent, with no part of the chain and the mark that one was left out", ids)
+	}
+	if at := ids[0]; len(at.OnBehalfOf) != 1 || at.OnBehalfOf[0].Cut || len(at.OnBehalfOf[0].Principals) != 32 {
+		t.Errorf("a chain of 32: %+v, want it whole", at.OnBehalfOf)
+	}
+	if rep.TooLong != 1 || rep.Files[0].Refused != 0 {
+		t.Errorf("%d too long and %d refused, want 1 and 0", rep.TooLong, rep.Files[0].Refused)
+	}
+	got := StderrSummary(rep)
+	for _, want := range []string{"1 line(s) with an on_behalf_of of more than 32 entries", `1 agent(s) whose delegation is INCOMPLETE`, `"agent://x/p\u0430st"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the report says %q, want %q in it", got, want)
+		}
 	}
 }
 
 func TestAFloodOfChainsIsReported(t *testing.T) {
 	var b strings.Builder
-	for i := 0; i <= model.MaxChains; i++ {
-		fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"agent://x/bot","on_behalf_of":["user://u%d"]}`+"\n", i)
+	for agent := 0; agent < maxNamed+3; agent++ {
+		for i := 0; i <= model.MaxChains; i++ {
+			fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"agent://x/bot%02d","on_behalf_of":["user://u%d"]}`+"\n", agent, i)
+		}
 	}
-	ids, _, rep := Parse([]byte(b.String()))
-	if len(ids[0].OnBehalfOf) != model.MaxChains || !reflect.DeepEqual(rep.Cut, []string{"agent://x/bot"}) {
-		t.Errorf("%d chains kept, cut %v, want %d and the agent", len(ids[0].OnBehalfOf), rep.Cut, model.MaxChains)
+	ids, events, rep := Parse([]byte(b.String()))
+	if chains := ids[0].OnBehalfOf; len(chains) != model.MaxChains+1 || !chains[0].Cut || chains[1].Cut {
+		t.Errorf("%d chains and marks, want %d and one mark", len(ids[0].OnBehalfOf), model.MaxChains)
 	}
-	if got := StderrSummary(rep); !strings.Contains(got, `1 agent(s) with more than 64 distinct delegation chains in one file, the rest NOT kept, so what they reach is incomplete: "agent://x/bot"`) {
+	if want := (maxNamed + 3) * (model.MaxChains + 1); len(rep.Cut) != maxNamed+3 || len(events) != want {
+		t.Errorf("%d agents and %d events, want %d and %d", len(rep.Cut), len(events), maxNamed+3, want)
+	}
+	if got := StderrSummary(rep); !strings.Contains(got, fmt.Sprintf(`%d agent(s) whose delegation is INCOMPLETE`, maxNamed+3)) || !strings.Contains(got, `"agent://x/bot00"`) || !strings.Contains(got, " +3 more") {
 		t.Errorf("the report says %q", got)
 	}
 }

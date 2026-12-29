@@ -1369,8 +1369,8 @@ func reportStaleChains(store *graph.PgStore) error {
 			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains and no load on record\n", len(sources)-i)
 			break
 		}
-		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and no load of it is on record. If it is not one of yours, remove them: DELETE FROM on_behalf_of WHERE source = %s;\n",
-			model.Chain{Source: source}.Named(), graph.QuoteLiteral(source))
+		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and no load of it is on record. If it is not one of yours, remove them: %s\n",
+			model.Chain{Source: source}.Named(), graph.RemoveSource(source))
 	}
 	return nil
 }

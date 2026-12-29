@@ -1,6 +1,7 @@
 package graph
 
 import (
+	"cmp"
 	"slices"
 
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
@@ -22,9 +23,8 @@ import (
 // It ends on any input: an identity is expanded once, whatever cycles the
 // sources make between them. The walk has no limit of its own, because a limit
 // would drop principals in silence. The limits are at the door and are heard of:
-// a line whose chain is longer than SPEC 5.1 allows is refused and counted, and
-// model.MaxChains bounds the chains of one file, which marks what is kept as
-// incomplete (Reach.Incomplete).
+// a chain longer than SPEC 5.1 allows is not taken, nor one past model.MaxChains
+// of one file, and either marks the identity as incomplete (Reach.Incomplete).
 
 // Delegations is the delegation graph of a set of identities, built once and
 // then asked about any number of them. It is not safe for concurrent use.
@@ -33,14 +33,16 @@ type Delegations struct {
 	nodes []*model.Identity // nil for a principal that is not an identity
 	num   map[string]int32
 
-	labels []string // model.Chain.Named of a chain, one entry per distinct one
-	listed []bool   // whether the label is an inventory's
+	labels []string      // model.Chain.Named of a chain, one entry per distinct one
+	words  []model.Chain // a chain of each, without its principals
+	ranks  []int         // stream.Rank of it
+	worst  int           // the last rank there is
 
 	out   [][]edge  // identity -> every principal its chains name, in walk order
 	in    [][]edge  // the same, turned round
 	hops  [][]hop   // identity -> its chains, entry by entry
 	by    [][]int32 // identity -> the labels of its chains
-	cut   [][]int32 // the same, of those that are incomplete
+	cut   [][]int32 // the labels of the marks that a chain was left out
 	admin []bool    // whether it holds a permission with admin
 
 	group  []int32         // which identities reach each other
@@ -92,13 +94,16 @@ func NewDelegations(ids []*model.Identity) *Delegations {
 				label = int32(len(d.labels)) // #nosec G115 -- fewer than principals
 				labelAt[name] = label
 				d.labels = append(d.labels, name)
-				d.listed = append(d.listed, stream.OffBus(c.Source))
+				d.words = append(d.words, model.Chain{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared})
+				d.ranks = append(d.ranks, stream.Rank(c))
+				d.worst = max(d.worst, stream.Rank(c))
 			}
-			if !slices.Contains(d.by[from], label) {
-				d.by[from] = append(d.by[from], label)
+			of := d.by
+			if c.Cut {
+				of = d.cut
 			}
-			if c.Cut && !slices.Contains(d.cut[from], label) {
-				d.cut[from] = append(d.cut[from], label)
+			if !slices.Contains(of[from], label) {
+				of[from] = append(of[from], label)
 			}
 			at := from
 			for i := len(c.Principals) - 1; i >= 0; i-- {
@@ -184,8 +189,8 @@ func components(out [][]edge) (group []int32, count int32) {
 // visit marks and lists what is reached from start, start first: breadth first,
 // chains in their stored order, and in each the immediate principal before the
 // one it acts for. Nothing is followed on from end, which is -1 for a whole
-// walk, and only the inventories' chains are with listed.
-func (d *Delegations) visit(start, end int32, listed bool) []int32 {
+// walk, and no chain of a rank past worst (stream.Rank) is followed.
+func (d *Delegations) visit(start, end int32, worst int) []int32 {
 	d.epoch++
 	d.mark[start] = d.epoch
 	order := []int32{start}
@@ -199,13 +204,13 @@ func (d *Delegations) visit(start, end int32, listed bool) []int32 {
 		}
 		for _, e := range d.out[order[i]] {
 			d.steps++
-			if d.mark[e.to] != d.epoch && (!listed || d.listed[e.label]) {
+			if d.mark[e.to] != d.epoch && d.ranks[e.label] <= worst {
 				d.mark[e.to] = d.epoch
 				order = append(order, e.to)
 			}
 		}
 	}
-	if end < 0 && !listed {
+	if end < 0 && worst == stream.Undeclared {
 		d.size[d.group[start]] = len(order)
 	}
 	return order
@@ -225,7 +230,7 @@ func (d *Delegations) From(id string) Reach {
 	if !ok {
 		return Reach{d: d, start: -1, id: id}
 	}
-	return Reach{d: d, start: start, order: d.visit(start, -1, false), id: id}
+	return Reach{d: d, start: start, order: d.visit(start, -1, stream.Undeclared), id: id}
 }
 
 // Chain is the identity and then every principal it acts for, directly or
@@ -327,10 +332,9 @@ func (d *Delegations) depth(order []int32) depth {
 		next edge // to is a component; -1 where the line ends
 	}
 	end := line{next: edge{to: -1}}
-	// Of lines equally long, one an inventory leads into is taken before one the
-	// bus does.
+	// Of lines equally long, the one that rests on the better word is taken.
 	better := func(n int, label int32, than line) bool {
-		return n > than.n || n == than.n && n > 0 && d.listed[label] && !d.listed[than.next.label]
+		return n > than.n || n == than.n && n > 0 && d.ranks[label] < d.ranks[than.next.label]
 	}
 	all, privileged := make([]line, count), make([]line, count)
 	for c := range within {
@@ -398,53 +402,57 @@ func (d *Delegations) depth(order []int32) depth {
 	return g
 }
 
-// named is the names of labels, sorted.
+// named is the names of labels, in stream.Order.
 func (d *Delegations) named(labels []int32) []string {
 	if len(labels) == 0 {
 		return nil
 	}
+	slices.SortFunc(labels, func(a, b int32) int {
+		return cmp.Or(stream.Order(d.words[a], d.words[b]), cmp.Compare(d.labels[a], d.labels[b]))
+	})
 	out := make([]string, len(labels))
 	for i, l := range labels {
 		out[i] = d.labels[l]
 	}
-	slices.Sort(out)
 	return out
 }
 
-// Admins lists the principals with admin that are reached, nearest first:
-// those reached through the chains of inventories alone, and the others, for
-// which the word of a producer on the bus is needed. The identity itself is
-// neither.
-func (r Reach) Admins() (listed, others []string) {
-	found := false
+// Admins lists the principals with admin that are reached, by the rank of the
+// word it takes to reach them (stream.Rank) and in each nearest first: those the
+// chains of inventories alone lead to, those that need a declared stream, and
+// those that need one nothing declares. The identity itself is none of them.
+func (r Reach) Admins() (by [stream.Undeclared + 1][]string) {
+	left := 0
 	for i, n := range r.order {
-		found = found || i > 0 && r.d.admin[n]
-	}
-	if !found {
-		return nil, nil
-	}
-	alone := map[int32]bool{}
-	for _, n := range r.d.visit(r.start, -1, true) {
-		alone[n] = true
-	}
-	for i, n := range r.order {
-		switch {
-		case i == 0 || !r.d.admin[n]:
-		case alone[n]:
-			listed = append(listed, r.d.names[n])
-		default:
-			others = append(others, r.d.names[n])
+		if i > 0 && r.d.admin[n] {
+			left++
 		}
 	}
-	return listed, others
+	listed := map[int32]bool{}
+	for rank := range by {
+		if left == len(listed) {
+			break
+		}
+		order := r.order
+		if rank < r.d.worst { // else nobody is left out, and it is the walk itself
+			order = r.d.visit(r.start, -1, rank)
+		}
+		for i, n := range order {
+			if i > 0 && r.d.admin[n] && !listed[n] {
+				listed[n] = true
+				by[rank] = append(by[rank], r.d.names[n])
+			}
+		}
+	}
+	return by
 }
 
-// Sources names, sorted, every source with a chain in the walk.
+// Sources names, in stream.Order, every source with a chain in the walk.
 func (r Reach) Sources() []string {
 	return r.named(r.d.by)
 }
 
-// named is the names, sorted, of the labels that of has for anybody in the walk.
+// named is the names, in stream.Order, of the labels that of has for anybody in the walk.
 func (r Reach) named(of [][]int32) []string {
 	seen := make([]bool, len(r.d.labels))
 	var labels []int32
@@ -460,7 +468,7 @@ func (r Reach) named(of [][]int32) []string {
 	return r.d.named(labels)
 }
 
-// SourcesTo names, sorted, the sources of every way from the identity to
+// SourcesTo names, in stream.Order, the sources of every way from the identity to
 // target, each hop included. It is not the least that has to be believed: where
 // two sources each lead there alone, it names both, and either is enough.
 func (r Reach) SourcesTo(target string) []string {
@@ -471,7 +479,7 @@ func (r Reach) SourcesTo(target string) []string {
 	}
 	// What the target acts for in turn is not on the way to it, and neither is
 	// what is reached only through it.
-	d.visit(r.start, t, false)
+	d.visit(r.start, t, stream.Undeclared)
 	before := d.epoch
 	if d.mark[t] != before {
 		return nil
@@ -501,9 +509,9 @@ func (r Reach) SourcesTo(target string) []string {
 	return d.named(labels)
 }
 
-// Incomplete names, sorted, the sources that gave somebody in the walk more
-// chains than are kept (model.MaxChains). What those chains led to is unknown,
-// so an answer over this walk is at least what it says and may be more.
+// Incomplete names, in stream.Order, the sources that gave somebody in the walk a
+// chain that was not taken (model.Chain.Cut). What it led to is unknown, so an
+// answer over this walk is at least what it says and may be more.
 func (r Reach) Incomplete() []string { return r.named(r.d.cut) }
 
 // Grant is one permission in a blast radius and the identity it is reached

@@ -152,6 +152,7 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 		{"an admin on the bus, then another principal on the bus", []string{others, busLead, ann}, "excessive_agency"},
 		{"an admin in one file of a source, then another principal in the next", []string{others, fuse, fuseMCP}, "excessive_agency"},
 		{"another principal in one file of a source, then an admin in the next", []string{others, fuseMCP, fuse}, "excessive_agency"},
+		{"a chain too long to be read", []string{others, "tokenfuse:" + write("long/tokenfuse.ndjson", strings.ReplaceAll(chainLine("tokenfuse", planner), `"PRINCIPAL"`, `"`+lead+`"`+strings.Repeat(`,"user://a"`, 32)))}, "excessive_agency"},
 		{"both files of a source in one glob", []string{others, "tokenfuse:" + filepath.Join(own, "tokenfuse*.ndjson")}, "excessive_agency"},
 		{"okta", []string{"okta:../../testdata/events.json"}, "mfa_fatigue"},
 		{"okta baseline", []string{"okta:../../testdata/baseline_events.json"}, ""},
@@ -531,9 +532,10 @@ func TestLoadListsTheChainSourcesWithNoLoadOnRecord(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM source_loads`); err != nil {
 		t.Fatal(err)
 	}
-	const remove = `DELETE FROM on_behalf_of WHERE source = E'it''s\U0000000A\U00000430gents'`
+	const name1 = `E'it''s\U0000000A\U00000430gents'`
+	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `;`
 	out := load("agents", "agents.json")
-	if !strings.Contains(out, remove+";\n") || strings.Contains(out, "\u0430") {
+	if !strings.Contains(out, remove+"\n") || strings.Contains(out, "\u0430") {
 		t.Fatalf("want %s, got %s", remove, out)
 	}
 	if _, err := db.Exec(remove); err != nil {

@@ -260,14 +260,31 @@ func TestAFloodDoesNotSilenceTheFinding(t *testing.T) {
 	for i := range flood {
 		flood[i] = model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{fmt.Sprint("user://u", i)}}
 	}
+	long := []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Cut: true}}
 	g := agentGraph()
+	excessiveBefore := len(detect(NewExcessiveAgency(), g))
 	g.AddIdentity(model.Identity{ID: "agent:flood", Type: model.IdentityAgent, OnBehalfOf: flood})
 	g.AddIdentity(model.Identity{ID: "agent:both", Type: model.IdentityAgent, OnBehalfOf: append(model.ChainFrom("agents", "role:admin"), flood...)})
 	g.AddEvent(spendEvent("agent:flood", model.EventBudgetExhausted, time.Hour))
-	const why = "more than 64 distinct delegation chains in one file, the rest not read, named by tokenfuse"
+	g.AddIdentity(model.Identity{ID: "agent:long", Type: model.IdentityAgent, OnBehalfOf: long})
+	g.AddEvent(spendEvent("agent:long", model.EventBudgetExhausted, time.Hour))
+	g.AddIdentity(model.Identity{ID: "agent:above", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "agent:long")})
+	const why = "a delegation chain was not read (longer than 32, or one more than 64 in a file), named by tokenfuse"
 	got := detect(NewExcessiveAgency(), g)
 	if a := got["agent:flood"]; a.Severity != model.SeverityHigh || a.Summary != "agent may reach admin through delegation, which cannot be ruled out: "+why {
 		t.Errorf("a flood alone: %s %q", a.Severity, a.Summary)
+	}
+	for _, id := range []string{"agent:long", "agent:above"} { // and whoever reaches it
+		if a := got[id]; a.Severity != model.SeverityHigh || !strings.HasSuffix(a.Summary, why) {
+			t.Errorf("%s: %s %q", id, a.Severity, a.Summary)
+		}
+	}
+	if len(got) != 4+excessiveBefore {
+		t.Errorf("%d findings, want those four and the %d the graph had", len(got), excessiveBefore)
+	}
+	if a := detect(NewRunawayAgent(), g)["agent:long"]; a.Severity != model.SeverityCritical || !strings.Contains(a.Summary, "INCOMPLETE: "+why) ||
+		!strings.Contains(a.Summary, "corroborating: delegation not read in full, unattested, blast radius not known in full") {
+		t.Errorf("runaway_agent over a chain that was not read: %s %q", a.Severity, a.Summary)
 	}
 	if a := got["agent:both"]; a.Severity != model.SeverityCritical || a.Summary != "agent reaches admin via role:admin (delegation depth 1), named by agents; this is INCOMPLETE: "+why {
 		t.Errorf("a flood beside an admin: %s %q", a.Severity, a.Summary)
@@ -277,13 +294,19 @@ func TestAFloodDoesNotSilenceTheFinding(t *testing.T) {
 	}
 }
 
+// TestSourcesNamedAreBoundedAndDeclaredOnesFirst: files of any name cannot push
+// the inventory or a declared stream out of a finding.
 func TestSourcesNamedAreBoundedAndDeclaredOnesFirst(t *testing.T) {
-	names := []string{`"\u0430gents" (undeclared stream)`}
+	g := agentGraph()
+	bot := model.Identity{ID: "agent:named", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "role:admin")}
+	bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: "wardryx", Stream: "wardryx", Principals: []string{"role:admin"}})
 	for i := 0; i < maxSourcesNamed; i++ {
-		names = append(names, fmt.Sprintf("p%d (undeclared stream)", i))
+		name := fmt.Sprint("a", i)
+		bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: name, Stream: name, Undeclared: true, Principals: []string{"role:admin"}})
 	}
-	got := namedBy(append(names, "wardryx"))
-	if !strings.HasPrefix(got, "wardryx, ") || !strings.HasSuffix(got, " +2 more") || strings.Count(got, ",") != maxSourcesNamed-1 {
+	g.AddIdentity(bot)
+	_, got, _ := strings.Cut(detect(NewExcessiveAgency(), g)["agent:named"].Summary, "named by ")
+	if !strings.HasPrefix(got, "agents, wardryx, a0 (undeclared stream), ") || !strings.HasSuffix(got, " +2 more") || strings.Count(got, ",") != maxSourcesNamed-1 {
 		t.Errorf("named %q", got)
 	}
 }

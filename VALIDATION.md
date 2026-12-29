@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 125 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 137 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -670,6 +670,12 @@ a tree that kept one chain per source: `tokenfuse.ndjson` names an admin, `token
 `user://nobody`, both say `tokenfuse`, and there was no `excessive_agency` finding for the glob or for
 the two loaded in turn. With every distinct chain kept there is one in every order, and for two lines
 of one file as well.
+
+**A chain one entry too long.** @measured 2026-12-29,
+`TestALongChainHidesNeitherTheAgentNorWhatItDid` against a tree that refused the whole line: an event
+`budget_exhausted` with 33 entries in `on_behalf_of`, the first of them an admin, gave no
+`runaway_agent` and no `excessive_agency` finding. The line is kept now without its chain, and both
+fire and say that the delegation is incomplete.
 
 **The cost of the walk.** @measured 2026-12-29, Apple silicon, in memory: n agents that each name all
 the others, one of which acts for an admin.

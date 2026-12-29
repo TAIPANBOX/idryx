@@ -280,6 +280,10 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 				"DELETE FROM on_behalf_of WHERE identity_id = $1 AND source = $2 AND stream = $3", id.ID, c.Source, c.Stream); err != nil {
 				return fmt.Errorf("clear on_behalf_of of %q for %q: %w", c.Source, id.ID, err)
 			}
+			if _, err := tx.ExecContext(ctx,
+				"DELETE FROM on_behalf_of_cut WHERE identity_id = $1 AND source = $2 AND stream = $3", id.ID, c.Source, c.Stream); err != nil {
+				return fmt.Errorf("clear on_behalf_of_cut of %q for %q: %w", c.Source, id.ID, err)
+			}
 		}
 		next := 0
 		for i, c := range id.OnBehalfOf {
@@ -290,11 +294,19 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 					return fmt.Errorf("number on_behalf_of of %q for %q: %w", c.Source, id.ID, err)
 				}
 			}
+			if c.Cut {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO on_behalf_of_cut (identity_id, source, stream, undeclared) VALUES ($1, $2, $3, $4)`,
+					id.ID, c.Source, c.Stream, c.Undeclared); err != nil {
+					return fmt.Errorf("insert on_behalf_of_cut of %q for %q: %w", c.Source, id.ID, err)
+				}
+				continue
+			}
 			for position, principal := range c.Principals {
 				if _, err := tx.ExecContext(ctx,
-					`INSERT INTO on_behalf_of (identity_id, source, chain, position, principal, stream, undeclared, cut)
-					 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-					id.ID, c.Source, next, position, principal, c.Stream, c.Undeclared, c.Cut); err != nil {
+					`INSERT INTO on_behalf_of (identity_id, source, chain, position, principal, stream, undeclared)
+					 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+					id.ID, c.Source, next, position, principal, c.Stream, c.Undeclared); err != nil {
 					return fmt.Errorf("insert on_behalf_of[%d] of %q for %q: %w", position, c.Source, id.ID, err)
 				}
 			}
@@ -337,12 +349,19 @@ func (s *PgStore) UnownedChains(ctx context.Context) (int, error) {
 // operator is shown.
 const UnownedWhere = `stream = '' AND source <> 'agents'`
 
+// RemoveSource is the statements that remove all a source said of who acts for
+// whom, for an operator to paste.
+func RemoveSource(source string) string {
+	is := " WHERE source = " + QuoteLiteral(source) + ";"
+	return "DELETE FROM on_behalf_of" + is + " DELETE FROM on_behalf_of_cut" + is
+}
+
 // UnloadedChainSources lists the sources that have a chain in the graph and no
 // load on record: nothing will come to replace what they said. A source on the
 // bus may have any name, and the names are as whoever wrote them left them.
 func (s *PgStore) UnloadedChainSources(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT o.source FROM on_behalf_of o
+		`SELECT DISTINCT o.source FROM (SELECT source FROM on_behalf_of UNION SELECT source FROM on_behalf_of_cut) o
 		 WHERE o.source <> '' AND NOT EXISTS (SELECT 1 FROM source_loads l WHERE l.source = o.source)`)
 	if err != nil {
 		return nil, err
@@ -455,7 +474,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	// ordered root-first), each in position order. Join puts them in one order
 	// whatever the database's collation, and keeps no two alike.
 	oboRows, err := tx.QueryContext(ctx,
-		`SELECT identity_id, source, chain, principal, stream, undeclared, cut FROM on_behalf_of ORDER BY identity_id, source, chain, position`)
+		`SELECT identity_id, source, chain, principal, stream, undeclared FROM on_behalf_of ORDER BY identity_id, source, chain, position`)
 	if err != nil {
 		return nil, err
 	}
@@ -476,7 +495,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		var k key
 		var principal string
 		row := model.Chain{}
-		if err := oboRows.Scan(&k.identityID, &k.source, &k.chain, &principal, &row.Stream, &row.Undeclared, &row.Cut); err != nil {
+		if err := oboRows.Scan(&k.identityID, &k.source, &k.chain, &principal, &row.Stream, &row.Undeclared); err != nil {
 			return nil, err
 		}
 		if k != at {
@@ -490,6 +509,24 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		return nil, err
 	}
 	done()
+
+	cutRows, err := tx.QueryContext(ctx, `SELECT identity_id, source, stream, undeclared FROM on_behalf_of_cut`)
+	if err != nil {
+		return nil, err
+	}
+	defer cutRows.Close()
+	for cutRows.Next() {
+		var identityID string
+		mark := model.Chain{Cut: true}
+		if err := cutRows.Scan(&identityID, &mark.Source, &mark.Stream, &mark.Undeclared); err != nil {
+			return nil, err
+		}
+		id := store.ensure(identityID)
+		id.OnBehalfOf = model.Join(id.OnBehalfOf, mark)
+	}
+	if err := cutRows.Err(); err != nil {
+		return nil, err
+	}
 
 	// Retrieve every agent's Passport-declared models (SPEC §4.5) in
 	// declaration order. Without this the undeclared_llm detector saw an

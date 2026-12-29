@@ -993,7 +993,7 @@ function delegationHTML(d) {
   const oneLine = d.depth === d.chain.length - 1;
   let html = '<div class="delegation-tree">' + items.join(oneLine ? '<div class="tree-arrow">↓</div>' : '') + '</div>';
   if (d.incomplete) {
-    html += '<div style="margin-top: 1rem; color: var(--critical);">INCOMPLETE: more delegation chains than are read, named by ' + esc(d.incomplete.join(', ')) + '. The chain and the blast radius may be larger.</div>';
+    html += '<div style="margin-top: 1rem; color: var(--critical);">INCOMPLETE: a delegation chain was not read, named by ' + esc([...new Set(d.incomplete.map(s => s.shown))].join(', ')) + '. The chain and the blast radius may be larger.</div>';
   }
 
   // Blast radius: the union of permissions reachable across the whole chain.

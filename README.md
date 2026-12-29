@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-560-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-563-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -223,8 +223,11 @@ In `/api/identities`, `on_behalf_of` is the **union** of every principal any
 source named, root first. With more than one chain it is a list and not a chain,
 so do not draw arrows through it. `on_behalf_of_by_source` holds the chains: one
 entry each, with its `principals`, the `source` as it was written (empty where a
-database recorded none), the bus file as `stream`, `undeclared` and `cut` where
-they apply, and `shown`, the source in a form that is safe to draw.
+database recorded none), the bus file as `stream`, `undeclared` where it applies,
+and `shown`, the source in a form that is safe to draw. `on_behalf_of_incomplete`
+names the sources that gave a chain idryx did not take: one of more than 32
+entries, or one past 64 distinct ones in a file. The event it came with still
+counts, and the detectors report that agent's delegation as incomplete.
 
 ### Agent identities and the Agent Passport
 

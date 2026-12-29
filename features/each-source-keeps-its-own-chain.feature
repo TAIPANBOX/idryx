@@ -65,11 +65,17 @@ Feature: What one source says of who an agent acts for never hides what another 
     Then there is a finding, and it says that the picture is incomplete
   # @test:TestAFloodDoesNotSilenceTheFinding
 
-  Scenario: a chain longer than the specification allows is refused aloud
-    Given a line whose on_behalf_of has 33 entries
-    When the file is read
-    Then the line is not ingested, and the report counts it
-  # @test:TestALineWithTooLongAChainIsRefusedAndCounted
+  Scenario: a chain longer than the specification allows hides nothing
+    Given an event of an agent whose on_behalf_of has 33 entries
+    When the file is read and the detectors run
+    Then the agent and the event are there, and the findings say that its delegation is incomplete
+  # @test:TestALongChainHidesNeitherTheAgentNorWhatItDid
+
+  Scenario: sources stand in one order wherever they are listed
+    Given an inventory, a declared stream and a file nothing declares that all name principals for one agent
+    When the finding, the rotation advice, the API and the dashboard list them
+    Then the inventory comes first and the undeclared file last, and no principal of the inventory is left out
+  # @test:TestSourcesStandInOneOrderEverywhere
 
   Scenario: a source nobody loads any more is listed with the way to remove it
     Given a chain of a source with no load on record, whatever its name

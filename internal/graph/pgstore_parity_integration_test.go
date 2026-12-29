@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -154,6 +155,10 @@ func TestPgSnapshotKeepsEverythingADetectorReads(t *testing.T) {
 
 	var id model.Identity
 	fill(t, reflect.ValueOf(&id).Elem(), "Identity", 1)
+	// A mark that a chain was left out is a chain with Cut and no principals, so
+	// no one chain has every field.
+	id.OnBehalfOf[0].Cut = false
+	id.OnBehalfOf[1].Principals = nil
 	events := id.Events
 	id.Events = nil
 	for i := range events {
@@ -192,7 +197,7 @@ func compareFields(t *testing.T, path string, got, want reflect.Value) {
 			compareFields(t, fmt.Sprintf("%s[%d]", path, i), got.Index(i), want.Index(i))
 		}
 	default:
-		if want.IsZero() {
+		if want.IsZero() && path != "Identity.OnBehalfOf[0].Cut" {
 			t.Errorf("%s is zero in memory, so this comparison proves nothing about it", path)
 		}
 		if !reflect.DeepEqual(got.Interface(), want.Interface()) {
@@ -829,6 +834,8 @@ func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
 	inventory := reports()["agents"]
 	silent := reports()["agents"]
 	silent.OnBehalfOf = nil
+	long := bot("tokenfuse-mcp")
+	long.OnBehalfOf = []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse-mcp", Undeclared: true, Cut: true}}
 	type load struct {
 		ids   []model.Identity
 		lists Lists
@@ -843,6 +850,10 @@ func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
 		{[]model.Identity{silent}, listedBy["agents"]},
 		{[]model.Identity{bot("tokenfuse-mcp", flood...)}, Lists{}},
 		{[]model.Identity{bot("tokenfuse-mcp", "c")}, Lists{}}, // the flood is over
+		{[]model.Identity{long}, Lists{}},                      // a chain too long, and no other
+		{[]model.Identity{bot("tokenfuse-mcp")}, Lists{}},      // silence does not clear the mark
+		{[]model.Identity{bot("zz", "e")}, Lists{}},            // nor does another file
+		{[]model.Identity{bot("tokenfuse-mcp", "c")}, Lists{}}, // the same file does
 	} {
 		mem.AddLoad(l.ids, l.lists)
 		if err := s.IngestIdentities(context.Background(), l.ids, l.lists); err != nil {
@@ -852,7 +863,10 @@ func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("after load %d: Postgres %v, in memory %v", i, got, want)
 		}
-		if kept := []int{4, 5, 6, 5, 5, 4, 3 + model.MaxChains, 4}[i]; len(want) != kept {
+		if marked := slices.ContainsFunc(want, func(c model.Chain) bool { return c.Cut }); marked != (i == 6 || i >= 8 && i <= 10) {
+			t.Errorf("after load %d: incomplete %v: %v", i, marked, want)
+		}
+		if kept := []int{4, 5, 6, 5, 5, 4, 3 + model.MaxChains + 1, 4, 4, 4, 4, 4}[i]; len(want) != kept {
 			t.Errorf("after load %d: %d chains, want %d: %v", i, len(want), kept, want)
 		}
 	}
@@ -866,7 +880,7 @@ func TestPgASourceWithNoLoadOnRecordIsListed(t *testing.T) {
 	hostile := []string{`it's`, `\' OR true; --`, "a\nDELETE FROM identities;", "\u0430gents", "tab\tbell\a", `back\slash`, "agents ", "\U0001F600", "zz"}
 	var chains []model.Chain
 	for _, source := range append([]string{"wardryx", ""}, hostile...) {
-		chains = append(chains, model.Chain{Source: source, Stream: source, Principals: []string{"p"}})
+		chains = append(chains, model.Chain{Source: source, Stream: source, Principals: []string{"p"}}, model.Chain{Source: source, Stream: source, Cut: true})
 	}
 	if err := s.IngestIdentities(ctx, []model.Identity{{ID: "bot", OnBehalfOf: chains}}, Lists{}); err != nil {
 		t.Fatal(err)
@@ -891,12 +905,12 @@ func TestPgASourceWithNoLoadOnRecordIsListed(t *testing.T) {
 		if strings.ContainsFunc(literal, func(r rune) bool { return r < ' ' || r > '~' }) {
 			t.Errorf("%q is written as %q, which a terminal would not show as it is", left[0], literal)
 		}
-		if _, err := s.db.Exec("DELETE FROM on_behalf_of WHERE source = " + literal); err != nil {
+		if _, err := s.db.Exec(RemoveSource(left[0])); err != nil {
 			t.Fatalf("%s: %v", literal, err)
 		}
 		left = left[1:]
 	}
-	if got := snapshotIdentities(t, s)[0].OnBehalfOf; len(got) != 2 {
+	if got := snapshotIdentities(t, s)[0].OnBehalfOf; len(got) != 4 {
 		t.Errorf("left %v, want the loaded source's and the one with no source", got)
 	}
 }

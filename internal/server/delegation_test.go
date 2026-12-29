@@ -61,9 +61,9 @@ func TestASourceIsSaidInOneFormAndCannotPassForAnother(t *testing.T) {
 	h := New(g, nil).Handler()
 
 	want := []apiSource{
+		{Source: "agents", Shown: "agents"},
 		{Shown: "a source not recorded"},
 		{Source: "a source not recorded", Stream: "a source not recorded", Undeclared: true, Shown: `"a source not recorded" (undeclared stream)`},
-		{Source: "agents", Shown: "agents"},
 		{Source: "\u0430gents", Stream: "\u0430gents", Undeclared: true, Shown: `"\u0430gents" (undeclared stream)`},
 	}
 	var walk apiDelegation
@@ -83,6 +83,31 @@ func TestASourceIsSaidInOneFormAndCannotPassForAnother(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("/api/identities: %+v, want %+v", got, want)
+	}
+}
+
+// TestTheAPISaysThatAChainWasLeftOut, for the identity and for whoever reaches it.
+func TestTheAPISaysThatAChainWasLeftOut(t *testing.T) {
+	g := graph.New(nil)
+	g.AddIdentity(model.Identity{ID: "bot", Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Cut: true}}})
+	g.AddIdentity(model.Identity{ID: "up", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "bot")})
+	h := New(g, nil).Handler()
+	want := []apiSource{{Source: "tokenfuse", Stream: "tokenfuse", Shown: "tokenfuse"}}
+	for _, id := range []string{"bot", "up"} {
+		var walk apiDelegation
+		if err := json.Unmarshal(get(t, h, "/api/delegation?identity="+id).Body.Bytes(), &walk); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(walk.Incomplete, want) {
+			t.Errorf("/api/delegation of %s: incomplete %+v, want %+v", id, walk.Incomplete, want)
+		}
+	}
+	var ids []apiIdentity
+	if err := json.Unmarshal(get(t, h, "/api/identities").Body.Bytes(), &ids); err != nil {
+		t.Fatal(err)
+	}
+	if bot := ids[0]; !reflect.DeepEqual(bot.Incomplete, want) || len(bot.BySource) != 0 || len(bot.OnBehalfOf) != 0 {
+		t.Errorf("/api/identities: %+v, want the mark and no chain", bot)
 	}
 }
 

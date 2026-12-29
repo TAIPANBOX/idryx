@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -95,12 +96,12 @@ type Report struct {
 	// Foreign names the (file, claimed source) pairs behind that count, sorted
 	// and bounded at maxForeignPairs; the count above is always the whole.
 	Foreign []Foreign
-	// TooLong counts well-formed events whose on_behalf_of is longer than
-	// agent-passport SPEC 5.1 allows. They are not ingested.
+	// TooLong counts events whose on_behalf_of is longer than agent-passport SPEC
+	// 5.1 allows. The event is ingested and its chain is not.
 	TooLong int
-	// Cut lists the agents one file named more than model.MaxChains distinct
-	// chains for. The rest of those were not kept, so what the agent reaches is
-	// incomplete, and a finding over it says so.
+	// Cut lists the agents with a chain that was not taken, too long or past
+	// model.MaxChains distinct ones in one file. What such an agent reaches is not
+	// known in full, and a finding over it says so.
 	Cut []string
 	// UnknownStream counts events read from a file whose stem nothing
 	// declares, the line claiming the stem itself. They ARE ingested (a plane
@@ -128,8 +129,7 @@ type FileTally struct {
 	Producer string
 	Declared bool
 	// Lines is how many non-blank lines were read, and Refused how many of them
-	// were not ingested: malformed, claiming a source the file may not carry, or
-	// with a chain longer than the SPEC allows.
+	// were not ingested: malformed, or claiming a source the file may not carry.
 	Lines, Refused int
 	// Sources is whose events were ingested from it, sorted.
 	Sources []string
@@ -274,11 +274,11 @@ func StderrSummary(rep Report) string {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
 	}
 	if rep.TooLong > 0 {
-		parts = append(parts, fmt.Sprintf("%d line(s) NOT ingested: their on_behalf_of has more than %d entries, which agent-passport SPEC 5.1 forbids",
+		parts = append(parts, fmt.Sprintf("%d line(s) with an on_behalf_of of more than %d entries, which agent-passport SPEC 5.1 forbids: ingested without the chain",
 			rep.TooLong, chain.MaxDepth))
 	}
 	if len(rep.Cut) > 0 {
-		parts = append(parts, fmt.Sprintf("%d agent(s) with more than %d distinct delegation chains in one file, the rest NOT kept, so what they reach is incomplete: %s",
+		parts = append(parts, fmt.Sprintf("%d agent(s) whose delegation is INCOMPLETE, by a chain that long or by more than %d distinct ones in one file: %s",
 			len(rep.Cut), model.MaxChains, namesList(rep.Cut)))
 	}
 	if len(rep.UnknownTypes) > 0 {
@@ -310,7 +310,7 @@ func namesList(names []string) string {
 		if len(n) > maxNameShown {
 			n = n[:maxNameShown] + "..."
 		}
-		quoted[i] = fmt.Sprintf("%q", n)
+		quoted[i] = strconv.QuoteToASCII(n)
 	}
 	out := strings.Join(quoted, ", ")
 	if rest := len(names) - len(shown); rest > 0 {
@@ -513,13 +513,6 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			}
 		}
 
-		// A chain longer than the SPEC allows is no chain, and the line that
-		// carries it is refused whole, like any other that breaks the envelope.
-		if len(env.OnBehalfOf) > chain.MaxDepth {
-			rep.TooLong++
-			continue
-		}
-
 		if _, seen := agentAt[env.AgentID]; !seen {
 			agentAt[env.AgentID] = len(identities)
 			// A CLAIMED subject is not typed as an established agent, and the
@@ -561,14 +554,21 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 		// one user in one request and for another in the next, and keeping one
 		// of them let whoever wrote a line choose which. An event with none says
 		// nothing about who the agent acts for.
+		//
+		// A chain longer than the SPEC allows is not taken, whole or in part, and
+		// leaves a mark instead. The line stands: dropping it would let whoever can
+		// make a chain long hide the agent and what it did.
 		agent := &identities[agentAt[env.AgentID]]
-		agent.OnBehalfOf = model.Join(agent.OnBehalfOf, model.Chain{
-			Source: env.Source, Stream: stem, Undeclared: undeclared, Principals: env.OnBehalfOf,
-		})
+		said := model.Chain{Source: env.Source, Stream: stem, Undeclared: undeclared, Principals: env.OnBehalfOf}
+		if len(said.Principals) > chain.MaxDepth {
+			rep.TooLong++
+			said.Principals, said.Cut = nil, true
+		}
+		agent.OnBehalfOf = model.Join(agent.OnBehalfOf, said)
 
 		// Human principals named in the chain become their own identity the
 		// first time they're seen, when not already produced elsewhere.
-		for _, p := range env.OnBehalfOf {
+		for _, p := range said.Principals {
 			if strings.HasPrefix(p, "user://") && !seenHumans[p] {
 				seenHumans[p] = true
 				identities = append(identities, model.Identity{
@@ -607,7 +607,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	if sc.Err() != nil {
 		rep.Incomplete = append(rep.Incomplete, file)
 	}
-	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource + rep.TooLong}
+	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource}
 	if pol != nil {
 		tally.Producer, tally.Declared = pol.Producer(stem)
 	}
@@ -708,8 +708,7 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 	return identities, events, rep, nil
 }
 
-// cutAgents lists, sorted, the agents one file named more chains for than are
-// kept.
+// cutAgents lists, sorted, the agents with a chain that was not taken.
 func cutAgents(identities []model.Identity) []string {
 	var out []string
 	for _, id := range identities {

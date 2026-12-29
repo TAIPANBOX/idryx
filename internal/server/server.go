@@ -4,7 +4,6 @@
 package server
 
 import (
-	"cmp"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -12,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 	"github.com/TAIPANBOX/idryx/internal/remediation"
 )
@@ -157,8 +157,10 @@ type apiIdentity struct {
 	// OnBehalfOf is every principal any source named, as one root-first list
 	// (model.Identity.Principals). It is a union and, with more than one chain,
 	// not a chain: BySource holds the chains, and is what to draw.
-	OnBehalfOf  []string        `json:"on_behalf_of,omitempty"`
-	BySource    []apiChain      `json:"on_behalf_of_by_source,omitempty"`
+	OnBehalfOf []string   `json:"on_behalf_of,omitempty"`
+	BySource   []apiChain `json:"on_behalf_of_by_source,omitempty"`
+	// Incomplete names the sources that also gave a chain that was not taken.
+	Incomplete  []apiSource     `json:"on_behalf_of_incomplete,omitempty"`
 	Permissions []apiPermission `json:"permissions,omitempty"`
 	Remediation *apiRemediation `json:"remediation,omitempty"`
 	Rotation    *apiRemediation `json:"rotation,omitempty"`
@@ -181,23 +183,22 @@ func sourceOf(c model.Chain) apiSource {
 	return apiSource{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared, Shown: c.Named()}
 }
 
-// apiChain is one chain a source gave for an identity, root first. Cut says that
-// the source gave more than are kept.
+// apiChain is one chain a source gave for an identity, root first.
 type apiChain struct {
 	apiSource
-	Cut        bool     `json:"cut,omitempty"`
 	Principals []string `json:"principals"`
 }
 
 // apiDelegation is the walk the detectors decide by, for one identity: what
 // /api/delegation answers and the dashboard draws. Incomplete names the sources
-// that gave more chains than are kept.
+// that also gave a chain that was not taken (model.Chain.Cut), so that the chain,
+// the depth and the blast radius may be larger than shown.
 type apiDelegation struct {
-	Identity    string     `json:"identity"`
-	Depth       int        `json:"depth"`
-	Chain       []apiLink  `json:"chain"`
-	BlastRadius []apiGrant `json:"blast_radius"`
-	Incomplete  []string   `json:"incomplete,omitempty"`
+	Identity    string      `json:"identity"`
+	Depth       int         `json:"depth"`
+	Chain       []apiLink   `json:"chain"`
+	BlastRadius []apiGrant  `json:"blast_radius"`
+	Incomplete  []apiSource `json:"incomplete,omitempty"`
 }
 
 // apiLink is one principal of the walk and the sources that name it as one. The
@@ -256,20 +257,26 @@ func (k *walks) delegation(g graph.Reader, id string) (apiDelegation, bool) {
 	}
 	reach := k.delegations.From(id)
 	depth, _ := reach.Depth()
-	out := apiDelegation{Identity: id, Depth: depth, BlastRadius: []apiGrant{}, Incomplete: reach.Incomplete()}
+	out := apiDelegation{Identity: id, Depth: depth, BlastRadius: []apiGrant{}}
 	chain := reach.Chain()
-	named := map[string][]apiSource{}
+	var said []model.Chain
 	for _, link := range chain {
 		node, ok := k.index[link]
 		if !ok {
 			continue
 		}
-		for _, c := range node.OnBehalfOf {
-			by := sourceOf(c)
-			for _, p := range c.Principals {
-				if !slices.Contains(named[p], by) {
-					named[p] = append(named[p], by)
-				}
+		said = append(said, node.OnBehalfOf...)
+	}
+	slices.SortFunc(said, stream.Order)
+	named := map[string][]apiSource{}
+	for _, c := range said {
+		by := sourceOf(c)
+		if c.Cut && !slices.Contains(out.Incomplete, by) {
+			out.Incomplete = append(out.Incomplete, by)
+		}
+		for _, p := range c.Principals {
+			if !slices.Contains(named[p], by) {
+				named[p] = append(named[p], by)
 			}
 		}
 	}
@@ -277,9 +284,6 @@ func (k *walks) delegation(g graph.Reader, id string) (apiDelegation, bool) {
 		l := apiLink{Identity: link, Sources: []apiSource{}}
 		if i > 0 {
 			l.Sources = named[link]
-			slices.SortFunc(l.Sources, func(a, b apiSource) int {
-				return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.Stream, b.Stream))
-			})
 		}
 		out.Chain = append(out.Chain, l)
 	}
@@ -308,8 +312,15 @@ func (s *Server) identitiesJSON() []apiIdentity {
 		}
 
 		var bySource []apiChain
-		for _, c := range id.OnBehalfOf {
-			bySource = append(bySource, apiChain{apiSource: sourceOf(c), Cut: c.Cut, Principals: c.Principals})
+		var incomplete []apiSource
+		chains := slices.Clone(id.OnBehalfOf)
+		slices.SortFunc(chains, stream.Order)
+		for _, c := range chains {
+			if c.Cut {
+				incomplete = append(incomplete, sourceOf(c))
+				continue
+			}
+			bySource = append(bySource, apiChain{apiSource: sourceOf(c), Principals: c.Principals})
 		}
 
 		createdStr := ""
@@ -356,6 +367,7 @@ func (s *Server) identitiesJSON() []apiIdentity {
 			Runtime:     id.Runtime,
 			OnBehalfOf:  id.Principals(),
 			BySource:    bySource,
+			Incomplete:  incomplete,
 			Permissions: perms,
 			Remediation: remData,
 			Rotation:    rotData,

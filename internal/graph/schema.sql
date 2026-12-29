@@ -59,8 +59,8 @@ CREATE TABLE IF NOT EXISTS declared_models (
 --
 -- Every distinct chain a source gave, numbered within the source. stream is the
 -- bus file it came from, empty for an inventory: a load replaces the chains of
--- the files it read and no others. undeclared marks a file nothing declares, and
--- cut a file that gave the identity more chains than are kept. source and
+-- the files it read and no others. undeclared marks a file nothing declares.
+-- source and
 -- stream are both empty for a chain nobody recorded an owner for, which is kept
 -- beside the others and which no load replaces.
 CREATE TABLE IF NOT EXISTS on_behalf_of (
@@ -71,7 +71,6 @@ CREATE TABLE IF NOT EXISTS on_behalf_of (
     principal   TEXT NOT NULL,
     stream      TEXT NOT NULL DEFAULT '',
     undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
-    cut         BOOLEAN NOT NULL DEFAULT FALSE,
     PRIMARY KEY (identity_id, source, chain, position)
 );
 
@@ -85,7 +84,6 @@ ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS chain INT NOT NULL DEFAULT 0;
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS stream TEXT NOT NULL DEFAULT '';
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS undeclared BOOLEAN NOT NULL DEFAULT FALSE;
-ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS cut BOOLEAN NOT NULL DEFAULT FALSE;
 DO $$
 DECLARE
     narrow TEXT;
@@ -120,6 +118,18 @@ BEGIN
 END $$;
 
 ALTER TABLE identities DROP COLUMN IF EXISTS on_behalf_of;
+
+-- One row per file that named somebody else for the identity in a chain that was
+-- not taken: too long, or one too many. A finding over the identity says that it
+-- does not know everything. A table of its own, because a chain not taken has no
+-- principal, and because a release before 1.5.0 then leaves the mark alone.
+CREATE TABLE IF NOT EXISTS on_behalf_of_cut (
+    identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    source      TEXT NOT NULL,
+    stream      TEXT NOT NULL,
+    undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (identity_id, source, stream)
+);
 
 CREATE TABLE IF NOT EXISTS events (
     id          BIGSERIAL PRIMARY KEY,

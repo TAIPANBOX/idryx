@@ -38,8 +38,10 @@
 package stream
 
 import (
+	"cmp"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -130,6 +132,32 @@ var offBus = map[string]bool{
 // OffBus reports whether source is the name of something that is not read from
 // the bus. The case does not matter: a reader would not tell the two apart.
 func OffBus(source string) bool { return offBus[strings.ToLower(source)] }
+
+// The ranks of whose word a chain is.
+const (
+	Inventory  = iota // what the operator's own inventory declares
+	Declared          // a stream of the bus somebody declared, or one not recorded
+	Undeclared        // a file on the bus nothing declares
+)
+
+// Rank tells whose word a chain is.
+func Rank(c model.Chain) int {
+	switch {
+	case OffBus(c.Source):
+		return Inventory
+	case c.Undeclared:
+		return Undeclared
+	}
+	return Declared
+}
+
+// Order is the one order the words of several sources are shown in, to be used
+// with a sort by everything that lists them: a finding, the rotation advice, the
+// API and the dashboard. Whatever has to be left out of a list then falls off the
+// end that anybody can write to, and never off the inventory's.
+func Order(a, b model.Chain) int {
+	return cmp.Or(cmp.Compare(Rank(a), Rank(b)), cmp.Compare(a.Source, b.Source), cmp.Compare(a.Stream, b.Stream), slices.Compare(a.Principals, b.Principals))
+}
 
 // Policy maps a stream stem to the sources it may carry.
 type Policy struct {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
@@ -167,7 +168,8 @@ func rotateAzure(id model.Identity) string {
 	return strings.TrimSpace(sb.String())
 }
 
-// maxGrantsShown bounds how many principals the advice for one agent repeats.
+// maxGrantsShown is how many principals the advice for one agent repeats. Those
+// an inventory names are repeated whatever their number.
 const maxGrantsShown = 8
 
 func rotateAgent(id model.Identity) string {
@@ -178,23 +180,42 @@ func rotateAgent(id model.Identity) string {
 	// Each immediate principal, since any of the grants may be the live one.
 	// Quoted: on the bus it is text a producer wrote, and a line break in it
 	// would leave this comment and become Terraform.
-	var grants []string
-	for _, c := range id.OnBehalfOf {
+	type grant struct {
+		text string
+		by   model.Chain
+	}
+	var grants []grant
+	chains := slices.Clone(id.OnBehalfOf)
+	slices.SortStableFunc(chains, stream.Order)
+	for _, c := range chains {
 		if len(c.Principals) == 0 {
 			continue
 		}
-		grant := fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
+		text := fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
 			c.Principals[len(c.Principals)-1], c.Named())
-		if !slices.Contains(grants, grant) {
-			grants = append(grants, grant)
+		if !slices.ContainsFunc(grants, func(g grant) bool { return g.text == text }) {
+			grants = append(grants, grant{text, c})
 		}
 	}
-	for i, grant := range grants {
-		if i == maxGrantsShown {
-			sb.WriteString(fmt.Sprintf("# And %d more.\n", len(grants)-i))
+	more, onBus := 0, 0
+	for i, g := range grants {
+		if i < maxGrantsShown || stream.Rank(g.by) == stream.Inventory {
+			sb.WriteString(g.text)
+			continue
+		}
+		more++
+		if g.by.Stream != "" {
+			onBus++
+		}
+	}
+	if more > 0 {
+		sb.WriteString(fmt.Sprintf("# And %d more, %d of them named on the bus.\n", more, onBus))
+	}
+	for _, c := range chains {
+		if c.Cut {
+			sb.WriteString("# This list is INCOMPLETE: a delegation chain was not read.\n")
 			break
 		}
-		sb.WriteString(grant)
 	}
 	sb.WriteString(fmt.Sprintf("# 1. Issue a new token in the agent runtime/gateway for %q.\n", name))
 	sb.WriteString("# 2. Update the agent's secret store, then revoke the previous token.\n\n")

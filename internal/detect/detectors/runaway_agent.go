@@ -98,6 +98,9 @@ var spendEventTypes = map[model.EventType]bool{
 //     agent already showing a spend incident)
 //  4. blast radius (graph.BlastRadius, de-duplicated by permission name)
 //     at or above blastRadiusThreshold
+//
+// Where a delegation chain was not read (graph.Reach.Incomplete), 2 and 4 both
+// count, since either may hold.
 type RunawayAgent struct{}
 
 func NewRunawayAgent() *RunawayAgent { return &RunawayAgent{} }
@@ -133,8 +136,12 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 		if depth > 0 {
 			delegation += " (named by " + namedBy(reach.Sources()) + ")"
 		}
-		if missing := reach.Incomplete(); len(missing) > 0 {
-			delegation += "; delegation and blast radius are INCOMPLETE: " + tooMany(missing)
+		// What was not read counts as much as it could have come to: whoever adds
+		// one principal too many to a chain must not lower the verdict by it.
+		missing := reach.Incomplete()
+		unread := len(missing) > 0
+		if unread {
+			delegation += "; delegation and blast radius are INCOMPLETE: " + leftOut(missing)
 		}
 		blast := reach.Grants()
 		unattested := id.Attestation == "" || id.Attestation == "none"
@@ -145,17 +152,25 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			facts++
 			reasons = append(reasons, "privileged")
 		}
-		if depth >= 1 {
+		switch {
+		case depth >= 1:
 			facts++
 			reasons = append(reasons, fmt.Sprintf("delegation depth %d", depth))
+		case unread:
+			facts++
+			reasons = append(reasons, "delegation not read in full")
 		}
 		if unattested {
 			facts++
 			reasons = append(reasons, "unattested")
 		}
-		if len(blast) >= blastRadiusThreshold {
+		switch {
+		case len(blast) >= blastRadiusThreshold:
 			facts++
 			reasons = append(reasons, fmt.Sprintf("blast radius %d", len(blast)))
+		case unread:
+			facts++
+			reasons = append(reasons, "blast radius not known in full")
 		}
 		total := totalEvents(counts)
 		if total >= repeatedIncidentThreshold {

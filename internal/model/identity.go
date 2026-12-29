@@ -153,8 +153,12 @@ type Chain struct {
 	// Undeclared marks a chain from a bus file nothing declares: whoever can
 	// create a file on the bus picked its name.
 	Undeclared bool
-	// Cut marks that the file gave the identity more than MaxChains chains and
-	// the rest were not kept.
+	// Cut makes this not a chain but a mark, and it then has no Principals: the
+	// file named somebody else for the identity as well, in a chain that was not
+	// taken, because it was longer than agent-passport SPEC 5.1 allows or one more
+	// than MaxChains. What the identity reaches is then not known in full, and
+	// every reader has to say so. No part of such a chain is kept: a part would
+	// pass for the whole.
 	Cut        bool
 	Principals []string
 }
@@ -163,7 +167,7 @@ type Chain struct {
 // of one source. An agent serves a user or two, or a team; a file that names
 // more principals than this for one agent is either a flood or an agent whose
 // reach is not a question of its chains. The bound is per file, so a flood in
-// one cannot push out what another says, and it is never silent: see Cut.
+// one cannot push out what another says, and it is never silent: see Chain.Cut.
 const MaxChains = 64
 
 // ChainFrom is the OnBehalfOf of an identity one source describes.
@@ -185,25 +189,23 @@ func (c Chain) before(o Chain) int {
 
 // Join adds one chain to those of the same load. A chain that is there already
 // is not added twice, one that names nobody says nothing, and past MaxChains of
-// one file the rest are dropped and the file's are marked Cut.
+// one file the mark (Chain.Cut) is added in place of the rest.
 func Join(chains []Chain, c Chain) []Chain {
-	if len(c.Principals) == 0 {
+	if len(c.Principals) == 0 && !c.Cut {
 		return chains
 	}
 	i, found := slices.BinarySearchFunc(chains, c, Chain.before)
 	if found {
-		chains[i].Cut = chains[i].Cut || c.Cut
 		return chains
 	}
-	kept, last := 0, 0
-	for j := range chains {
-		if chains[j].sameFile(c) {
-			kept, last = kept+1, j
+	kept := 0
+	for _, have := range chains {
+		if have.sameFile(c) && !have.Cut {
+			kept++
 		}
 	}
-	if kept >= MaxChains {
-		chains[last].Cut = true
-		return chains
+	if kept >= MaxChains && !c.Cut {
+		return Join(chains, Chain{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared, Cut: true})
 	}
 	c.Principals = append([]string(nil), c.Principals...)
 	return slices.Insert(chains, i, c)
@@ -319,12 +321,13 @@ type Identity struct {
 // that chain as written. For several it is every principal they name, once each,
 // and not a chain anybody reported.
 func (i *Identity) Principals() []string {
-	if len(i.OnBehalfOf) == 1 {
-		return append([]string(nil), i.OnBehalfOf[0].Principals...)
+	chains := slices.DeleteFunc(slices.Clone(i.OnBehalfOf), func(c Chain) bool { return c.Cut })
+	if len(chains) == 1 {
+		return append([]string(nil), chains[0].Principals...)
 	}
 	var out []string
 	seen := map[string]bool{}
-	for _, c := range i.OnBehalfOf {
+	for _, c := range chains {
 		for j := len(c.Principals) - 1; j >= 0; j-- {
 			if p := c.Principals[j]; !seen[p] {
 				seen[p] = true
