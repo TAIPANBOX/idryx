@@ -876,7 +876,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 206 named mutants with those of invariants 22, 23 and 25, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 217 named mutants with those of invariants 22, 23 and 25, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1112,9 +1112,13 @@ an absent invariant.
     (`model.Alert.Same`), plus the event time for the detectors in `eventTimed`. The
     detector that writes a figure says that it moves, and nothing reads one back out
     of the finished line: a summary repeats names from the bus, and one that looks
-    like a count would hide the next finding. **A detector whose summary counts
-    something writes it with `say` and `grown{}` (`internal/detect/detectors/summary.go`),
-    and one that stamps an event's time adds itself to `eventTimed`.**
+    like a count would hide the next finding. **A detector whose summary counts how
+    often something happened, or how long ago, writes the figure with `say` and
+    `grown{}`; one that counts what it found (hosts, admins, sources, permissions) and does not name
+    all of it writes `members{}`, which puts a hash of the whole set into `Same`**
+    (`internal/detect/detectors/summary.go`): one more admin past the bound, or one in
+    place of another, is news. **One that stamps an event's time adds itself to
+    `eventTimed`.**
 
     A pass that fails is reported and forgets nothing. A signal lets a pass run
     `everyGrace` longer, under `docker stop`'s ten seconds, and then leaves it
@@ -1125,8 +1129,9 @@ an absent invariant.
     `scripts/detect-every-mutants.sh`, V1 to V18, with three cases in
     `gates-have-teeth.sh`; the figures of every detector that counts:
     `TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs`,
-    `TestANameThatReadsLikeAFigureIsAName` (`internal/detect/detectors`), M205 and
-    M206 of `scripts/postgres-parity-mutants.sh`;
+    `TestAnotherMemberOfWhatWasFoundIsAnotherFinding`,
+    `TestANameThatReadsLikeAFigureIsAName` (`internal/detect/detectors`), M205 to
+    M217 of `scripts/postgres-parity-mutants.sh`;
     scenarios: `features/detect-every.feature`. That a new detector is added to the
     first of these is held by review, not by a gate)*
 

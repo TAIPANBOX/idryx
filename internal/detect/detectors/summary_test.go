@@ -2,6 +2,7 @@ package detectors
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,7 @@ import (
 )
 
 // TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs goes over every detector that
-// counts: with more of the same the summary moves and Same does not, or
+// counts how often something happened: with more of the same the summary moves and Same does not, or
 // `detect --every` delivers the finding again each pass.
 func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 	withFixedNow(t)
@@ -24,32 +25,13 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 			}
 		}
 	}
+	// The same three destinations, connected to more and more often.
 	egress := func(id string) func(g *graph.Store, n int) {
 		return func(g *graph.Store, n int) {
-			for i := range n {
-				for _, host := range []string{"203.0.113.%d:443", "10.0.0.%d:443", "api.openai.com:%d"} {
-					g.AddEvent(model.Event{IdentityID: id, Type: model.EventEgress, Resource: fmt.Sprintf(host, 100-n+i), Time: fixedNow().Add(-time.Duration(i+1) * time.Minute)})
-				}
+			for i := range 3 * n {
+				host := []string{"203.0.113.1:443", "10.0.0.1:443", "api.openai.com:443"}[i%3]
+				g.AddEvent(model.Event{IdentityID: id, Type: model.EventEgress, Resource: host, Time: fixedNow().Add(-time.Duration(i+1) * time.Minute)})
 			}
-		}
-	}
-	admins := func(source string) func(g *graph.Store, n int) {
-		return func(g *graph.Store, n int) {
-			for i := range n + 8 {
-				admin := fmt.Sprintf("role:%02d", i)
-				g.AddIdentity(model.Identity{ID: admin, Source: "aws_iam", Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "a", Admin: true}}})
-				g.AddIdentity(model.Identity{ID: agent, Source: source, Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom(source, admin)})
-			}
-		}
-	}
-	allAdmins := func(source string) func(g *graph.Store, n int) {
-		return func(g *graph.Store, n int) {
-			admins(source)(g, n)
-			var chains []model.Chain
-			for i := range n + 8 {
-				chains = append(chains, model.ChainFrom(source, fmt.Sprintf("role:%02d", i))...)
-			}
-			g.AddLoad([]model.Identity{{ID: agent, Source: source, Type: model.IdentityAgent, OnBehalfOf: chains}}, graph.Lists{})
 		}
 	}
 	for _, c := range []struct {
@@ -83,20 +65,9 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 		{"stale_nhi", NewStaleNHI(), func(g *graph.Store, n int) {
 			g.AddIdentity(model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent, Created: fixedNow().Add(-time.Duration(100+n) * 24 * time.Hour)})
 		}},
-		{"shared_credential", NewSharedCredential(), func(g *graph.Store, n int) {
-			g.AddIdentity(model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent})
-			for i := range n + 3 {
-				g.AddEvent(model.Event{IdentityID: agent, IP: fmt.Sprint(i), Country: fmt.Sprint(i), Device: fmt.Sprint(i), Time: fixedNow()})
-			}
-		}},
 		{"beaconing", NewBeaconing(), func(g *graph.Store, n int) {
 			for i := range n + 20 {
 				g.AddEvent(model.Event{IdentityID: "proc:x", Type: model.EventEgress, Resource: "beacon.example:443", Time: fixedNow().Add(-time.Duration(i*(60+n)+i%3) * time.Second)})
-			}
-		}},
-		{"unmanaged_egress", NewUnmanagedEgress(), func(g *graph.Store, n int) {
-			for i := range n {
-				g.AddEvent(model.Event{IdentityID: ebpfcapture.IdentityPrefix + "x", Type: model.EventEgress, Resource: fmt.Sprintf("203.0.113.%d:443", 100-n+i), Time: fixedNow()})
 			}
 		}},
 		{"unrouted_egress", NewUnroutedEgress(), func(g *graph.Store, n int) {
@@ -110,13 +81,6 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 		{"unrouted_egress not judged", NewUnroutedEgress(), func(g *graph.Store, n int) {
 			events(agent, "web_fetch", "scopyx")(g, n)
 			egress("claimed:agent://acme.example/other")(g, 1)
-		}},
-		{"excessive_agency by an inventory", NewExcessiveAgency(), allAdmins("agents")},
-		{"excessive_agency by the bus", NewExcessiveAgency(), allAdmins("wardryx")},
-		{"excessive_agency by many sources", NewExcessiveAgency(), func(g *graph.Store, n int) {
-			for i := range n + 8 {
-				admins(fmt.Sprintf("s%02d", i))(g, -7)
-			}
 		}},
 	} {
 		alert := func(n int) model.Alert {
@@ -137,6 +101,133 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 		}
 	}
 }
+
+// TestAnotherMemberOfWhatWasFoundIsAnotherFinding goes over every detector that
+// counts what it found and does not name all of it: one more, or one in place of
+// another with the count unchanged, is another finding, and the order of loading is
+// not. The line a person reads has no trace of it but the count.
+func TestAnotherMemberOfWhatWasFoundIsAnotherFinding(t *testing.T) {
+	withFixedNow(t)
+	const agent = "agent://acme.example/planner"
+	event := func(g *graph.Store, e model.Event) {
+		e.Time = fixedNow().Add(-time.Minute)
+		g.AddEvent(e)
+	}
+	isAgent := func(g *graph.Store) {
+		g.AddIdentity(model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent})
+	}
+	admin := func(g *graph.Store, name string) {
+		g.AddIdentity(model.Identity{ID: name, Source: "aws_iam", Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "a", Admin: true}}})
+	}
+	// Eight admins that come first and are named, and then the member.
+	reaches := func(source string) func(g *graph.Store, m string) {
+		return func(g *graph.Store, m string) {
+			name := "role:z" + m
+			admin(g, name)
+			g.AddIdentity(model.Identity{ID: agent, Source: source, Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: source, Stream: m, Principals: []string{name}}}})
+			for i := range 8 {
+				admin(g, fmt.Sprintf("role:%02d", i))
+				g.AddIdentity(model.Identity{ID: agent, Source: source, Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: source, Stream: fmt.Sprint(i), Principals: []string{fmt.Sprintf("role:%02d", i)}}}})
+			}
+		}
+	}
+	claimed := func(g *graph.Store, host string) {
+		event(g, model.Event{IdentityID: "claimed:" + agent, Type: model.EventEgress, Resource: host + ".example:443"})
+	}
+	for _, c := range []struct {
+		name string
+		d    interface {
+			Detect(graph.Reader) []model.Alert
+		}
+		add func(g *graph.Store, member string)
+	}{
+		{"shared_credential, addresses", NewSharedCredential(), func(g *graph.Store, m string) {
+			isAgent(g)
+			event(g, model.Event{IdentityID: agent, IP: m})
+		}},
+		{"shared_credential, countries", NewSharedCredential(), func(g *graph.Store, m string) {
+			isAgent(g)
+			event(g, model.Event{IdentityID: agent, Country: m})
+		}},
+		{"shared_credential, devices", NewSharedCredential(), func(g *graph.Store, m string) {
+			isAgent(g)
+			event(g, model.Event{IdentityID: agent, Device: m})
+		}},
+		{"unmanaged_egress", NewUnmanagedEgress(), func(g *graph.Store, m string) {
+			event(g, model.Event{IdentityID: ebpfcapture.IdentityPrefix + "x", Type: model.EventEgress, Resource: m + ".example:443"})
+		}},
+		{"unrouted_egress", NewUnroutedEgress(), func(g *graph.Store, m string) {
+			event(g, model.Event{IdentityID: agent, Type: "web_fetch", Source: "scopyx"})
+			claimed(g, m)
+		}},
+		{"unrouted_egress after a refusal", NewUnroutedEgress(), func(g *graph.Store, m string) {
+			event(g, model.Event{IdentityID: agent, Type: model.EventWebBlocked, Source: "scopyx"})
+			claimed(g, m)
+		}},
+		{"runaway_agent, blast radius", NewRunawayAgent(), func(g *graph.Store, m string) {
+			isAgent(g)
+			event(g, model.Event{IdentityID: agent, Type: model.EventBudgetExhausted, Source: "tokenfuse"})
+			g.AddIdentity(model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent, Permissions: []model.Permission{{Name: "p" + m}}})
+		}},
+		{"excessive_agency by an inventory", NewExcessiveAgency(), func(g *graph.Store, m string) {
+			// An inventory gives all its chains in one load, so the members gather here.
+			admin(g, "role:z"+m)
+			id := model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent}
+			for _, have := range g.Identities() {
+				if have.ID == agent {
+					id.OnBehalfOf = slices.Clone(have.OnBehalfOf)
+				}
+			}
+			for i := range 8 {
+				admin(g, fmt.Sprintf("role:%02d", i))
+				id.OnBehalfOf = append(id.OnBehalfOf, model.ChainFrom("agents", fmt.Sprintf("role:%02d", i))...)
+			}
+			id.OnBehalfOf = append(id.OnBehalfOf, model.ChainFrom("agents", "role:z"+m)...)
+			g.AddLoad([]model.Identity{id}, graph.Lists{})
+		}},
+		{"excessive_agency by the bus", NewExcessiveAgency(), reaches("wardryx")},
+		{"excessive_agency by many sources", NewExcessiveAgency(), func(g *graph.Store, m string) {
+			admin(g, "role:a")
+			for i := range 8 {
+				s := fmt.Sprintf("s%02d", i)
+				g.AddIdentity(model.Identity{ID: agent, Source: s, Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom(s, "role:a")})
+			}
+			g.AddIdentity(model.Identity{ID: agent, Source: "z" + m, Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("z"+m, "role:a")})
+		}},
+	} {
+		found := func(of ...string) model.Alert {
+			t.Helper()
+			g := graph.New(nil)
+			for _, m := range of {
+				c.add(g, m)
+			}
+			got := c.d.Detect(g)
+			if len(got) != 1 {
+				t.Fatalf("%s with %v: %d findings, want one", c.name, of, len(got))
+			}
+			return got[0]
+		}
+		was := found("k", "l", "m", "n")
+		if turned := found("n", "m", "k", "l"); turned.Same != was.Same || turned.Summary != was.Summary {
+			t.Errorf("%s: another order of loading makes another finding:\n%s\n%s", c.name, was.Same, turned.Same)
+		}
+		if more := found("k", "l", "m", "n", "o"); more.Same == was.Same {
+			t.Errorf("%s: one more makes the same finding: %s", c.name, was.Same)
+		}
+		if other := found("k", "l", "m", "o"); other.Same == was.Same || other.Summary != was.Summary {
+			t.Errorf("%s: one in place of another, want one line for both and two findings:\n%s\n%s\n%s", c.name, was.Summary, other.Summary, was.Same)
+		}
+	}
+	if a, b := say("%d", members{2, []string{"a", "bc"}}), say("%d", members{2, []string{"ab", "c"}}); a.same == b.same {
+		t.Error("two sets whose names run together are one")
+	}
+	if a, b := say("%d", members{1, []string{"a"}}), say("%s", hashOf("a")); a.same == b.same {
+		t.Error("a name passes for a set")
+	}
+}
+
+// hashOf is what a set of one name prints as, spelled as a name.
+func hashOf(name string) string { return fmt.Sprintf("%v", members{of: []string{name}}.hash()) }
 
 // TestANameThatReadsLikeAFigureIsAName: the bus picks the names a summary repeats.
 func TestANameThatReadsLikeAFigureIsAName(t *testing.T) {

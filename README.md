@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-609-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-610-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -629,7 +629,7 @@ make serve     # then open http://localhost:8080
 
 **The other flags.** `--format human|json` prints the whole report of each pass to stdout, delivered or not; with `json` that is one array per pass, one after another. `--min-severity` applies to the sinks as before. There is no flag that changes the exit code of a run with `--every`: a failed delivery is retried, not turned into exit 3.
 
-**Delivery.** Each finding goes to each sink once in the life of the process. A sink that failed gets it again with the next pass, and only that sink. A finding that a pass no longer finds is forgotten, so if it comes back it is delivered again; a finding whose severity rose is delivered again. Two findings are the same one when detector, identity and summary agree, leaving out the figures that move (counts, days ago, an interval, the example destination picked from several), and for `mfa_fatigue`, `new_device`, `behavior_anomaly` and `impossible_travel` also the time of the event. What has been delivered is held in memory, so a restarted process delivers everything once more.
+**Delivery.** Each finding goes to each sink once in the life of the process. A sink that failed gets it again with the next pass, and only that sink. A finding that a pass no longer finds is forgotten, so if it comes back it is delivered again; a finding whose severity rose is delivered again. Two findings are the same one when detector, identity and summary agree, leaving out the figures that move (how often, days ago, an interval). A set a summary counts and does not name in full (destinations, addresses, admins, sources, permissions) is part of the finding, so one more member, or one in place of another, is delivered as a new one. For `mfa_fatigue`, `new_device`, `behavior_anomaly` and `impossible_travel` the time of the event is part of the finding as well. What has been delivered is held in memory, so a restarted process delivers everything once more.
 
 **Failures and stopping.** A pass that fails says why on stderr and the next one tries again, a first pass against a database that is not up yet included. What no later pass could mend ends the run at start: a bad flag or source name, a `--db` string or a sink address that does not parse, an unreadable header file, a journal that cannot be opened, or an input that is a pipe or a terminal and could be read only once. A file that does not exist yet is not such a thing. `SIGINT` and `SIGTERM` end the process with exit 0; a pass in progress has eight seconds to finish, and no journal line is left half written.
 

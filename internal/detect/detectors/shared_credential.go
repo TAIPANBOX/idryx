@@ -45,7 +45,7 @@ func (d *SharedCredential) Detect(g graph.Reader) []model.Alert {
 		// Flag if used across multiple origins (threshold > 2 distinct values)
 		if len(ips) > 2 || len(countries) > 2 || len(devices) > 2 {
 			summary := say("NHI credential sharing/leakage: used across %d IPs, %d countries, %d devices",
-				grown{len(ips)}, grown{len(countries)}, grown{len(devices)}).add(restsOnType(id))
+				members{len(ips), sortedKeys(ips)}, members{len(countries), sortedKeys(countries)}, members{len(devices), sortedKeys(devices)}).add(restsOnType(id))
 			alerts = append(alerts, summary.on(model.Alert{
 				Detector:   d.Name(),
 				IdentityID: id.ID,

@@ -74,6 +74,7 @@ PGWORD, ACROSS = "TestPgWhoseWordAnIdentityIsAsInMemory", "TestPgWhoseWordAnIden
 RENAMES = "TestALineOnTheBusDoesNotRenameAnIdentity"
 ITSOWN, OWNER = "TestAFileReplacesOnlyItsOwnWord", "TestWhoseWordAnOwnerIs"
 OWNERACROSS, PROVENPG = "TestPgWhoseWordAnOwnerIsAcrossReleases", "TestPgAProvenEventAsInMemory"
+MEMBER = "TestAnotherMemberOfWhatWasFoundIsAnotherFinding"
 DOCUMENTED = "TestTheDocumentedStatementsWithdrawOneChain"
 REMOVED = "TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement"
 PROVEN, ATTESTED = "internal/ingest/tokenfuse/proven.go", "TestOnlyACheckedCredentialSaysTheAgentIsAttested"
@@ -617,6 +618,28 @@ M = [
   "shown[i], same[i] = a.v, blank{}", "shown[i], same[i] = a.v, a.v", DETECT, "TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs"),
  ("M206", "a name with the mark of a figure is a figure", "internal/detect/detectors/summary.go",
   "shown[i], same[i] = a, escape.Replace(a)", "shown[i], same[i] = a, a", DETECT, "TestANameThatReadsLikeAFigureIsAName"),
+ ("M207", "one more admin of an inventory past the bound is no news", AGENCY,
+  "members{n, all[i:listed]}", "grown{n}", DETECT, MEMBER),
+ ("M208", "one more admin on the word of the bus past the bound is no news", AGENCY,
+  "members{len(bus), bus}", "grown{len(bus)}", DETECT, MEMBER),
+ ("M209", "one member in place of another is the same finding", "internal/detect/detectors/summary.go",
+  "shown[i], same[i] = a.v, a.hash()", "shown[i], same[i] = a.v, a.v", DETECT, MEMBER),
+ ("M210", "the order a set was loaded in is part of the finding", "internal/detect/detectors/summary.go",
+  "slices.Compact(slices.Sorted(slices.Values(m.of)))", "slices.Clone(m.of)", DETECT, MEMBER),
+ ("M211", "a person is shown the hash", "internal/detect/detectors/summary.go",
+  "shown[i], same[i] = a.v, a.hash()", "shown[i], same[i] = a.hash(), a.hash()", DETECT, MEMBER),
+ ("M212", "two sets whose names run together are one", "internal/detect/detectors/summary.go",
+  "fmt.Fprintf(h, \"%d:%s\", len(name), name)", "fmt.Fprint(h, name)", DETECT, MEMBER),
+ ("M213", "one more source past the bound is no news", AGENCY,
+  "members{n, names[maxSourcesNamed:]}", "grown{n}", DETECT, MEMBER),
+ ("M214", "one more address a credential is used from is no news", "internal/detect/detectors/shared_credential.go",
+  "members{len(ips), sortedKeys(ips)}", "grown{len(ips)}", DETECT, MEMBER),
+ ("M215", "one more destination of an unmanaged process is no news", "internal/detect/detectors/unmanaged_egress.go",
+  "members{len(destinations), destinations}", "grown{len(destinations)}", DETECT, MEMBER),
+ ("M216", "one more destination past the plane is no news", "internal/detect/detectors/unrouted_egress.go",
+  "agent, members{len(sp.public), sp.public}", "agent, grown{len(sp.public)}", DETECT, MEMBER),
+ ("M217", "another permission in the blast radius with the same count is no news", "internal/detect/detectors/runaway_agent.go",
+  "grants.of = append(grants.of, b.Permission.Name)", "_ = b", DETECT, MEMBER),
 ]
 
 wanted = set(sys.argv[1:])

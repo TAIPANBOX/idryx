@@ -100,3 +100,9 @@ Feature: detect can run again on an interval, in one process
     When both are found by one run
     Then each is delivered
   # @test:TestANameThatReadsLikeAFigureIsAName
+
+  Scenario: one more member of a set the summary only counts is news
+    Given an agent that reaches more admins than a summary names
+    When it reaches one more, or another in place of one that is not named
+    Then the finding is delivered again
+  # @test:TestAnotherMemberOfWhatWasFoundIsAnotherFinding

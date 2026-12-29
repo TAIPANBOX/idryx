@@ -86,17 +86,17 @@ const maxAdminsNamed = 8
 // (graph.Reach.Admins), each with the sources of every way to it. Those the
 // inventories lead to come first: a producer on the bus can name as many as it
 // likes, and must not push out the one an inventory declares. What is not spelled
-// out is counted by kind.
+// out is counted by kind, and who they are is part of what the finding is.
 func adminSummary(reach graph.Reach, admins [stream.Undeclared + 1][]string, depth int, deepBy []string) text {
 	var b text
 	all, listed := slices.Concat(admins[:]...), len(admins[stream.Inventory])
 	for i, admin := range all {
 		if i == maxAdminsNamed {
 			if n := listed - i; n > 0 {
-				b = b.add(say("; +%d more by an inventory", grown{n}))
+				b = b.add(say("; +%d more by an inventory", members{n, all[i:listed]}))
 			}
-			if n := len(all) - max(listed, i); n > 0 {
-				b = b.add(say("; +%d more on the word of the bus", grown{n}))
+			if bus := all[max(listed, i):]; len(bus) > 0 {
+				b = b.add(say("; +%d more on the word of the bus", members{len(bus), bus}))
 			}
 			break
 		}
@@ -128,7 +128,7 @@ const maxSourcesNamed = 8
 func namedBy(names []string) text {
 	var more text
 	if n := len(names) - maxSourcesNamed; n > 0 {
-		names, more = names[:maxSourcesNamed], say(" +%d more", grown{n})
+		names, more = names[:maxSourcesNamed], say(" +%d more", members{n, names[maxSourcesNamed:]})
 	}
 	return say("%s", strings.Join(names, ", ")).add(more)
 }

@@ -133,6 +133,10 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 		}
 		delegation = delegation.add(atLeast(reach.OrderLost()))
 		blast := reach.Grants()
+		grants := members{v: len(blast)}
+		for _, b := range blast {
+			grants.of = append(grants.of, b.Permission.Name)
+		}
 		unattested := id.Attestation == "" || id.Attestation == "none"
 
 		facts := 0
@@ -151,7 +155,7 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 		}
 		if len(blast) >= blastRadiusThreshold {
 			facts++
-			reasons = append(reasons, say("blast radius %d", len(blast)))
+			reasons = append(reasons, say("blast radius %d", grants))
 		}
 		total := totalEvents(counts)
 		if total >= repeatedIncidentThreshold {
@@ -191,7 +195,7 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 		}
 
 		alerts = append(alerts, say("agent spend incident: %s; %s; attestation=%s; blast radius %d permission(s); corroborating: %s",
-			formatEventCounts(counts), delegation, attestationLabel(id.Attestation), len(blast), why).add(restsOn(id)).on(model.Alert{
+			formatEventCounts(counts), delegation, attestationLabel(id.Attestation), grants, why).add(restsOn(id)).on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
