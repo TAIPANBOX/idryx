@@ -47,6 +47,7 @@ func (d *TaintedAgent) Detect(g graph.Reader) []model.Alert {
 			continue
 		}
 		count := 0
+		var newest time.Time
 		for _, e := range id.Events {
 			if e.Type != model.EventTaintBlock {
 				continue
@@ -55,6 +56,9 @@ func (d *TaintedAgent) Detect(g graph.Reader) []model.Alert {
 				continue
 			}
 			count++
+			if e.Time.After(newest) {
+				newest = e.Time
+			}
 		}
 		if count == 0 {
 			continue
@@ -74,6 +78,7 @@ func (d *TaintedAgent) Detect(g graph.Reader) []model.Alert {
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
+			Until:      newest.Add(taintBlockWindow),
 		}))
 	}
 	return alerts

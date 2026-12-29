@@ -304,3 +304,24 @@ CREATE TABLE IF NOT EXISTS remediations (
 );
 
 CREATE INDEX IF NOT EXISTS remediations_identity ON remediations (identity_id);
+
+-- What each file of each source gave at its latest load, which `idryx risk --db`
+-- reads to say which planes of evidence are read and whom each inventory saw. A
+-- load by a release before 1.6.0 records nothing here, so its sources count as
+-- not loaded until they are loaded again.
+CREATE TABLE IF NOT EXISTS coverage_loads (
+    source      TEXT NOT NULL,
+    file        TEXT NOT NULL,
+    last_loaded TIMESTAMPTZ NOT NULL,
+    records     INT  NOT NULL,
+    refused     INT  NOT NULL,
+    PRIMARY KEY (source, file)
+);
+
+CREATE TABLE IF NOT EXISTS coverage_identities (
+    source      TEXT NOT NULL,
+    file        TEXT NOT NULL,
+    identity_id TEXT NOT NULL,
+    PRIMARY KEY (source, file, identity_id),
+    FOREIGN KEY (source, file) REFERENCES coverage_loads (source, file) ON DELETE CASCADE
+);

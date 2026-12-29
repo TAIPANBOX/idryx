@@ -112,6 +112,7 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 		}
 
 		counts := map[model.EventType]int{}
+		var newest time.Time
 		for _, e := range id.Events {
 			if !spendEventTypes[e.Type] {
 				continue
@@ -120,6 +121,9 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 				continue
 			}
 			counts[e.Type]++
+			if e.Time.After(newest) {
+				newest = e.Time
+			}
 		}
 		if len(counts) == 0 {
 			continue
@@ -200,6 +204,7 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
+			Until:      newest.Add(spendWindow),
 		}))
 	}
 	// g.Identities() is documented to return identities sorted by ID for

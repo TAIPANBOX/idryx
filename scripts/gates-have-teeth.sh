@@ -297,6 +297,31 @@ run_case "detectors-complete: a detector nobody registered" fail \
 	"$(py 'edit("cmd/idryx/main.go", "detectors.NewBeaconing(),", "")')" \
 	"NewBeaconing is defined but never registered"
 
+run_case "detectors-complete: a detector with no class" fail \
+	'./scripts/detectors-complete.sh' \
+	"$(py 'import re
+p = "internal/risk/classes.go"
+s = open(p).read()
+n, c = re.subn(r"\t\"beaconing\":[^\n]*\n", "", s)
+assert c == 1
+open(p, "w").write(n)')" \
+	"beaconing has no class and source plane"
+
+run_case "detectors-complete: a detector with no source plane" fail \
+	'./scripts/detectors-complete.sh' \
+	"$(py 'import re
+p = "internal/risk/classes.go"
+s = open(p).read()
+n, c = re.subn(r"(\"beaconing\":[^\n]*\[\]Plane\{)[A-Za-z]+", r"\1", s)
+assert c == 1
+open(p, "w").write(n)')" \
+	"beaconing has no class and source plane"
+
+run_case "detectors-complete: a class for a detector that is not there" fail \
+	'./scripts/detectors-complete.sh' \
+	"$(py 'edit("internal/risk/classes.go", "\"beaconing\":", "\"beacons\":")')" \
+	"and no detector has that name"
+
 run_case "diagrams: a stale headline count" fail \
 	'./scripts/diagrams-match-detectors.sh' \
 	"$(py 'import re

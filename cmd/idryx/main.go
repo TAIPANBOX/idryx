@@ -35,6 +35,7 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/model"
 	"github.com/TAIPANBOX/idryx/internal/remediation"
 	"github.com/TAIPANBOX/idryx/internal/report"
+	"github.com/TAIPANBOX/idryx/internal/risk"
 	"github.com/TAIPANBOX/idryx/internal/server"
 	"github.com/TAIPANBOX/idryx/internal/sink"
 )
@@ -89,6 +90,8 @@ func run(args []string) error {
 	switch args[0] {
 	case "detect":
 		return runDetect(args[1:])
+	case "risk":
+		return runRisk(args[1:])
 	case "bom":
 		return runBom(args[1:])
 	case "ai-inventory":
@@ -115,6 +118,7 @@ func usage() {
 
 commands:
   detect        ingest a log, run detectors, print/deliver alerts
+  risk          ingest a log, give every agent one risk level with its reasons
   bom           ingest a log, emit an Agent Bill of Materials (CycloneDX JSON)
   serve         ingest a log and serve a read-only web dashboard
   load          ingest a log into a Postgres graph (--db)
@@ -374,6 +378,12 @@ func buildGraph(source, privileged, path, db, ctPath, auditPath, passports strin
 // buildGraphContext is buildGraph with a context that bounds and ends the
 // database read.
 func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath, auditPath, passports string, loads loadList) (graph.Reader, error) {
+	return buildGraphCovering(ctx, nil, source, privileged, path, db, ctPath, auditPath, passports, loads)
+}
+
+// buildGraphCovering is buildGraphContext that also says in read what was read:
+// this run's files, or what `idryx load` recorded in the database.
+func buildGraphCovering(ctx context.Context, read *coverage, source, privileged, path, db, ctPath, auditPath, passports string, loads loadList) (graph.Reader, error) {
 	if err := checkUsageFlags(source, db, ctPath, auditPath, loads); err != nil {
 		return nil, err
 	}
@@ -384,6 +394,17 @@ func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath
 			return nil, err
 		}
 		defer store.Close()
+		// What was loaded is read before the graph. A load records it after its
+		// data is committed, so it never vouches for more than the graph holds.
+		if read != nil {
+			recorded, err := store.Coverage(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("read what was loaded: %w", err)
+			}
+			for _, l := range recorded {
+				read.add(risk.Load{Source: l.Source, File: l.File, Age: l.Age, Records: l.Records, Refused: l.Refused, Identities: l.Identities})
+			}
+		}
 		snap, err := store.Snapshot(ctx)
 		if err != nil {
 			return nil, err
@@ -395,7 +416,7 @@ func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath
 		// alice@x.com` ranked alice exactly as if she were not named, across
 		// the ten detectors that raise severity for a privileged identity.
 		snap.MarkPrivileged(privilegedSet(privileged))
-		if err := loadPassports(snap, passports); err != nil {
+		if err := loadPassports(snap, passports, read); err != nil {
 			return nil, err
 		}
 		return snap, nil
@@ -407,21 +428,21 @@ func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath
 	// (e.g. agent_shadow_tool, which needs agents + mcp) only fire here.
 	if len(loads) > 0 {
 		for _, spec := range loads {
-			if err := populate(g, withUsagePaths(spec, ctPath, auditPath)); err != nil {
+			if err := populate(g, withUsagePaths(spec, ctPath, auditPath), read); err != nil {
 				return nil, err
 			}
 		}
-		if err := loadPassports(g, passports); err != nil {
+		if err := loadPassports(g, passports, read); err != nil {
 			return nil, err
 		}
 		return g, nil
 	}
 
 	// Single source.
-	if err := populate(g, loadSpec{Source: source, Path: path, CTPath: ctPath, AuditPath: auditPath}); err != nil {
+	if err := populate(g, loadSpec{Source: source, Path: path, CTPath: ctPath, AuditPath: auditPath}, read); err != nil {
 		return nil, err
 	}
-	if err := loadPassports(g, passports); err != nil {
+	if err := loadPassports(g, passports, read); err != nil {
 		return nil, err
 	}
 	return g, nil
@@ -431,7 +452,7 @@ func buildGraphContext(ctx context.Context, source, privileged, path, db, ctPath
 // directory or glob, per the passport package) and merges each into g via
 // AddIdentity — the same enrichment path aws_iam/gcp_iam usage data takes.
 // A no-op when dirOrGlob is empty (the flag was not set).
-func loadPassports(g *graph.Store, dirOrGlob string) error {
+func loadPassports(g *graph.Store, dirOrGlob string, read *coverage) error {
 	if dirOrGlob == "" {
 		return nil
 	}
@@ -442,6 +463,7 @@ func loadPassports(g *graph.Store, dirOrGlob string) error {
 	for _, id := range ids {
 		g.AddIdentity(id)
 	}
+	read.add(described(passportSource, dirOrGlob, ids, rep.Malformed))
 	reportPassports(dirOrGlob, rep)
 	return nil
 }
@@ -495,7 +517,7 @@ func loadAgentBus(pathOrGlob string) ([]model.Identity, []model.Event, tokenfuse
 
 // populate ingests one source spec into g. Inventory sources add identities;
 // event sources add events; aws_iam/gcp_iam optionally fold in usage enrichment.
-func populate(g *graph.Store, spec loadSpec) error {
+func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 	// tokenfuse, wardryx, mockryx and verdryx are hybrid sources on the
 	// shared agent-event bus (agent-passport SPEC §6.3): each produces both
 	// identities and behavioral events from the same NDJSON envelopes, and
@@ -511,6 +533,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 		for _, e := range events {
 			g.AddEvent(e)
 		}
+		read.add(busLoads(spec.Source, rep)...)
 		reportTokenFuse(spec.Source, spec.Path, rep)
 		return nil
 	}
@@ -533,6 +556,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 		for _, id := range ids {
 			g.AddIdentity(id)
 		}
+		read.add(described(spec.Source, spec.Path, ids, 0))
 		return nil
 	}
 
@@ -549,6 +573,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 		for _, id := range ids {
 			g.AddIdentity(id)
 		}
+		read.add(described(spec.Source, spec.Path, ids, 0))
 		return nil
 	}
 
@@ -557,6 +582,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 		return err
 	} else if ok {
 		g.AddLoad(ids, graph.Lists{Chain: spec.Source == "agents"})
+		read.add(described(spec.Source, spec.Path, ids, rep.Malformed))
 		reportIngest(spec.Source, spec.Path, rep)
 		return nil
 	}
@@ -569,6 +595,7 @@ func populate(g *graph.Store, spec loadSpec) error {
 	for _, e := range events {
 		g.AddEvent(e)
 	}
+	read.add(risk.Load{Source: spec.Source, File: fileKey(spec.Path), Records: len(events), Refused: rep.Malformed})
 	reportIngest(spec.Source, spec.Path, rep)
 	return nil
 }
@@ -723,7 +750,16 @@ func reportIngest(source, path string, rep ingest.Report) {
 
 // runDetectors runs all detectors over the graph and returns their alerts.
 func runDetectors(g graph.Reader) []model.Alert {
-	ds := []detect.Detector{
+	var alerts []model.Alert
+	for _, d := range registeredDetectors() {
+		alerts = append(alerts, d.Detect(g)...)
+	}
+	return alerts
+}
+
+// registeredDetectors are the detectors every run of detect and risk has.
+func registeredDetectors() []detect.Detector {
+	return []detect.Detector{
 		detectors.NewImpossibleTravel(),
 		detectors.NewMFAFatigue(),
 		detectors.NewNewDevice(),
@@ -752,11 +788,6 @@ func runDetectors(g graph.Reader) []model.Alert {
 		detectors.NewUnroutedEgress(),
 		detectors.NewClaimedAgentUnattested(),
 	}
-	var alerts []model.Alert
-	for _, d := range ds {
-		alerts = append(alerts, d.Detect(g)...)
-	}
-	return alerts
 }
 
 // inputArg validates the input combination and returns the positional file path.
@@ -1320,6 +1351,9 @@ func runLoad(args []string) error {
 		if err := store.RecordLoad(context.Background(), read); err != nil {
 			return err
 		}
+		if err := recordCoverage(store, busLoads(*source, rep)...); err != nil {
+			return err
+		}
 		if err := reportStaleChains(store); err != nil {
 			return err
 		}
@@ -1359,6 +1393,9 @@ func runLoad(args []string) error {
 		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
+		if err := recordCoverage(store, described(*source, fs.Arg(0), ids, rep.Malformed)); err != nil {
+			return err
+		}
 		if err := reportStaleChains(store); err != nil {
 			return err
 		}
@@ -1376,6 +1413,9 @@ func runLoad(args []string) error {
 		return err
 	}
 	if err := recordFileLoad(store, *source, len(events), rep, data); err != nil {
+		return err
+	}
+	if err := recordCoverage(store, risk.Load{Source: *source, File: fileKey(fs.Arg(0)), Records: len(events), Refused: rep.Malformed}); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
@@ -1488,6 +1528,17 @@ func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Re
 	return store.RecordLoad(context.Background(), map[string]int{source: rep.Malformed})
 }
 
+// recordCoverage records, for `idryx risk --db`, what each file of this load
+// gave. A file that gave nothing is recorded too: it is what keeps its plane from
+// passing for read.
+func recordCoverage(store *graph.PgStore, loads ...risk.Load) error {
+	recorded := make([]graph.CoverageLoad, len(loads))
+	for i, l := range loads {
+		recorded[i] = graph.CoverageLoad{Source: l.Source, File: l.File, Records: l.Records, Refused: l.Refused, Identities: l.Identities}
+	}
+	return store.RecordCoverage(context.Background(), recorded)
+}
+
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
 // ingests each as an identity into the Postgres graph, mirroring the
 // tokenfuse hybrid-source ingestion above. A no-op when dirOrGlob is empty.
@@ -1500,6 +1551,9 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 		return fmt.Errorf("load passports: %w", err)
 	}
 	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {
+		return err
+	}
+	if err := recordCoverage(store, described(passportSource, dirOrGlob, ids, rep.Malformed)); err != nil {
 		return err
 	}
 	// A directory with no passport in it was read; one whose every passport was

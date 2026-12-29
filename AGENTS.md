@@ -17,7 +17,8 @@ go test ./...                     # all packages MUST be ok
 ./scripts/reproducible-build.sh   # the release asset names (invariant 6)
 ./scripts/ebpf-optional.sh        # invariant 4, the eBPF layer is optional
 ./scripts/diagrams-match-detectors.sh  # invariant 8, the pictures count what exists
-./scripts/detectors-complete.sh   # every detector registered and tested
+./scripts/detectors-complete.sh   # every detector registered, tested, with a class and a plane
+./scripts/risk-mutants.sh         # invariants 26 and 27, each rule of the level can still fail
 ./scripts/compat-surface.sh       # invariant 16, the promised surface is in the code
 ./scripts/features-are-bound.sh   # invariant 17, every scenario names a test that exists
 ./scripts/usage-gaps-complete.sh  # invariant 19, the usage report's names are one list
@@ -48,6 +49,9 @@ correct and is not something to work around. It runs in ci.yml's `ebpf` job,
 together with its own cases from `gates-have-teeth.sh`, and that job is a
 required check. If you touched `connect.c`, you changed that object and CI will
 say so; the container the job uses is the way to settle it locally.
+
+**`./scripts/risk-mutants.sh db` needs a Postgres too** and runs in the
+`integration` job.
 
 **`./scripts/postgres-parity-mutants.sh` (invariants 21, 22, 23 and 25) is not on it either**,
 because it needs a Postgres: set `DATABASE_URL` and run it after
@@ -83,7 +87,7 @@ unformatted and would have reddened CI, don't repeat it.
 One core, many connectors. Data flows: **source → graph → detectors → output**.
 
 ```
-cmd/idryx/main.go        CLI: detect | bom | serve | load | remediate | version
+cmd/idryx/main.go        CLI: detect | risk | bom | serve | load | remediate | version
 internal/model           Identity, Event, Permission, Alert, Severity (the shared types)
 internal/ingest          source connectors -> []model.Event OR []model.Identity
 internal/ingest/tokenfuse  agent-event NDJSON connector, shared by every bus producer
@@ -94,6 +98,7 @@ internal/graph           Store (in-memory) + PgStore (Postgres); both satisfy gr
 internal/baseline        per-identity behavioral baseline (Build / NewProfile+Observe / Score)
 internal/detect          Detector interface
 internal/detect/detectors  the concrete detectors
+internal/risk            one level per agent, from the findings and from what was read
 internal/bom             CycloneDX Agent-BOM builder
 internal/remediation     right-sizing + credential-rotation Terraform generation
 internal/enforce         opens a GitHub PR from remediation output (git + gh)
@@ -124,7 +129,8 @@ Hard rules:
 3. For time, call the package-level `now()` (in `util.go`/detectors), never
    `time.Now()` directly, so tests can pin the clock with `withFixedNow(t)`.
 4. Skip identity kinds you don't target (e.g. NHI detectors `continue` on humans).
-5. Register it in `runDetectors` in `cmd/idryx/main.go`. **A detector that isn't
+5. Register it in `registeredDetectors` in `cmd/idryx/main.go`, and give it a
+   class and its source planes in `internal/risk/classes.go`. **A detector that isn't
    registered does nothing**, this is the most common omission.
 6. Add `<name>_test.go` using the shared `detect(d, g)` helper and `withFixedNow(t)`;
    assert both positive and negative cases (the wrong identity kind must NOT fire).
@@ -1286,6 +1292,35 @@ uncounted.
 
 The branch is kept as the design record: `feat/the-sensor-reads-the-kernels-own-copy`,
 closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
+
+26. **An agent's risk level is made of its findings and of what was read, and
+   of nothing else; `baseline` needs every needed plane read and the agent seen
+   in it** (@decided 2026-12-29). The five levels are `critical`, `high`,
+   `elevated`, `unknown` and `baseline`, and no data is `unknown`. The floor is
+   the worst severity of the agent's findings (medium reads `elevated`). One
+   rule, one step: at `high`, a high finding of class `behaviour` together with
+   a high finding of another class is `critical`. A plane is read only where a
+   source of it was loaded and every loaded one is fresh (48 hours), gave a
+   record and refused none; the event planes must also hold an event of the
+   agent from the last 30 days, and the inventory planes must describe it. Over
+   `--db` the record is what `idryx load` wrote for each file
+   (`coverage_loads`), so both stores answer alike. A `claimed:` subject has no
+   level and moves none. `internal/risk` reads the graph for who the agents
+   are, what saw them and the context shown; it judges no fact a detector
+   judges. The reference model in `internal/risk/model_test.go` decides every
+   scenario a second time by rules of its own. *(test: `internal/risk`,
+   `cmd/idryx/risk_test.go`, `scripts/risk-mutants.sh`; gate:
+   `scripts/detectors-complete.sh` holds that every detector has a class and a
+   plane)*
+
+27. **A level never stands without its reasons** (@decided 2026-12-29). Every
+   level above `baseline` comes with the detector and severity of each finding
+   behind it, or with the planes that were not read or did not see the agent.
+   There is no weighted score. Reasons carry detector names, severities and
+   plane names, never a finding's summary and never a person's id, and stand in
+   one order: the same graph gives the same bytes. *(test:
+   `TestALevelNeverStandsWithoutItsReason`, `TestReasonsAreExactAndOrdered`,
+   `TestSameGraphSameOutputByteForByte`)*
 
 ## Standing rule
 

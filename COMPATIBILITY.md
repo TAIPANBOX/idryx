@@ -79,6 +79,9 @@ Status: frozen at 1.0.0 (2026-09-13): the surface below is the promise of this m
 
 - the egress log JSON that ebpf-capture writes
 - the dashboard HTML
+- the `risk` subcommand, its flags and its human output
+- the `idryx.risk/v1` JSON document of `risk --format json`
+- the `IDRYX_RISK_PLANES` environment name
 
 ## Support
 

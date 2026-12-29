@@ -1,0 +1,335 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
+	"github.com/TAIPANBOX/idryx/internal/risk"
+)
+
+var riskNow = time.Now().UTC().Truncate(time.Second)
+
+const td = "agent://acme.example/"
+
+// riskEstate writes a small estate: every plane, and agents that differ in one
+// thing each.
+//
+//	calm    seen by every plane, nothing against it
+//	tainted a blocked taint action and an admin principal
+//	silent  in the inventory, in no journal and no egress log
+//	stray   only on the bus, in no inventory
+type estate struct {
+	agents, bus, egress, iam, mcp, passports string
+}
+
+func writeEstate(t *testing.T, shuffle *rand.Rand) estate {
+	t.Helper()
+	dir := t.TempDir()
+	mix := func(rows []string) []string {
+		out := slices.Clone(rows)
+		if shuffle != nil {
+			shuffle.Shuffle(len(out), func(i, j int) { out[i], out[j] = out[j], out[i] })
+		}
+		return out
+	}
+	write := func(name, body string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	ago := func(d time.Duration) string { return riskNow.Add(-d).Format(time.RFC3339) }
+	line := func(agent, kind string, at time.Duration) string {
+		return fmt.Sprintf(`{"schema":"taipanbox.dev/agent-event/v0.2","ts":%q,"source":"tokenfuse","type":%q,"agent_id":%q,"run_id":"r","severity":"info","data":{}}`, ago(at), kind, td+agent)
+	}
+	var agents, flows, passports []string
+	for _, a := range []string{"calm", "tainted", "silent"} {
+		boss := ""
+		if a == "tainted" {
+			boss = `,"onBehalfOf":"arn:aws:iam::1:user/boss"`
+		}
+		agents = append(agents, fmt.Sprintf(`{"id":%q,"owner":"team","runtime":"k8s","tools":["read"],"usedTools":["read"]%s}`, td+a, boss))
+		if a != "silent" {
+			flows = append(flows, fmt.Sprintf(`{"time":%q,"identity":%q,"destination":"files.internal:443"}`, ago(time.Hour), td+a))
+		}
+		passports = append(passports, a)
+	}
+	bus := []string{
+		line("calm", "tool_call", 2*time.Hour),
+		line("tainted", "taint_block", 3*time.Hour),
+		line("stray", "tool_call", time.Hour),
+	}
+	pdir := filepath.Join(dir, "passports")
+	if err := os.Mkdir(pdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range passports {
+		write("passports/"+a+".json", fmt.Sprintf(`{"schema":"taipanbox.dev/agent-passport/v0.1","id":%q,"owner":"team","runtime":"k8s","attestation":{"method":"oidc"}}`, td+a))
+	}
+	return estate{
+		agents:    write("agents.json", `{"agents":[`+strings.Join(mix(agents), ",")+`]}`),
+		bus:       write("tokenfuse.ndjson", strings.Join(mix(bus), "\n")+"\n"),
+		egress:    write("egress.json", `{"flows":[`+strings.Join(mix(flows), ",")+`]}`),
+		iam:       write("iam.json", `{"UserDetailList":[{"UserName":"boss","Arn":"arn:aws:iam::1:user/boss","AttachedManagedPolicies":[{"PolicyName":"AdministratorAccess","PolicyArn":"arn:aws:iam::aws:policy/AdministratorAccess"}]}]}`),
+		mcp:       write("mcp.json", `{"registry":["files"],"servers":[{"name":"files","url":"https://files.internal","tools":["read"]}]}`),
+		passports: pdir,
+	}
+}
+
+func (e estate) args(shuffle *rand.Rand, extra ...string) []string {
+	specs := []string{"agents:" + e.agents, "aws_iam:" + e.iam, "tokenfuse:" + e.bus, "egress:" + e.egress, "mcp:" + e.mcp}
+	if shuffle != nil {
+		shuffle.Shuffle(len(specs), func(i, j int) { specs[i], specs[j] = specs[j], specs[i] })
+	}
+	args := []string{"--passports", e.passports}
+	for _, s := range specs {
+		args = append(args, "--load", s)
+	}
+	return append(args, extra...)
+}
+
+func riskOut(t *testing.T, args []string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := writeRisk(&b, args, func() time.Time { return riskNow }); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// levels is one line an agent: its name, level and what explains it.
+func levels(t *testing.T, out []byte) []string {
+	t.Helper()
+	var r risk.Report
+	if err := json.Unmarshal(out, &r); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	var rows []string
+	for _, a := range r.Agents {
+		var why []string
+		for _, x := range a.Reasons {
+			why = append(why, x.Detector+":"+x.Severity)
+		}
+		for _, p := range a.NotRead {
+			why = append(why, "not_read:"+string(p))
+		}
+		for _, p := range a.NotObserved {
+			why = append(why, "not_observed:"+string(p))
+		}
+		rows = append(rows, strings.TrimPrefix(a.Agent, td)+" "+string(a.Level)+" "+strings.Join(why, " "))
+	}
+	sort.Strings(rows)
+	return rows
+}
+
+func TestRiskGivesEachAgentItsLevelFromTheFiles(t *testing.T) {
+	e := writeEstate(t, nil)
+	got := levels(t, riskOut(t, e.args(nil, "--format", "json")))
+	want := []string{
+		"calm baseline ",
+		"silent unknown not_observed:spend_firewall not_observed:egress",
+		// On the bus alone: its BOM is incomplete, and no inventory saw it.
+		"stray elevated bom_incomplete:medium not_observed:registry not_observed:permissions not_observed:egress",
+		"tainted critical excessive_agency:high tainted_agent:high",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("levels:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestSameGraphSameOutputByteForByte(t *testing.T) {
+	r := rand.New(rand.NewSource(7))
+	e := writeEstate(t, nil)
+	first := riskOut(t, e.args(nil, "--format", "json"))
+	human := riskOut(t, e.args(nil))
+	for n := range 200 {
+		for _, f := range []string{e.agents, e.egress, e.bus} {
+			reorder(t, r, f)
+		}
+		if got := riskOut(t, e.args(r, "--format", "json")); !bytes.Equal(got, first) {
+			t.Fatalf("permutation %d:\n%s\nfirst:\n%s", n, got, first)
+		}
+		if got := riskOut(t, e.args(r)); !bytes.Equal(got, human) {
+			t.Fatalf("permutation %d:\n%s\nfirst:\n%s", n, got, human)
+		}
+	}
+}
+
+// reorder puts the records of a file in another order.
+func reorder(t *testing.T, r *rand.Rand, path string) {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var head, tail, sep string
+	s := strings.TrimSuffix(string(body), "\n")
+	switch {
+	case strings.HasPrefix(s, `{"agents":[`):
+		head, tail, sep = `{"agents":[`, "]}", "},{"
+	case strings.HasPrefix(s, `{"flows":[`):
+		head, tail, sep = `{"flows":[`, "]}", "},{"
+	default:
+		sep = "\n"
+	}
+	s = strings.TrimSuffix(strings.TrimPrefix(s, head), tail)
+	if sep == "},{" {
+		s = strings.TrimSuffix(strings.TrimPrefix(s, "{"), "}")
+	}
+	parts := strings.Split(s, sep)
+	r.Shuffle(len(parts), func(i, j int) { parts[i], parts[j] = parts[j], parts[i] })
+	s = strings.Join(parts, sep)
+	if sep == "},{" {
+		s = "{" + s + "}"
+	}
+	if err := os.WriteFile(path, []byte(head+s+tail+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A file that gives less than it should takes baseline away from the calm agent.
+func TestAFileThatReadsShortLeavesNoBaseline(t *testing.T) {
+	calm := func(out []byte) string {
+		for _, row := range levels(t, out) {
+			if strings.HasPrefix(row, "calm ") {
+				return row
+			}
+		}
+		return ""
+	}
+	for name, c := range map[string]struct {
+		change func(estate) []string
+		want   string
+	}{
+		"an inventory of nothing": {func(e estate) []string {
+			os.WriteFile(e.agents, []byte(`{"agents":[]}`), 0o600)
+			return nil
+		}, "calm unknown not_read:registry not_read:permissions"},
+		"a document of another kind": {func(e estate) []string {
+			os.WriteFile(e.mcp, []byte(`{"error":"forbidden"}`), 0o600)
+			return nil
+		}, "calm unknown not_read:mcp"},
+		"an empty journal": {func(e estate) []string {
+			os.WriteFile(e.bus, nil, 0o600)
+			return nil
+		}, "calm unknown not_read:spend_firewall"},
+		"a torn line in the journal": {func(e estate) []string {
+			f, _ := os.OpenFile(e.bus, os.O_APPEND|os.O_WRONLY, 0o600)
+			f.WriteString(`{"schema":` + "\n")
+			f.Close()
+			return nil
+		}, "calm unknown not_read:spend_firewall"},
+		"a line too long to read": {func(e estate) []string {
+			f, _ := os.OpenFile(e.bus, os.O_APPEND|os.O_WRONLY, 0o600)
+			f.WriteString(strings.Repeat("x", 5<<20) + "\n")
+			f.Close()
+			return nil
+		}, "calm unknown not_read:spend_firewall"},
+		"a flow with no time": {func(e estate) []string {
+			body, _ := os.ReadFile(e.egress)
+			os.WriteFile(e.egress, bytes.Replace(body, []byte(`{"flows":[`), []byte(`{"flows":[{"identity":"x","time":"no"},`), 1), 0o600)
+			return nil
+		}, "calm unknown not_read:egress"},
+		"a second inventory of nothing": {func(e estate) []string {
+			p := filepath.Join(filepath.Dir(e.agents), "azure.json")
+			os.WriteFile(p, []byte(`{}`), 0o600)
+			return []string{"--load", "gcp_iam:" + p}
+		}, "calm unknown not_read:permissions"},
+		"a second journal that is quiet": {func(e estate) []string {
+			p := filepath.Join(filepath.Dir(e.agents), "tokenfuse-mcp.ndjson")
+			os.WriteFile(p, nil, 0o600)
+			return []string{"--load", "tokenfuse:" + p}
+		}, "calm baseline "},
+	} {
+		e := writeEstate(t, nil)
+		extra := c.change(e)
+		if got := calm(riskOut(t, e.args(nil, append(extra, "--format", "json")...))); got != c.want {
+			t.Errorf("%s: %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// An agent the inventory does not list is not baseline on the word of the file
+// that lists others.
+func TestAnAgentAnotherFileListsIsNotSeen(t *testing.T) {
+	e := writeEstate(t, nil)
+	out := levels(t, riskOut(t, []string{"--format", "json", "--load", "tokenfuse:" + e.bus, "--load", "mcp:" + e.mcp, "--planes", "registry,mcp"}))
+	for _, row := range out {
+		if strings.Contains(row, " baseline") {
+			t.Errorf("%q: no inventory was read", row)
+		}
+	}
+}
+
+func TestRiskPlanesComeFromTheFlagThenTheEnvironment(t *testing.T) {
+	e := writeEstate(t, nil)
+	declared := func(extra ...string) []risk.Plane {
+		var r risk.Report
+		if err := json.Unmarshal(riskOut(t, e.args(nil, append(extra, "--format", "json")...)), &r); err != nil {
+			t.Fatal(err)
+		}
+		return r.DeclaredOut
+	}
+	t.Setenv(riskPlanesEnv, "registry,permissions,spend_firewall")
+	if got := declared(); !slices.Equal(got, []risk.Plane{risk.Egress, risk.MCP}) {
+		t.Errorf("from the environment: %v", got)
+	}
+	if got := declared("--planes", "registry,permissions,spend_firewall,egress"); !slices.Equal(got, []risk.Plane{risk.MCP}) {
+		t.Errorf("the flag over the environment: %v", got)
+	}
+	t.Setenv(riskPlanesEnv, "nothing")
+	err := writeRisk(&bytes.Buffer{}, e.args(nil), time.Now)
+	if err == nil || !strings.Contains(err.Error(), riskPlanesEnv) {
+		t.Errorf("a plane that does not exist: %v", err)
+	}
+}
+
+func TestRiskRefusesAFormatItDoesNotWrite(t *testing.T) {
+	e := writeEstate(t, nil)
+	if err := run(append([]string{"risk", "--format", "yaml"}, e.args(nil)...)); err == nil {
+		t.Error("want an error")
+	}
+}
+
+// Every detector that runs has a class and a plane, and the table holds no
+// detector that does not run.
+func TestEveryRegisteredDetectorHasAClassAndAPlane(t *testing.T) {
+	var running []string
+	for _, d := range registeredDetectors() {
+		running = append(running, d.Name())
+		got, ok := risk.Detectors[d.Name()]
+		if !ok || got.Class == "" || len(got.Planes) == 0 {
+			t.Errorf("%s has no class or no plane in internal/risk/classes.go", d.Name())
+		}
+	}
+	for name := range risk.Detectors {
+		if !slices.Contains(running, name) {
+			t.Errorf("internal/risk/classes.go names %s, which no run has", name)
+		}
+	}
+}
+
+func TestBusLoadsOfAnEmptyAndAnUnreadFile(t *testing.T) {
+	got := busLoads("wardryx", tokenfuse.Report{})
+	if len(got) != 1 || got[0].Source != "wardryx" || got[0].Records != 0 {
+		t.Errorf("a load of nothing = %+v", got)
+	}
+	got = busLoads("tokenfuse", tokenfuse.Report{
+		Files:      []tokenfuse.FileTally{{File: "d/tokenfuse.ndjson", Producer: "tokenfuse", Lines: 3, Sources: []string{"tokenfuse"}}},
+		Incomplete: []string{"d/tokenfuse.ndjson"},
+	})
+	if len(got) != 1 || got[0].Records != 3 || got[0].Refused != 1 {
+		t.Errorf("a file not read to its end = %+v", got)
+	}
+}

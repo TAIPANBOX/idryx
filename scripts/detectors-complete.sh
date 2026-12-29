@@ -22,7 +22,13 @@
 #      arriving with no test at all should not be a thing a reviewer has to
 #      notice.
 #
-# Both are true right now. That is the point: this is a ratchet against a
+#   3. Every detector's name has a class and a source plane in
+#      internal/risk/classes.go, and the table names no detector that does not
+#      exist. A detector missing there would raise a level with no class, so the
+#      compound rule would not count it, and a plane it is silent without would
+#      not be named beside it (AGENTS.md invariants 26 and 27).
+#
+# All are true right now. That is the point: this is a ratchet against a
 # regression, not a repair.
 #
 # This file is the ONE copy of this check.
@@ -32,6 +38,7 @@ cd "$(git rev-parse --show-toplevel)" || exit 1
 
 DETECTORS=internal/detect/detectors
 REGISTRY=cmd/idryx/main.go
+TABLE=internal/risk/classes.go
 
 problems=0
 note() {
@@ -84,6 +91,34 @@ for f in "$DETECTORS"/*.go; do
 	fi
 done
 
+# Every detector's name, and every name in the table of classes and planes.
+names=$(grep -rhoE 'Name\(\) string[[:space:]]*\{ return "[a-z0-9_]+"' "$DETECTORS"/*.go 2>/dev/null |
+	sed 's/.*return "//; s/"$//' | sort -u)
+tabled=""
+if [ -f "$TABLE" ]; then
+	tabled=$(grep -oE '^[[:space:]]*"[a-z0-9_]+":[[:space:]]*\{(Behaviour|Reach|Binding|Supply), \[\]Plane\{[A-Za-z]+(, [A-Za-z]+)*\}\},' "$TABLE" |
+		sed 's/^[[:space:]]*"//; s/".*//' | sort -u)
+else
+	note "$TABLE is missing, so no detector's class or plane was checked"
+fi
+if [ -z "$names" ]; then
+	note "no detector names itself, so no class or plane was checked and this measured nothing"
+elif [ "$(wc -l <<<"$names" | tr -d ' ')" != "$(wc -l <<<"$defined" | tr -d ' ')" ]; then
+	note "the constructors and the names they give themselves are not as many, so a class or a plane may have gone unchecked"
+fi
+while IFS= read -r n; do
+	[ -n "$n" ] || continue
+	if ! grep -qx "$n" <<<"$tabled"; then
+		note "$n has no class and source plane in $TABLE"
+	fi
+done <<<"$names"
+while IFS= read -r t; do
+	[ -n "$t" ] || continue
+	if ! grep -qx "$t" <<<"$names"; then
+		note "$TABLE gives a class to $t, and no detector has that name"
+	fi
+done <<<"$tabled"
+
 if [ "$problems" -ne 0 ]; then
 	echo
 	echo "A detector nobody registers is dead code that reads as coverage."
@@ -92,4 +127,4 @@ if [ "$problems" -ne 0 ]; then
 fi
 
 n=$(wc -l <<<"$defined" | tr -d ' ')
-echo "OK: $n detectors, every one registered and every one with a test file."
+echo "OK: $n detectors, every one registered, with a test file, a class and a source plane."

@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-612-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-636-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -596,6 +596,9 @@ IDRYX_EVENTS=<file> IDRYX_TRUST_DOMAIN=acme.example ./bin/idryx detect ...  # wr
 ./bin/idryx remediate --save-db "$DSN" iam.json     # persist recommendations into Postgres
 ./bin/idryx remediate --open-pr --repo ../iac iam.json  # open a GitHub PR with the .tf (git+gh; never applies)
 
+# risk: one level for each agent, with its reasons and what was not read
+./bin/idryx risk --load agents:testdata/demo_agents.json --load mcp:testdata/demo_mcp.json --load tokenfuse:testdata/tokenfuse.ndjson
+
 # serve: read-only web dashboard + JSON API
 ./bin/idryx serve <log.json>                        # dashboard on 127.0.0.1:8080 (loopback only by default)
 ./bin/idryx serve --addr :9000 <log.json>           # wider bind, explicit opt-in (warns loudly: see SECURITY.md)
@@ -620,6 +623,36 @@ make serve     # then open http://localhost:8080
 ```
 
 ---
+
+### One risk level per agent
+
+`idryx risk` takes the source flags of `detect` and gives every agent one level, with the findings behind it and what could not be read. `--format json` writes the document `idryx.risk/v1`. It sends nothing to any sink.
+
+| Level | Means |
+|---|---|
+| `critical` | a critical finding, or a high finding of the class `behaviour` together with a high finding of another class |
+| `high` | the worst finding is high |
+| `elevated` | the worst finding is medium |
+| `unknown` | no reason found, and not every needed plane was read or saw this agent |
+| `baseline` | no rule fired, and every needed plane was read and saw this agent. It does not say the agent is safe |
+
+A level judges nothing of its own: it is made of the findings of the detectors and of what was read. Low and info findings are shown as notes. A finding about a `claimed:` subject is shown beside the agent it names and moves no level, since a claim is what a process said of itself. Every detector has a class (`behaviour`, `reach`, `binding`, `supply`) and the planes it is silent without (`internal/risk/classes.go`).
+
+**Planes.** Five kinds of evidence:
+
+| Plane | Sources | An agent is seen by it when |
+|---|---|---|
+| `registry` | `agents`, `--passports` | an inventory or a Passport describes it |
+| `permissions` | `agents`, `aws_iam`, `gcp_iam`, `azure` | one of them describes it |
+| `spend_firewall` | the `tokenfuse` journals | an event of TokenFuse names it, not older than 30 days |
+| `egress` | `egress` (also what `ebpf-capture` writes), the `scopyx` journal | a flow or a fetch of its own, not older than 30 days |
+| `mcp` | `mcp` | the plane has no word on single agents |
+
+A plane is `read` only when a source of it was loaded and every one that was loaded is fresh, gave at least one record and refused none. So an empty export, a file of another kind, a torn line in a journal or a second source that has gone quiet makes it `not_read`, and a load older than 48 hours makes it `stale`. Where the level is `elevated` or higher and a plane is missing, the level is a lower bound and says `at_least`. The sign-in logs (`okta`, `entra`, `cloudtrail`) are read by the detectors and no agent level waits for them.
+
+**Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them.
+
+**Over `--db`**, `idryx load` records what each file gave and whom each inventory described, and the latest load of a file speaks for it. A file is known by its absolute path. A database filled by an earlier release has no such record, so load every source again. A source you stopped loading stays `stale` and keeps its plane from being read; `DELETE FROM coverage_loads WHERE source = 'azure';` takes it out. In files mode a file is as fresh as the run, so how old an export is stays yours to keep.
 
 ### Running detect on an interval
 

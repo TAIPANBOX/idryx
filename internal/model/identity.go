@@ -496,4 +496,9 @@ type Alert struct {
 	// same one, and empty where the detector writes none: `detect --every` tells
 	// two findings apart by it. No sink and no report shows it.
 	Same string
+
+	// Until is when a finding made of events inside a window ends if nothing new
+	// is seen: the moment its detector would stop making it. Zero is a finding
+	// that lasts as long as what the graph holds. No sink and no report shows it.
+	Until time.Time
 }

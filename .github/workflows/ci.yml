@@ -107,6 +107,11 @@ jobs:
       - name: the detect --every tests can still fail
         run: ./scripts/detect-every-mutants.sh
 
+      # AGENTS.md invariants 26 and 27: each rule of the risk level broken one
+      # at a time, and the test that holds it required to fail.
+      - name: the risk level tests can still fail
+        run: ./scripts/risk-mutants.sh
+
       # Last, because it mutates tracked files and restores them: anything
       # after it would run against a tree it had just rewritten and put back.
       #
@@ -254,6 +259,10 @@ jobs:
         env:
           DATABASE_URL: postgres://idryx:idryx@localhost:5432/idryx_test?sslmode=disable
         run: ./scripts/postgres-parity-mutants.sh
+      - name: the Postgres risk tests can still fail
+        env:
+          DATABASE_URL: postgres://idryx:idryx@localhost:5432/idryx_test?sslmode=disable
+        run: ./scripts/risk-mutants.sh db
       - name: a mutant that was not judged is not reported as killed
         env:
           DATABASE_URL: postgres://idryx:idryx@localhost:5432/idryx_test?sslmode=disable

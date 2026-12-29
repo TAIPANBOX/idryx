@@ -11,6 +11,9 @@
     "and daemon, and it is why `subcommand` exists as a checked field. A manifest",
     "that gave each component its own package would have had to invent one.",
     "",
+    "IDRYX_RISK_PLANES stands under idryx-detect, the one-shot half: `idryx risk`",
+    "reads it, and serve does not.",
+    "",
     "THE PAIR IS THE FIFTH. `IDRYX_TRUST_DOMAIN` is not optional and not required:",
     "it is required IF AND ONLY IF `IDRYX_EVENTS` is set, because the envelope",
     "wants agent://<trust-domain>/<name> and only the operator can say the domain.",
@@ -70,6 +73,9 @@
         "package": "github.com/TAIPANBOX/idryx/cmd/idryx",
         "subcommand": "detect",
         "env": {
+          "IDRYX_RISK_PLANES": {
+            "required": false
+          },
           "IDRYX_WEBHOOK_HEADER_FILE": {
             "required": false
           }

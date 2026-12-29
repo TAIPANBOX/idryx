@@ -1,6 +1,7 @@
 package detectors
 
 import (
+	"slices"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -42,7 +43,7 @@ func (d *DataExfiltration) Detect(g graph.Reader) []model.Alert {
 		if !id.IsAgent() {
 			continue
 		}
-		count := 0
+		var counted []time.Time
 		for _, e := range id.Events {
 			if e.Type != model.EventDLPBlock {
 				continue
@@ -50,8 +51,9 @@ func (d *DataExfiltration) Detect(g graph.Reader) []model.Alert {
 			if now().Sub(e.Time) > dlpBlockWindow {
 				continue
 			}
-			count++
+			counted = append(counted, e.Time)
 		}
+		count := len(counted)
 		if count < dlpBlockThreshold {
 			continue
 		}
@@ -72,7 +74,16 @@ func (d *DataExfiltration) Detect(g graph.Reader) []model.Alert {
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
+			// The finding lasts while the threshold is met: until the oldest of
+			// the newest dlpBlockThreshold blocks leaves the window.
+			Until: nthNewest(counted, dlpBlockThreshold).Add(dlpBlockWindow),
 		}))
 	}
 	return alerts
+}
+
+// nthNewest is the n-th latest of times, which holds at least n.
+func nthNewest(times []time.Time, n int) time.Time {
+	sorted := slices.SortedFunc(slices.Values(times), time.Time.Compare)
+	return sorted[len(sorted)-n]
 }

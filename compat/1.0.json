@@ -34,6 +34,9 @@
   ],
   "experimental": [
     "the egress log JSON that ebpf-capture writes",
-    "the dashboard HTML"
+    "the dashboard HTML",
+    "the `risk` subcommand, its flags and its human output",
+    "the `idryx.risk/v1` JSON document of `risk --format json`",
+    "the `IDRYX_RISK_PLANES` environment name"
   ]
 }
