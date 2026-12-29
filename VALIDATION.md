@@ -692,8 +692,9 @@ n agents that each name every later one, where no two answers are the same, take
 `8473c7b` (1.4.3), Postgres 18.3, a database this release filled from an inventory and two producers.
 Both start, and both find the admin, over all the principals as one chain: depth 5 where the longest
 line is 2. Loading `wardryx.ndjson` with either leaves that one chain and deletes the inventory's and
-tokenfuse's. Loading an inventory that names nobody with 1.4.3, right after this release filled the
-database, deletes the chains of every source for that agent, and the finding goes silent. After going
+tokenfuse's. Loading an inventory that names nobody with either, right after this release filled the
+database, deletes the chains of every source for that agent, and the finding goes silent. The mark that
+a chain was not taken stays, so this release still reports that agent as incomplete. After going
 forward again, loading tokenfuse brings the finding back.
 
 **The key is rebuilt under a lock.** @measured 2026-12-29, Postgres 18.3 on an Apple silicon laptop:
