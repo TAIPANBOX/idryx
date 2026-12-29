@@ -147,8 +147,8 @@ type Chain struct {
 	// Source is the connector or the bus producer that named the chain. Empty
 	// for one a database kept before it recorded whose it was.
 	Source string
-	// Stream is the bus file the chain was read from, by its stem, and empty for
-	// an inventory's. One source may write several files, and each of them
+	// Stream is the bus file the chain was read from, by its whole name, and empty
+	// for an inventory's. One source may write several files, and each of them
 	// answers for its own chains only (Replace).
 	Stream string
 	// Undeclared marks a chain from a bus file nothing declares: whoever can
