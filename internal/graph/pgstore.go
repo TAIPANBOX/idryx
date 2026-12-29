@@ -55,8 +55,30 @@ func OpenPg(ctx context.Context, dsn string) (*PgStore, error) {
 // Close releases the underlying connection pool.
 func (s *PgStore) Close() error { return s.db.Close() }
 
+// migrationLock is the advisory lock key every instance takes before applying
+// the schema. The value means nothing; it only has to be the same in every
+// release and unlikely to be used by anything else in the same database.
+const migrationLock int64 = 0x6964727978 // "idryx"
+
+// migrate applies the schema in one transaction, one instance at a time.
+// CREATE TABLE IF NOT EXISTS is not safe against itself: two sessions can both
+// find no table, and the slower one fails on the catalog's own unique index, so
+// one of two instances starting together refused to start. The lock is released
+// with the transaction, whichever way it ends.
 func (s *PgStore) migrate(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("apply schema: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, migrationLock); err != nil {
+		return fmt.Errorf("wait for another instance's migration: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, schema); err != nil {
+		return fmt.Errorf("apply schema: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("apply schema: %w", err)
 	}
 	return nil
@@ -83,16 +105,51 @@ func (s *PgStore) Ingest(ctx context.Context, events []model.Event, privileged m
 			}
 			seen[e.IdentityID] = true
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO events (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
-			 ON CONFLICT (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity) DO NOTHING`,
-			e.IdentityID, e.Time, string(e.Type), e.Outcome,
-			e.IP, e.City, e.Country, e.Lat, e.Lon, e.Device, e.Resource, e.Severity); err != nil {
+		if err := insertEvent(ctx, tx, e); err != nil {
 			return fmt.Errorf("insert event: %w", err)
 		}
 	}
 	return tx.Commit()
+}
+
+// insertEvent stores one event, once per producer that reported it.
+//
+// The producer is not part of events' natural key. A row written before the
+// source column existed has an empty source, and with the source in the key,
+// loading the same file again would add a second copy of every such event. So
+// a conflict with a row whose producer is unknown names the producer instead.
+//
+// A conflict with a row that already names a different producer is a second
+// observation, which the in-memory Store keeps as an event of its own. It goes
+// to event_sources, and Snapshot returns one event per producer. Dropping it
+// would make a threshold detector count fewer events over --db than over the
+// files, and lose an enforcement point's record if another producer's copy
+// happened to be loaded first.
+func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
+	args := []any{e.IdentityID, e.Time, string(e.Type), e.Outcome,
+		e.IP, e.City, e.Country, e.Lat, e.Lon, e.Device, e.Resource, e.Severity, e.Source}
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO events (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source)
+		 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+		 ON CONFLICT (identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity)
+		 DO UPDATE SET source = EXCLUDED.source WHERE events.source = '' AND EXCLUDED.source <> ''`, args...)
+	if err != nil {
+		return err
+	}
+	stored, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if stored > 0 || e.Source == "" {
+		return nil
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO event_sources (event_id, source)
+		 SELECT id, $13::text FROM events
+		 WHERE identity_id = $1 AND ts = $2 AND type = $3 AND outcome = $4 AND ip = $5 AND city = $6 AND country = $7
+		   AND lat = $8 AND lon = $9 AND device = $10 AND resource = $11 AND severity = $12 AND source <> $13::text
+		 ON CONFLICT (event_id, source) DO NOTHING`, args...)
+	return err
 }
 
 // IngestIdentities writes fully-described identities and their permissions to the database.
@@ -347,9 +404,29 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		return nil, err
 	}
 
-	// Retrieve all events and attach them
+	// Further producers of an event that events.source already names one for.
+	alsoFrom := map[int64][]string{}
+	srcRows, err := s.db.QueryContext(ctx,
+		`SELECT event_id, source FROM event_sources ORDER BY event_id, source`)
+	if err != nil {
+		return nil, err
+	}
+	defer srcRows.Close()
+	for srcRows.Next() {
+		var eventID int64
+		var source string
+		if err := srcRows.Scan(&eventID, &source); err != nil {
+			return nil, err
+		}
+		alsoFrom[eventID] = append(alsoFrom[eventID], source)
+	}
+	if err := srcRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Retrieve all events and attach them, one per producer
 	evRows, err := s.db.QueryContext(ctx,
-		`SELECT identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity
+		`SELECT id, identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source
 		 FROM events `+eventsOrderBy)
 	if err != nil {
 		return nil, err
@@ -357,13 +434,18 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	defer evRows.Close()
 	for evRows.Next() {
 		var e model.Event
+		var rowID int64
 		var typ string
-		if err := evRows.Scan(&e.IdentityID, &e.Time, &typ, &e.Outcome,
-			&e.IP, &e.City, &e.Country, &e.Lat, &e.Lon, &e.Device, &e.Resource, &e.Severity); err != nil {
+		if err := evRows.Scan(&rowID, &e.IdentityID, &e.Time, &typ, &e.Outcome,
+			&e.IP, &e.City, &e.Country, &e.Lat, &e.Lon, &e.Device, &e.Resource, &e.Severity, &e.Source); err != nil {
 			return nil, err
 		}
 		e.Type = model.EventType(typ)
 		store.AddEvent(e)
+		for _, source := range alsoFrom[rowID] {
+			e.Source = source
+			store.AddEvent(e)
+		}
 	}
 	if err := evRows.Err(); err != nil {
 		return nil, err

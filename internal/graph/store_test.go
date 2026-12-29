@@ -464,3 +464,21 @@ func TestAddIdentityUnionsActionsAcrossReports(t *testing.T) {
 		t.Fatalf("actions = %v, want %v", got, want)
 	}
 }
+
+// TestAddEventTakesOneInstantInTwoOffsetsAsOne: "+02:00" parsed twice gives two
+// time.Time values that are not ==, because each carries its own *Location. The
+// event set is keyed by the whole event, so replaying such a file doubled every
+// event in it, and the Postgres backend, which stores instants, did not.
+func TestAddEventTakesOneInstantInTwoOffsetsAsOne(t *testing.T) {
+	s := New(nil)
+	for _, ts := range []string{"2026-05-30T11:00:00+02:00", "2026-05-30T11:00:00+02:00", "2026-05-30T09:00:00Z"} {
+		at, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.AddEvent(model.Event{IdentityID: "dana@x.com", Time: at, Type: model.EventMFAChallenge, Outcome: "DENY"})
+	}
+	if n := len(s.Identities()[0].Events); n != 1 {
+		t.Errorf("one instant written three times is %d events, want 1", n)
+	}
+}

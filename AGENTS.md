@@ -48,6 +48,11 @@ together with its own cases from `gates-have-teeth.sh`, and that job is a
 required check. If you touched `connect.c`, you changed that object and CI will
 say so; the container the job uses is the way to settle it locally.
 
+**`./scripts/postgres-parity-mutants.sh` (invariant 21) is not on it either**,
+because it needs a Postgres: set `DATABASE_URL` and run it after
+`make test-integration`. It refuses to start without one. CI runs both in the
+`integration` job.
+
 **This list was three commands short until 2026-08-08, and the omission cost
 two red CI runs in one day.** It named `gofmt`, `go vet`, `go test` and
 `detectors-complete.sh`, while the `build` job runs nine things: staticcheck
@@ -789,6 +794,42 @@ an absent invariant.
     bound both ways by `scripts/features-are-bound.sh`)*
 20. **A check says what the text holds, not which of a writer and its reader finished first.** `@claude 2026-11-06`, carried from stack-k8s#226 and stack-single#167; it records no decision of the owner. Under `set -o pipefail` a pipe into `grep -q` reports the writer too: grep leaves at its first match, a writer with more to write takes SIGPIPE, the pipeline returns 141, and a line that is there reads as missing. In the negative form, `if ... | grep -q bad`, the 141 reads as clean and a refused line passes. The rate follows the load on the machine. @measured forge, 4 cores, bash 5.2.37, GNU grep 3.11, 2026-11-06, `gate-loop.sh` beside six busy loops (estate-gates `evidence/pipe-readers-2026-11-06/`): `scripts/ebpf-optional.sh` at `d8ab1e6` failed 0 of 20 runs, and 0 of 20 once fixed, so this repository had not gone red; the rule is held before a text here outgrows one write. Every such pipe in live shell code here moved, 6 in 2 files: to a here-string, `grep -q x <<<"$text"`, or to a pipe into `grep -c x >/dev/null`.
     *(gate: `scripts/no-reader-leaves-a-pipe-early.sh`: a control that breaks a real pipe, known lines through the reader, then every tracked shell file and workflow `run:` step masked down to live code. It refuses to report OK on no shell file, no pipe, no step or a file it lost its place in. Eighteen cases in `scripts/gates-have-teeth.sh`. Not held: `| head`, the same race, which here takes a few lines from a writer of a few lines.)*
+
+21. **A graph read back from Postgres holds every field of the model, and
+    answers as the in-memory graph would for the same load.** `@decided
+    2026-12-29`: the store keeps the producer of every event and the time each
+    source was last loaded. `Event.Source` had no column, so over `--db`
+    `unrouted_egress` found no enforcement point, `claimed_agent_unattested`
+    found no bus and the AI inventory called the bus absent, each in silence.
+
+    A new model field needs a column: the parity test fills the types by
+    reflection, so a field nobody stored fails it with no edit to the test. A
+    producer that was never recorded reads as empty, and nothing derives one
+    from the identity. `source` is not in `events_natural_key`: loading a file
+    again names the producer on the old row instead of adding a copy. A second
+    producer of the same event goes to `event_sources`, and Snapshot returns one
+    event per producer. Do not widen the key instead: release 1.4.2 deletes, at
+    start, events equal on the twelve columns it knows. The schema is applied
+    under an advisory lock, because `CREATE TABLE IF NOT EXISTS` fails when two
+    sessions race it. `source_loads` names what was read, not what was asked
+    for: absence there means nobody can say the source was read.
+
+    **Named limits, not defects.** An event with no producer and the same event
+    with one are a single row, since an old row cannot be told from a source
+    that has none. Times are UTC to the microsecond in both stores. Identities
+    are a separate rule: `IngestIdentities` replaces the permissions, the
+    delegation chain and the declared models of an identity it is given again,
+    so a removed grant goes away, while the in-memory store merges them. Two
+    loads that describe one identity therefore converge differently (VALIDATION.md).
+    *(test: `TestPgSnapshotKeepsEverythingADetectorReads`,
+    `TestPgKeepsEventsThatDifferInOneField`,
+    `TestPgUpgradeFrom142KeepsRowsAndInventsNoSource`,
+    `TestPgRollbackTo142AndForwardAgain`, `TestPgManyInstancesMigrateAtOnce`
+    (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres` and
+    `TestLoadRecordsWhichSourcesItRead` (`cmd/idryx`), in CI's `integration` job;
+    without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
+    `scripts/postgres-parity-mutants.sh`, 22 named mutants, in the same job;
+    scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
 ## Decisions that have no gate yet
 

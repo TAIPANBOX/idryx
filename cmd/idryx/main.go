@@ -1278,6 +1278,9 @@ func runLoad(args []string) error {
 		if err := store.Ingest(context.Background(), events, privSet); err != nil {
 			return err
 		}
+		if err := store.RecordLoad(context.Background(), busSourcesRead(*source, rep)...); err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities and %d events from %s into postgres\n", len(ids), len(events), *source)
 		reportTokenFuse(*source, fs.Arg(0), rep)
 		return ingestPassportsPg(store, *passports)
@@ -1302,6 +1305,9 @@ func runLoad(args []string) error {
 		if err := store.IngestIdentities(context.Background(), ids); err != nil {
 			return err
 		}
+		if err := recordFileLoad(store, *source, len(ids), rep); err != nil {
+			return err
+		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
 		reportIngest(*source, fs.Arg(0), rep)
 		return ingestPassportsPg(store, *passports)
@@ -1315,9 +1321,44 @@ func runLoad(args []string) error {
 	if err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {
 		return err
 	}
+	if err := recordFileLoad(store, *source, len(events), rep); err != nil {
+		return err
+	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
 	reportIngest(*source, fs.Arg(0), rep)
 	return ingestPassportsPg(store, *passports)
+}
+
+// passportSource is the name --passports is recorded under in source_loads: the
+// same one internal/ingest/passport puts on the identities it reads.
+const passportSource = "passport"
+
+// busSourcesRead names the sources a bus load read, for source_loads: every
+// producer an event was ingested from, whatever name picked the loader. The
+// named source counts on its own only when there was no line at all, which is a
+// journal that was read and had nothing to say. Lines that were all malformed
+// or refused are not that, and neither is a file that spoke only for another
+// producer; recording the named source there would vouch for a plane nobody
+// read.
+func busSourcesRead(named string, rep tokenfuse.Report) []string {
+	if rep.Lines == 0 {
+		return []string{named}
+	}
+	out := make([]string, 0, len(rep.Sources))
+	for source := range rep.Sources {
+		out = append(out, source)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// recordFileLoad records a single-file source as loaded, unless the file held
+// records and not one of them could be read.
+func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Report) error {
+	if read == 0 && rep.Records > 0 {
+		return nil
+	}
+	return store.RecordLoad(context.Background(), source)
 }
 
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
@@ -1333,6 +1374,11 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	}
 	if err := store.IngestIdentities(context.Background(), ids); err != nil {
 		return err
+	}
+	if len(ids) > 0 {
+		if err := store.RecordLoad(context.Background(), passportSource); err != nil {
+			return err
+		}
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d identities from passports into postgres\n", len(ids))
 	reportPassports(dirOrGlob, rep)
