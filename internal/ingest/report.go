@@ -1,5 +1,7 @@
 package ingest
 
+import "encoding/json"
+
 // Report summarizes one connector parse call: how many records were read and
 // how many were skipped for being malformed (e.g. a timestamp that does not
 // parse as RFC3339). Mirrors tokenfuse.Report and passport.Report's
@@ -11,4 +13,44 @@ package ingest
 type Report struct {
 	Records   int
 	Malformed int
+}
+
+// recordLists names, per source, the top-level keys whose lists hold its
+// records. The empty key is a document that is itself the list.
+var recordLists = map[string][]string{
+	"okta":       {""},
+	"entra":      {"", "value"},
+	"cloudtrail": {"Records"},
+	"egress":     {"flows"},
+	"aws_iam":    {"UserDetailList", "RoleDetailList"},
+	"gcp_iam":    {"serviceAccounts"},
+	"azure":      {"servicePrincipals"},
+	"agents":     {"agents"},
+	"mcp":        {"servers"},
+}
+
+// ListsNoRecords reports whether data is source's own document saying it has no
+// records: at least one of the source's lists is there, and each that is there
+// is empty. The parsers answer "no records, no error" for a JSON document of any
+// other kind as well, because a key they do not find is a list they read as
+// empty. This is how a caller tells the two apart.
+func ListsNoRecords(source string, data []byte) bool {
+	var doc map[string]json.RawMessage
+	_ = json.Unmarshal(data, &doc) // an array is not a map; the "" key covers it
+	found := false
+	for _, key := range recordLists[source] {
+		raw, named := doc[key]
+		if key == "" {
+			raw, named = data, doc == nil
+		}
+		if !named {
+			continue
+		}
+		var list []json.RawMessage
+		if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > 0 {
+			return false
+		}
+		found = true
+	}
+	return found
 }

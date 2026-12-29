@@ -644,5 +644,11 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 22 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 27 faults back one at a time, and each is
 caught.
+
+A line over 4 MiB ends the scan of a bus file, and no count in the report showed it: a journal cut at
+its first line read as an empty one, and what followed the line was lost without a word. The file is
+now named on stderr as not read to the end, in every subcommand, and `idryx load` records no source as
+loaded from a load that contains one. A JSON document of another kind, which every connector parses as
+"no records", is not recorded either.

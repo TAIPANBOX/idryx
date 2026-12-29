@@ -811,8 +811,11 @@ an absent invariant.
     event per producer. Do not widen the key instead: release 1.4.2 deletes, at
     start, events equal on the twelve columns it knows. The schema is applied
     under an advisory lock, because `CREATE TABLE IF NOT EXISTS` fails when two
-    sessions race it. `source_loads` names what was read, not what was asked
-    for: absence there means nobody can say the source was read.
+    sessions race it. `source_loads` names what was read to its end, not
+    what was asked for: a bus file the scanner stopped in is named in
+    `Report.Incomplete` and keeps its whole load out, and a document of another
+    kind is not an empty source. Absence there means nobody can say the source
+    was read.
 
     **Named limits, not defects.** An event with no producer and the same event
     with one are a single row, since an old row cannot be told from a source
@@ -828,7 +831,7 @@ an absent invariant.
     (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres` and
     `TestLoadRecordsWhichSourcesItRead` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 22 named mutants, in the same job;
+    `scripts/postgres-parity-mutants.sh`, 27 named mutants, in the same job;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
 ## Decisions that have no gate yet

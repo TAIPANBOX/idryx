@@ -37,7 +37,7 @@ Feature: A graph kept in Postgres gives the same answers as the files it was loa
   # @test:TestPgManyInstancesMigrateAtOnce
 
   Scenario: the database says which sources were read and when
-    Given loads of one source, of several producers in one glob, of an empty journal and of a file with no readable line
+    Given loads of one source, of several producers in one glob, of an empty journal, of a file with no readable line, of a journal cut short and of a document of another kind
     When the recorded loads are read
-    Then every source that was read is there with its time, and a source nothing was read from is not
+    Then every source that was read is there with its time, and a source that was not read, or not read to its end, is not
   # @test:TestLoadRecordsWhichSourcesItRead

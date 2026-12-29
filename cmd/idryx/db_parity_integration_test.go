@@ -176,6 +176,23 @@ func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 	empty := write("scopyx.ndjson", "")
 	garbage := write("mockryx.ndjson", "not an event\n")
 	badTimes := write("okta-bad.json", `[{"published":"yesterday","actor":{"alternateId":"a@x.com"}}]`)
+	// One line past the reader's 4 MiB buffer ends the scan of that file: with
+	// nothing before it, and with a good event before it.
+	long := strings.Repeat("a", 5<<20) + "\n"
+	cutDir := t.TempDir()
+	busFile(t, cutDir, "tokenfuse", []string{"dlp_block"}, time.Hour)
+	cutAtOnce := filepath.Join(cutDir, "scopyx.ndjson")
+	if err := os.WriteFile(cutAtOnce, []byte(long), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cutLater := busFile(t, cutDir, "wardryx", []string{"dlp_block"}, time.Hour)
+	good, err := os.ReadFile(cutLater)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cutLater, append(append(good, long...), good...), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	noDocs := filepath.Join(dir, "no-passports-*.json")
 
 	for _, c := range []struct {
@@ -190,7 +207,15 @@ func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 		{"a bus file of another producer", []string{"--source", "tokenfuse", filepath.Join(dir, "wardryx.ndjson")}, []string{"wardryx"}},
 		{"an empty journal was read and said nothing", []string{"--source", "scopyx", empty}, []string{"scopyx"}},
 		{"a journal with no readable line was not read", []string{"--source", "mockryx", garbage}, nil},
+		{"a journal cut short at its first line was not read", []string{"--source", "scopyx", cutAtOnce}, nil},
+		{"a journal cut short after a good line was not read", []string{"--source", "wardryx", cutLater}, nil},
+		{"one journal of a glob cut short vouches for none", []string{"--source", "tokenfuse", filepath.Join(cutDir, "*.ndjson")}, nil},
 		{"a log with no readable record was not read", []string{"--source", "okta", badTimes}, nil},
+		{"an export that lists nothing was read", []string{"--source", "egress", write("no-flows.json", `{"flows":[]}`)}, []string{"egress"}},
+		{"an empty list was read", []string{"--source", "okta", write("no-okta.json", `[]`)}, []string{"okta"}},
+		{"a document of another kind was not read", []string{"--source", "egress", "../../testdata/agents.json"}, nil},
+		{"an inventory of another kind was not read", []string{"--source", "aws_iam", "../../testdata/mcp.json"}, nil},
+		{"a null document was not read", []string{"--source", "okta", write("null.json", `null`)}, nil},
 		{"passports are a source of their own", []string{"--source", "agents", "--passports", "../../testdata/passports", "../../testdata/agents.json"}, []string{"agents", "passport"}},
 		{"a passport glob that matched nothing", []string{"--source", "agents", "--passports", noDocs, "../../testdata/agents.json"}, []string{"agents"}},
 	} {

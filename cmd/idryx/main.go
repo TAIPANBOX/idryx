@@ -1278,8 +1278,12 @@ func runLoad(args []string) error {
 		if err := store.Ingest(context.Background(), events, privSet); err != nil {
 			return err
 		}
-		if err := store.RecordLoad(context.Background(), busSourcesRead(*source, rep)...); err != nil {
+		read := busSourcesRead(*source, rep)
+		if err := store.RecordLoad(context.Background(), read...); err != nil {
 			return err
+		}
+		if len(read) == 0 {
+			fmt.Fprintf(os.Stderr, "idryx: %s: the input was not read through, so no source is recorded as loaded\n", *source)
 		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities and %d events from %s into postgres\n", len(ids), len(events), *source)
 		reportTokenFuse(*source, fs.Arg(0), rep)
@@ -1305,7 +1309,7 @@ func runLoad(args []string) error {
 		if err := store.IngestIdentities(context.Background(), ids); err != nil {
 			return err
 		}
-		if err := recordFileLoad(store, *source, len(ids), rep); err != nil {
+		if err := recordFileLoad(store, *source, len(ids), data); err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
@@ -1321,7 +1325,7 @@ func runLoad(args []string) error {
 	if err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {
 		return err
 	}
-	if err := recordFileLoad(store, *source, len(events), rep); err != nil {
+	if err := recordFileLoad(store, *source, len(events), data); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
@@ -1339,8 +1343,13 @@ const passportSource = "passport"
 // journal that was read and had nothing to say. Lines that were all malformed
 // or refused are not that, and neither is a file that spoke only for another
 // producer; recording the named source there would vouch for a plane nobody
-// read.
+// read. A file that was not read to its end vouches for nothing either, and
+// since whose events the lost lines were is unknown, it stops the whole load
+// from being recorded.
 func busSourcesRead(named string, rep tokenfuse.Report) []string {
+	if len(rep.Incomplete) > 0 {
+		return nil
+	}
 	if rep.Lines == 0 {
 		return []string{named}
 	}
@@ -1352,10 +1361,14 @@ func busSourcesRead(named string, rep tokenfuse.Report) []string {
 	return out
 }
 
-// recordFileLoad records a single-file source as loaded, unless the file held
-// records and not one of them could be read.
-func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Report) error {
-	if read == 0 && rep.Records > 0 {
+// recordFileLoad records a single-file source as loaded. A file nothing was read
+// from counts only if it is that source's own document and says its list is
+// empty: every parser here takes a document of another kind as one with no
+// records, without an error, and a file whose every record was malformed is not
+// a source with nothing to say.
+func recordFileLoad(store *graph.PgStore, source string, read int, data []byte) error {
+	if read == 0 && !ingest.ListsNoRecords(source, data) {
+		fmt.Fprintf(os.Stderr, "idryx: %s: nothing was read, and the file is not an empty %s document, so the source is not recorded as loaded\n", source, source)
 		return nil
 	}
 	return store.RecordLoad(context.Background(), source)

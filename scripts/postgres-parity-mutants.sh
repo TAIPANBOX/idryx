@@ -30,6 +30,8 @@ SQL = "internal/graph/schema.sql"
 LOADS = "internal/graph/sourceloads.go"
 STORE = "internal/graph/store.go"
 MAIN = "cmd/idryx/main.go"
+BUS = "internal/ingest/tokenfuse/tokenfuse.go"
+REPORT = "internal/ingest/report.go"
 GRAPH, CLI = "./internal/graph", "./cmd/idryx"
 
 KEEPS = "TestPgSnapshotKeepsEverythingADetectorReads"
@@ -85,9 +87,19 @@ M = [
  ("M20", "an empty journal is not recorded", MAIN,
   "if rep.Lines == 0 {\n\t\treturn []string{named}", "if rep.Lines < 0 {\n\t\treturn []string{named}", CLI, RECORDS),
  ("M21", "a log nothing was read from is recorded", MAIN,
-  "if read == 0 && rep.Records > 0 {", "if read < 0 && rep.Records > 0 {", CLI, RECORDS),
+  "if read == 0 && !ingest.ListsNoRecords(source, data) {", "if read < 0 && !ingest.ListsNoRecords(source, data) {", CLI, RECORDS),
  ("M22", "passports are not recorded", MAIN,
   "if err := store.RecordLoad(context.Background(), passportSource); err != nil {", "if err := store.RecordLoad(context.Background()); err != nil {", CLI, RECORDS),
+ ("M23", "a scan that stopped on an error is not reported", BUS,
+  "if sc.Err() != nil {", "if false && sc.Err() != nil {", CLI, RECORDS),
+ ("M24", "a file cut short is lost when several files are merged", BUS,
+  "r.Incomplete = append(r.Incomplete, o.Incomplete...)", "r.Incomplete = append(r.Incomplete, o.Incomplete[:0]...)", "./internal/ingest/tokenfuse", "TestAFileCutShortIsNamed"),
+ ("M25", "a load with a file cut short is recorded", MAIN,
+  "if len(rep.Incomplete) > 0 {\n\t\treturn nil", "if len(rep.Incomplete) < 0 {\n\t\treturn nil", CLI, RECORDS),
+ ("M26", "a document of another kind counts as an empty one", REPORT,
+  "if !named {\n\t\t\tcontinue", "if !named {\n\t\t\treturn true", CLI, RECORDS),
+ ("M27", "a list nothing could be read from counts as empty", REPORT,
+  "list == nil || len(list) > 0", "list == nil", CLI, RECORDS),
 ]
 
 wanted = set(sys.argv[1:])
