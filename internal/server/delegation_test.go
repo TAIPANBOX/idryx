@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -86,10 +87,11 @@ func TestASourceIsSaidInOneFormAndCannotPassForAnother(t *testing.T) {
 	}
 }
 
-// TestTheAPISaysThatAChainWasLeftOut, for the identity and for whoever reaches it.
-func TestTheAPISaysThatAChainWasLeftOut(t *testing.T) {
+// TestTheAPISaysThatAnOrderWasNotKept, for the identity and for whoever reaches it,
+// and that everybody the chain names is there.
+func TestTheAPISaysThatAnOrderWasNotKept(t *testing.T) {
 	g := graph.New(nil)
-	g.AddIdentity(model.Identity{ID: "bot", Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Cut: true}}})
+	g.AddIdentity(model.Identity{ID: "bot", Type: model.IdentityAgent, OnBehalfOf: []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Principals: append([]string{"role:x"}, slices.Repeat([]string{"user://ann"}, 32)...)}}})
 	g.AddIdentity(model.Identity{ID: "up", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "bot")})
 	h := New(g, nil).Handler()
 	want := []apiSource{{Source: "tokenfuse", Stream: "tokenfuse", Shown: "tokenfuse"}}
@@ -98,16 +100,16 @@ func TestTheAPISaysThatAChainWasLeftOut(t *testing.T) {
 		if err := json.Unmarshal(get(t, h, "/api/delegation?identity="+id).Body.Bytes(), &walk); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(walk.Incomplete, want) {
-			t.Errorf("/api/delegation of %s: incomplete %+v, want %+v", id, walk.Incomplete, want)
+		if !reflect.DeepEqual(walk.OrderLost, want) || !slices.ContainsFunc(walk.Chain, func(l apiLink) bool { return l.Identity == "role:x" }) {
+			t.Errorf("/api/delegation of %s: %+v, want role:x in it and the order lost by %+v", id, walk, want)
 		}
 	}
 	var ids []apiIdentity
 	if err := json.Unmarshal(get(t, h, "/api/identities").Body.Bytes(), &ids); err != nil {
 		t.Fatal(err)
 	}
-	if bot := ids[0]; !reflect.DeepEqual(bot.Incomplete, want) || len(bot.BySource) != 0 || len(bot.OnBehalfOf) != 0 {
-		t.Errorf("/api/identities: %+v, want the mark and no chain", bot)
+	if bot := ids[0]; !reflect.DeepEqual(bot.OrderLost, want) || len(bot.BySource) != 2 || len(bot.OnBehalfOf) != 2 {
+		t.Errorf("/api/identities: %+v, want the mark and both principals", bot)
 	}
 }
 

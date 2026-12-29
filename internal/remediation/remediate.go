@@ -185,6 +185,7 @@ func rotateAgent(id model.Identity) string {
 		by   model.Chain
 	}
 	var grants []grant
+	listed := map[string]bool{}
 	chains := slices.Clone(id.OnBehalfOf)
 	slices.SortStableFunc(chains, stream.Order)
 	for _, c := range chains {
@@ -193,7 +194,8 @@ func rotateAgent(id model.Identity) string {
 		}
 		text := fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
 			c.Principals[len(c.Principals)-1], c.Named())
-		if !slices.ContainsFunc(grants, func(g grant) bool { return g.text == text }) {
+		if !listed[text] {
+			listed[text] = true
 			grants = append(grants, grant{text, c})
 		}
 	}
@@ -213,7 +215,7 @@ func rotateAgent(id model.Identity) string {
 	}
 	for _, c := range chains {
 		if c.Cut {
-			sb.WriteString("# This list is INCOMPLETE: a delegation chain was not read.\n")
+			sb.WriteString("# The order of a delegation chain was not kept, so one listed here may stand further up than the immediate principal.\n")
 			break
 		}
 	}

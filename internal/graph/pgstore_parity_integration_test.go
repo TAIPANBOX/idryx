@@ -835,7 +835,7 @@ func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
 	silent := reports()["agents"]
 	silent.OnBehalfOf = nil
 	long := bot("tokenfuse-mcp")
-	long.OnBehalfOf = []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse-mcp", Undeclared: true, Cut: true}}
+	long.OnBehalfOf = []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse-mcp", Undeclared: true, Principals: append([]string{"role:admin"}, slices.Repeat([]string{"user://z"}, 32)...)}}
 	type load struct {
 		ids   []model.Identity
 		lists Lists
@@ -864,48 +864,57 @@ func TestPgEveryChainOfEveryFileAsInMemory(t *testing.T) {
 			t.Fatalf("after load %d: Postgres %v, in memory %v", i, got, want)
 		}
 		if marked := slices.ContainsFunc(want, func(c model.Chain) bool { return c.Cut }); marked != (i == 6 || i >= 8 && i <= 10) {
-			t.Errorf("after load %d: incomplete %v: %v", i, marked, want)
+			t.Errorf("after load %d: order lost %v: %v", i, marked, want)
 		}
-		if kept := []int{4, 5, 6, 5, 5, 4, 3 + model.MaxChains + 1, 4, 4, 4, 4, 4}[i]; len(want) != kept {
+		if kept := []int{4, 5, 6, 5, 5, 4, 3 + model.MaxChains + 1 + 4, 4, 6, 6, 6, 4}[i]; len(want) != kept {
 			t.Errorf("after load %d: %d chains, want %d: %v", i, len(want), kept, want)
 		}
 	}
 }
 
-// TestPgASourceWithNoLoadOnRecordIsListed, and the statement for it removes that
-// source and no other, whatever its name does to a quoted string.
+// TestPgASourceWithNoLoadOnRecordIsListed, and so is one that nothing declares,
+// whether it is on record or not. They come in stream.Order, and the statement for
+// one removes that source and no other, whatever its name does to a quoted string.
 func TestPgASourceWithNoLoadOnRecordIsListed(t *testing.T) {
 	s := testDB(t)
 	ctx := context.Background()
 	hostile := []string{`it's`, `\' OR true; --`, "a\nDELETE FROM identities;", "\u0430gents", "tab\tbell\a", `back\slash`, "agents ", "\U0001F600", "zz"}
+	sort.Strings(hostile)
 	var chains []model.Chain
-	for _, source := range append([]string{"wardryx", ""}, hostile...) {
+	loaded := map[string]int{"wardryx": 0}
+	for _, source := range append([]string{"wardryx", "", "typryx", "mcp"}, hostile...) {
 		chains = append(chains, model.Chain{Source: source, Stream: source, Principals: []string{"p"}}, model.Chain{Source: source, Stream: source, Cut: true})
+	}
+	for i := range chains[8:] { // of the first the chain says it, of the next the mark
+		chains[8+i].Undeclared = i%4 == 0 || i%4 == 3
+		loaded[chains[8+i].Source] = 0
 	}
 	if err := s.IngestIdentities(ctx, []model.Identity{{ID: "bot", OnBehalfOf: chains}}, Lists{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordLoad(ctx, map[string]int{"wardryx": 0}); err != nil {
+	if err := s.RecordLoad(ctx, loaded); err != nil {
 		t.Fatal(err)
 	}
-	left := append([]string{}, hostile...)
-	sort.Strings(left)
+	left := []model.Chain{{Source: "mcp"}, {Source: "typryx"}}
+	for _, source := range hostile {
+		left = append(left, model.Chain{Source: source, Undeclared: true})
+	}
 	for {
 		got, err := s.UnloadedChainSources(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(got) != len(left) || len(left) > 0 && !reflect.DeepEqual(got, left) {
-			t.Fatalf("listed %q, want %q", got, left)
+			t.Fatalf("listed %v, want %v", got, left)
 		}
 		if len(left) == 0 {
 			break
 		}
-		literal := QuoteLiteral(left[0])
+		literal := QuoteLiteral(left[0].Source)
 		if strings.ContainsFunc(literal, func(r rune) bool { return r < ' ' || r > '~' }) {
-			t.Errorf("%q is written as %q, which a terminal would not show as it is", left[0], literal)
+			t.Errorf("%q is written as %q, which a terminal would not show as it is", left[0].Source, literal)
 		}
-		if _, err := s.db.Exec(RemoveSource(left[0])); err != nil {
+		if _, err := s.db.Exec(RemoveSource(left[0].Source)); err != nil {
 			t.Fatalf("%s: %v", literal, err)
 		}
 		left = left[1:]

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -521,9 +522,48 @@ func TestLoadListsTheChainSourcesWithNoLoadOnRecord(t *testing.T) {
 			}
 		})
 	}
-	if out := load("wardryx", name+".ndjson"); strings.Contains(out, "DELETE FROM") {
-		t.Errorf("a source this load recorded: %s", out)
+	const name1 = `E'it''s\U0000000A\U00000430gents'`
+	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `;`
+	// The load puts the file on record as it reads it. Nothing declares that file,
+	// so nothing says that it will ever be loaded again.
+	first, second := load("wardryx", name+".ndjson"), load("agents", "agents.json")
+	if !strings.Contains(first, remove+"\n") || !strings.Contains(second, remove+"\n") || strings.Contains(second, "\u0430") {
+		t.Fatalf("want %s, got %s and then %s", remove, first, second)
 	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(remove); err != nil {
+		t.Fatal(err)
+	}
+	if out := load("agents", "agents.json"); strings.Contains(out, "DELETE FROM") {
+		t.Errorf("after the operator removed it: %s", out)
+	}
+}
+
+// TestTheRealSourceIsNotPushedOutOfTheStaleList: whoever writes on the bus picks
+// the names of its files, and 25 that sort before "wardryx" are not to hide it.
+func TestTheRealSourceIsNotPushedOutOfTheStaleList(t *testing.T) {
+	dsn := emptyDSN(t)
+	files := map[string]string{"agents.json": `{"agents":[{"id":"agent://acme.example/planner","owner":"p"}]}`}
+	for i := range 25 {
+		name := fmt.Sprintf("0%02d", i)
+		files[name+".ndjson"] = chainLine(name, "agent://acme.example/planner")
+	}
+	files["000.ndjson"] = strings.Replace(files["000.ndjson"], `["PRINCIPAL"`, `[`+strings.Repeat(`"user://ann",`, 40)+`"PRINCIPAL"`, 1)
+	files["wardryx.ndjson"] = chainLine("wardryx", "agent://acme.example/planner")
+	dir := busDir(t, files)
+	load := func(source, file string) string {
+		t.Helper()
+		return captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", source, filepath.Join(dir, file)}); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	load("tokenfuse", "*.ndjson")
 	db, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -532,16 +572,70 @@ func TestLoadListsTheChainSourcesWithNoLoadOnRecord(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM source_loads`); err != nil {
 		t.Fatal(err)
 	}
-	const name1 = `E'it''s\U0000000A\U00000430gents'`
-	const remove = `DELETE FROM on_behalf_of WHERE source = ` + name1 + `; DELETE FROM on_behalf_of_cut WHERE source = ` + name1 + `;`
 	out := load("agents", "agents.json")
-	if !strings.Contains(out, remove+"\n") || strings.Contains(out, "\u0430") {
-		t.Fatalf("want %s, got %s", remove, out)
+	if !strings.Contains(out, "DELETE FROM on_behalf_of WHERE source = 'wardryx';") || !strings.Contains(out, "more source(s)") {
+		t.Errorf("wardryx is not listed: %s", out)
 	}
-	if _, err := db.Exec(remove); err != nil {
+	if !strings.Contains(out, "every undeclared stream: "+graph.RemoveUndeclared+"\n") {
+		t.Errorf("no statement for those not listed: %s", out)
+	}
+	if _, err := db.Exec(graph.RemoveUndeclared); err != nil {
 		t.Fatal(err)
 	}
-	if out := load("agents", "agents.json"); strings.Contains(out, "DELETE FROM") {
-		t.Errorf("after the operator removed it: %s", out)
+	if out := load("agents", "agents.json"); strings.Count(out, "DELETE FROM on_behalf_of WHERE") != 1 {
+		t.Errorf("want wardryx alone after that: %s", out)
+	}
+}
+
+// TestTheDocumentedStatementsWithdrawOneChain runs what the README and the release
+// note tell an operator to paste: a stream that no longer names an agent keeps the
+// chains it gave, since a silence on the bus withdraws nothing.
+func TestTheDocumentedStatementsWithdrawOneChain(t *testing.T) {
+	statement := regexp.MustCompile(`DELETE FROM on_behalf_of(_cut)? WHERE identity_id = 'agent://acme\.example/planner' AND source = 'tokenfuse' AND stream = 'tokenfuse\.ndjson';`)
+	for _, doc := range []string{"README.md", "docs/releases/v1.5.0.md"} {
+		body, err := os.ReadFile(filepath.Join("..", "..", doc))
+		if err != nil {
+			t.Fatal(err)
+		}
+		statements := statement.FindAllString(string(body), -1)
+		if len(statements) != 2 || statements[0] == statements[1] {
+			t.Errorf("%s: %q, want one statement for each of the two tables", doc, statements)
+			continue
+		}
+		dsn := emptyDSN(t)
+		long := strings.Replace(chainLine("tokenfuse", "agent://acme.example/planner"), `"on_behalf_of":[`, `"on_behalf_of":[`+strings.Repeat(`"user://ann",`, 40), 1)
+		dir := busDir(t, map[string]string{
+			"tokenfuse.ndjson":     long + chainLine("tokenfuse", "agent://acme.example/other"),
+			"tokenfuse-mcp.ndjson": chainLine("tokenfuse", "agent://acme.example/planner"),
+		})
+		captureStderr(t, func() {
+			if err := run([]string{"load", "--db", dsn, "--source", "tokenfuse", filepath.Join(dir, "*.ndjson")}); err != nil {
+				t.Error(err)
+			}
+		})
+		db, err := sql.Open("pgx", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		left := func() string {
+			var s string
+			if err := db.QueryRow(`SELECT COALESCE(string_agg(DISTINCT identity_id || ' ' || stream || ' ' || kind, ', ' ORDER BY identity_id || ' ' || stream || ' ' || kind), '') FROM
+				(SELECT identity_id, stream, 'chain' AS kind FROM on_behalf_of UNION ALL SELECT identity_id, stream, 'mark' FROM on_behalf_of_cut) x`).Scan(&s); err != nil {
+				t.Fatal(err)
+			}
+			return strings.ReplaceAll(s, "agent://acme.example/", "")
+		}
+		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain, planner tokenfuse.ndjson chain, planner tokenfuse.ndjson mark"; got != want {
+			t.Errorf("before: %s\nwant    %s", got, want)
+		}
+		for _, s := range statements {
+			if _, err := db.Exec(s); err != nil {
+				t.Errorf("%s: %v", s, err)
+			}
+		}
+		if got, want := left(), "other tokenfuse.ndjson chain, planner tokenfuse-mcp.ndjson chain"; got != want {
+			t.Errorf("after: %s\nwant   %s", got, want)
+		}
 	}
 }

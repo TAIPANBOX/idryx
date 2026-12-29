@@ -351,3 +351,20 @@ func TestRotationNamesEachSourcesPrincipal(t *testing.T) {
 		t.Errorf("a principal wrote a resource into the Terraform:\n%s", rem.Code)
 	}
 }
+
+// TestTheAdviceSaysThatAnOrderWasNotKept: each principal then stands alone, and
+// one that is not the immediate one reads as if it were.
+func TestTheAdviceSaysThatAnOrderWasNotKept(t *testing.T) {
+	const line = "# The order of a delegation chain was not kept"
+	one := model.Chain{Source: "tokenfuse", Stream: "tokenfuse.ndjson", Principals: []string{"user://ann"}}
+	mark := model.Chain{Source: "tokenfuse", Stream: "tokenfuse.ndjson", Cut: true}
+	for _, c := range []struct {
+		chains []model.Chain
+		want   int
+	}{{[]model.Chain{one}, 0}, {[]model.Chain{mark, one}, 1}} {
+		got := rotateAgent(model.Identity{ID: "agent://x/bot", OnBehalfOf: c.chains})
+		if strings.Count(got, line) != c.want || !strings.Contains(got, `"user://ann" (named by tokenfuse)`) {
+			t.Errorf("%d chains and marks, want the line %d time(s): %s", len(c.chains), c.want, got)
+		}
+	}
+}

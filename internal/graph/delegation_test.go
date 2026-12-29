@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/rand"
 	"reflect"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -185,34 +186,57 @@ func TestAFileKeepsAllItsChainsAndReplacesOnlyItsOwn(t *testing.T) {
 	check("the inventory, naming nobody", g, mine, other)
 }
 
-// TestAFloodOfChainsIsCutAndSaysSo: the bound is per file, so a flood in one
-// cannot push out what another says.
-func TestAFloodOfChainsIsCutAndSaysSo(t *testing.T) {
+// TestAFloodOfChainsLosesItsOrderAndNobody: past the bound every principal is
+// still in the walk, and the bound is per file, so a flood in one costs another
+// nothing.
+func TestAFloodOfChainsLosesItsOrderAndNobody(t *testing.T) {
 	flood := func(n int) *Store {
 		g := New(nil)
 		bot := model.Identity{ID: "bot"}
 		for i := 0; i < n; i++ {
-			bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{fmt.Sprint("user://", i)}})
+			bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{"root", fmt.Sprint("user://", i)}})
 		}
-		bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: "tokenfuse", Stream: "zz", Principals: []string{"lead"}})
+		bot.OnBehalfOf = append(bot.OnBehalfOf, model.Chain{Source: "tokenfuse", Stream: "zz", Principals: []string{"top", "lead"}})
 		g.AddLoad([]model.Identity{bot, {ID: "up", OnBehalfOf: model.ChainFrom("agents", "bot")}}, Lists{})
 		return g
 	}
-	if got := from(flood(model.MaxChains), "bot"); len(got.Chain()) != model.MaxChains+2 || got.Incomplete() != nil {
-		t.Errorf("at the bound: %d in the walk, incomplete %v, want %d and none", len(got.Chain()), got.Incomplete(), model.MaxChains+2)
+	if got := from(flood(model.MaxChains), "bot"); len(got.Chain()) != model.MaxChains+4 || got.OrderLost() != nil {
+		t.Errorf("at the bound: %d in the walk, order lost by %v, want %d and none", len(got.Chain()), got.OrderLost(), model.MaxChains+4)
 	}
 	g := flood(model.MaxChains + 1)
 	for _, id := range []string{"bot", "up"} { // whoever reaches the agent too
 		r := from(g, id)
-		if got := r.Incomplete(); !reflect.DeepEqual(got, []string{"tokenfuse"}) {
-			t.Errorf("past the bound, from %s: incomplete %v, want tokenfuse", id, got)
+		if got := r.OrderLost(); !reflect.DeepEqual(got, []string{"tokenfuse"}) {
+			t.Errorf("past the bound, from %s: order lost by %v, want tokenfuse", id, got)
 		}
-		if !slices.Contains(r.Chain(), "lead") {
-			t.Errorf("past the bound, from %s: the other file's principal was pushed out", id)
+		if !slices.Contains(r.Chain(), fmt.Sprint("user://", model.MaxChains)) {
+			t.Errorf("past the bound, from %s: the principal of the last chain is not in the walk", id)
 		}
 	}
-	if got := len(from(g, "bot").Chain()); got != model.MaxChains+2 {
-		t.Errorf("past the bound: %d in the walk, want %d", got, model.MaxChains+2)
+	if got := len(from(g, "bot").Chain()); got != model.MaxChains+5 {
+		t.Errorf("past the bound: %d in the walk, want %d", got, model.MaxChains+5)
+	}
+	other := func(c model.Chain) bool { return c.Stream == "zz" && len(c.Principals) == 2 }
+	if chains := g.Identities()[0].OnBehalfOf; !slices.ContainsFunc(chains, other) {
+		t.Errorf("past the bound: the other file's chain lost its order too: %v", chains)
+	}
+}
+
+// TestALoadOfManyPrincipalsCostsOnePass counts what is allocated, not the time.
+func TestALoadOfManyPrincipalsCostsOnePass(t *testing.T) {
+	cost := func(n int) uint64 {
+		load := make([]model.Identity, n)
+		for i := range load {
+			load[i] = model.Identity{ID: "bot", OnBehalfOf: []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse.ndjson", Principals: []string{fmt.Sprint("user://", i)}}}}
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		New(nil).AddLoad(load, Lists{})
+		runtime.ReadMemStats(&after)
+		return after.TotalAlloc - before.TotalAlloc
+	}
+	if few, many := cost(500), cost(2000); many > 6*few {
+		t.Errorf("%d bytes for 500 and %d for 2,000", few, many)
 	}
 }
 

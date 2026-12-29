@@ -874,7 +874,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 137 named mutants with invariant 22's, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 148 named mutants with invariant 22's, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -914,27 +914,34 @@ an absent invariant.
     again without it. The unit is the file and not the source, because a producer
     writes several (`tokenfuse.ndjson` and `tokenfuse-mcp.ndjson` both say
     `tokenfuse`, and a deployment loads them in turn), and replacing the whole
-    source would let one silence the other. An agent the file no longer names at
-    all keeps its chains: the bus clears nothing by silence, and only the agent
-    inventory, which lists everybody, clears its own by naming nobody. So a writer
+    source would let one silence the other. A file is its whole name: what it may
+    carry is decided by its stem, and by the stem `tokenfuse.log` would replace
+    `tokenfuse.ndjson`. An agent the file no longer names at all keeps its chains:
+    the bus clears nothing by silence, and only the agent inventory, which lists
+    everybody, clears its own by naming nobody. The README and the release note
+    give the statements that withdraw one agent's chains of one file, and a test
+    runs them. So a writer
     on the bus can add to what is reached and take nothing another file or source
     said away.
 
-    **A chain that is not taken is heard of, and costs nothing but itself.** A
-    chain longer than 32 entries (agent-passport SPEC 5.1) is not taken, whole or
-    in part, since a part would pass for the whole; neither is one past
-    `model.MaxChains` (64) distinct ones for one agent in one file. The line it
-    came on stands, with the agent and the event: dropping it would let whoever
-    can make a chain long hide what an agent did. In place of the chain the
-    identity gets a mark (`model.Chain.Cut`, in Postgres the table
-    `on_behalf_of_cut`), per file, so a flood in one cannot push out what another
-    says. It goes by the rule above: only the same file, naming somebody for that
-    agent again, replaces it. The load counts such lines and names the agents.
-    `excessive_agency` fires for the agent and for whoever reaches it even when no
-    admin is reached; `runaway_agent` counts what was not read as the worst it
-    could be; the Agent-BOM, the API and the dashboard say it. **Anything added
-    here that skips, refuses or stops counting on something a producer or an agent
-    controls has to end in more suspicion or in this mark, never in silence.**
+    **Principals are kept, and what is lost is an order.** A chain longer than 32
+    entries (agent-passport SPEC 5.1), and one past `model.MaxChains` (64)
+    distinct ones for one agent in one file, goes in as chains of one, a chain
+    for each principal. So who is reached, the admins, the blast radius and the
+    sources are exact however long or many the chains are, and a finding names
+    the admin. Dropping such a chain, or the line it came on, let whoever writes
+    enough of them choose what a finding can name. The identity gets a mark
+    (`model.Chain.Cut`, in Postgres the table `on_behalf_of_cut`), per file, and
+    the mark means one thing: the depth is at least what is found. It goes by the
+    rule above: only the same file, naming somebody for that agent again, replaces
+    it. An agent with 10,000 users and no admin has no `excessive_agency` finding.
+    A chain of one has no order to lose, so it neither counts towards the 64 nor
+    leaves a mark, and reading back what was stored changes nothing. The rule is
+    in `model.ChainSet` alone, which costs one pass and one sort. The findings, the
+    Agent-BOM, the rotation advice, the API and the dashboard say it. **Anything
+    added here that skips, refuses or stops counting on something a producer or an
+    agent controls has to end in more suspicion or in this mark, never in
+    silence.**
 
     **A finding names its sources**, for each admin those of every way there. It
     is not the smallest set that has to be believed: where two sources each lead
@@ -949,12 +956,15 @@ an absent invariant.
     a plain one, with what is not ASCII escaped, and marks a stream nothing
     declares. Print a source with it and in no other way.
 
-    **A chain nothing will replace** is reported by `idryx load` with the
+    **A chain nothing has to replace** is reported by `idryx load` with the
     statement that removes it. A chain whose file is not recorded (every one an
     earlier release stored, except the inventory's) may be anybody's: it is walked
     and no load takes it back. A source with a chain and no row in `source_loads`
-    is listed, its name as a literal of ASCII characters on one line
-    (`graph.QuoteLiteral`), because the name is hostile text.
+    is listed, and so is every source that nothing declares, whatever is on record:
+    reading a file once in a glob puts it there, and whoever dropped it need not
+    write it again. The list goes by `stream.Order`, so the 20 it spells out are
+    never taken up by names picked on the bus. A name is printed as a literal of
+    ASCII characters on one line (`graph.QuoteLiteral`), because it is hostile text.
 
     **Going back.** 1.4.2 and 1.4.3 start on the new key and read every principal
     as one chain, so their depth counts principals. A load of theirs that names a
@@ -965,24 +975,30 @@ an absent invariant.
     **Named limits, not defects.** Two files with one name and one source are one
     file: loaded separately from two directories, the later replaces the earlier,
     so give them in one glob. A principal the bus names is an observation and not
-    attested; the finding says whose word it is.
+    attested; the finding says whose word it is. The cost of a run grows with
+    agents times the principals their chains name.
     *(test: `TestAnotherChainNeverTakesFromAWalk` (random graphs, against the walk
     before it and against depths found by hand), `TestEachSourceKeepsItsOwnChain`,
     `TestTheWalkTakesEverySource`, `TestDepthIsTheLongestLine`,
     `TestAdminDepthIsOfALineWithAnAdmin`, `TestSourcesToNamesEveryHopOfTheWay`,
     `TestAFileKeepsAllItsChainsAndReplacesOnlyItsOwn`,
-    `TestAFloodOfChainsIsCutAndSaysSo`, `TestTheCostFollowsTheChains` (edges
+    `TestAFloodOfChainsLosesItsOrderAndNobody`,
+    `TestALoadOfManyPrincipalsCostsOnePass`, `TestTheCostFollowsTheChains` (edges
     looked at, not time) (`internal/graph`),
     `TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays`,
     `TestEveryAdminReachedIsNamed`, `TestTheInventorysAdminIsNamedFirst`,
-    `TestAFloodDoesNotSilenceTheFinding`,
+    `TestAChainWithNoOrderStillNamesTheAdmin`,
     `TestTheSourceThatRaisedTheSeverityIsNamed` (`internal/detect/detectors`),
     `TestEveryChainOfEveryFileIsRead`,
-    `TestATooLongChainCostsTheChainAndNothingElse` (`internal/ingest/tokenfuse`),
-    `TestASourceNameCannotPassForAnother` (`internal/model`),
+    `TestATooLongChainCostsItsOrderAndNothingElse`,
+    `TestAFileOfManyPrincipalsIsReadInOnePass` (`internal/ingest/tokenfuse`),
+    `TestASourceNameCannotPassForAnother`, `TestAChainSetLosesNobody`,
+    `TestTheCostOfAChainSetFollowsWhatIsPutIn` (`internal/model`),
+    `TestAnAdminIsNamedHoweverManyChainsAFileHas`,
+    `TestTheNameOfAFileIsItsWholeName`,
     `TestAnotherFileOfTheSameSourceHidesNothing`,
     `TestALongChainHidesNeitherTheAgentNorWhatItDid` (`cmd/idryx`),
-    `TestSourcesStandInOneOrderEverywhere`, `TestTheAPISaysThatAChainWasLeftOut`,
+    `TestSourcesStandInOneOrderEverywhere`, `TestTheAPISaysThatAnOrderWasNotKept`,
     `TestDelegationIsTheDetectorsWalk`, `TestIdentitiesKeepOneListAndAddEachSources`,
     `TestASourceIsSaidInOneFormAndCannotPassForAnother` (`internal/server`), and
     with a database `TestPgEveryChainOfEveryFileAsInMemory`,
@@ -992,8 +1008,10 @@ an absent invariant.
     `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
     `TestLoadSaysWhichChainsNobodyOwns`,
     `TestLoadListsTheChainSourcesWithNoLoadOnRecord`,
+    `TestTheRealSourceIsNotPushedOutOfTheStaleList`,
+    `TestTheDocumentedStatementsWithdrawOneChain`,
     `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57, M66 to M89
-    and M91 to M137 of `scripts/postgres-parity-mutants.sh`; scenarios:
+    and M91 to M148 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/each-source-keeps-its-own-chain.feature`)*
 
 ## Decisions that have no gate yet

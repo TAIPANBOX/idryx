@@ -159,8 +159,9 @@ type apiIdentity struct {
 	// not a chain: BySource holds the chains, and is what to draw.
 	OnBehalfOf []string   `json:"on_behalf_of,omitempty"`
 	BySource   []apiChain `json:"on_behalf_of_by_source,omitempty"`
-	// Incomplete names the sources that also gave a chain that was not taken.
-	Incomplete  []apiSource     `json:"on_behalf_of_incomplete,omitempty"`
+	// OrderLost names the sources with a chain whose order was not kept: its
+	// principals are in BySource, each as a chain of one.
+	OrderLost   []apiSource     `json:"on_behalf_of_order_lost,omitempty"`
 	Permissions []apiPermission `json:"permissions,omitempty"`
 	Remediation *apiRemediation `json:"remediation,omitempty"`
 	Rotation    *apiRemediation `json:"rotation,omitempty"`
@@ -190,15 +191,15 @@ type apiChain struct {
 }
 
 // apiDelegation is the walk the detectors decide by, for one identity: what
-// /api/delegation answers and the dashboard draws. Incomplete names the sources
-// that also gave a chain that was not taken (model.Chain.Cut), so that the chain,
-// the depth and the blast radius may be larger than shown.
+// /api/delegation answers and the dashboard draws. OrderLost names the sources
+// that gave a chain whose order was not kept (model.Chain.Cut): the chain and the
+// blast radius are exact, and the depth is at least what is shown.
 type apiDelegation struct {
 	Identity    string      `json:"identity"`
 	Depth       int         `json:"depth"`
 	Chain       []apiLink   `json:"chain"`
 	BlastRadius []apiGrant  `json:"blast_radius"`
-	Incomplete  []apiSource `json:"incomplete,omitempty"`
+	OrderLost   []apiSource `json:"order_lost,omitempty"`
 }
 
 // apiLink is one principal of the walk and the sources that name it as one. The
@@ -271,8 +272,8 @@ func (k *walks) delegation(g graph.Reader, id string) (apiDelegation, bool) {
 	named := map[string][]apiSource{}
 	for _, c := range said {
 		by := sourceOf(c)
-		if c.Cut && !slices.Contains(out.Incomplete, by) {
-			out.Incomplete = append(out.Incomplete, by)
+		if c.Cut && !slices.Contains(out.OrderLost, by) {
+			out.OrderLost = append(out.OrderLost, by)
 		}
 		for _, p := range c.Principals {
 			if !slices.Contains(named[p], by) {
@@ -312,12 +313,12 @@ func (s *Server) identitiesJSON() []apiIdentity {
 		}
 
 		var bySource []apiChain
-		var incomplete []apiSource
+		var orderLost []apiSource
 		chains := slices.Clone(id.OnBehalfOf)
 		slices.SortFunc(chains, stream.Order)
 		for _, c := range chains {
 			if c.Cut {
-				incomplete = append(incomplete, sourceOf(c))
+				orderLost = append(orderLost, sourceOf(c))
 				continue
 			}
 			bySource = append(bySource, apiChain{apiSource: sourceOf(c), Principals: c.Principals})
@@ -367,7 +368,7 @@ func (s *Server) identitiesJSON() []apiIdentity {
 			Runtime:     id.Runtime,
 			OnBehalfOf:  id.Principals(),
 			BySource:    bySource,
-			Incomplete:  incomplete,
+			OrderLost:   orderLost,
 			Permissions: perms,
 			Remediation: remData,
 			Rotation:    rotData,

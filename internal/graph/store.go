@@ -73,19 +73,25 @@ func (s *Store) AddIdentity(in model.Identity) {
 // Chain counts here: the source names its chains in full, so an identity it
 // describes without one has none from it any more.
 func (s *Store) AddLoad(load []model.Identity, lists Lists) {
-	chains := map[string][]model.Chain{}
+	chains := map[string]*model.ChainSet{}
 	for _, in := range load {
 		s.merge(in)
-		for _, c := range in.OnBehalfOf {
-			chains[in.ID] = model.Join(chains[in.ID], c)
+		if len(in.OnBehalfOf) == 0 {
+			continue
 		}
+		if chains[in.ID] == nil {
+			chains[in.ID] = &model.ChainSet{}
+		}
+		chains[in.ID].Add(in.OnBehalfOf...)
 	}
 	for _, in := range load {
-		id := s.ensure(in.ID)
-		if lists.Chain && len(chains[in.ID]) == 0 {
+		if id := s.ensure(in.ID); lists.Chain && chains[in.ID] == nil {
 			id.OnBehalfOf = slices.DeleteFunc(id.OnBehalfOf, func(c model.Chain) bool { return c.Source == in.Source && c.Stream == "" })
 		}
-		id.OnBehalfOf = model.Replace(id.OnBehalfOf, chains[in.ID])
+	}
+	for of, set := range chains {
+		id := s.ensure(of)
+		id.OnBehalfOf = model.Replace(id.OnBehalfOf, set.Sorted())
 	}
 }
 

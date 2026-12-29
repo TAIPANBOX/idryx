@@ -1347,10 +1347,11 @@ func runLoad(args []string) error {
 	return ingestPassportsPg(store, *passports)
 }
 
-// reportStaleChains says which chains no load will ever replace, and how each
-// leaves: those stored before their file was recorded, and those of a source that
-// has no load on record. A chain goes on counting until it is replaced, so without
-// the line a principal taken away since would be found with nobody told why.
+// reportStaleChains says which chains no load has to come and replace, and how
+// each leaves: those stored before their file was recorded, those of a source that
+// has no load on record, and those of a file nothing declares. A chain goes on
+// counting until it is replaced, so without the line a principal taken away since
+// would be found with nobody told why.
 func reportStaleChains(store *graph.PgStore) error {
 	n, err := store.UnownedChains(context.Background())
 	if err != nil {
@@ -1366,11 +1367,18 @@ func reportStaleChains(store *graph.PgStore) error {
 	}
 	for i, source := range sources {
 		if i == maxStaleSources {
-			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains and no load on record\n", len(sources)-i)
+			// What is left out is the end anybody can write to: the order is
+			// stream.Order, by which the undeclared come last.
+			fmt.Fprintf(os.Stderr, "idryx: ... and %d more source(s) with delegation chains that no load has to replace. "+
+				"To remove those of every undeclared stream: %s\n", len(sources)-i, graph.RemoveUndeclared)
 			break
 		}
-		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and no load of it is on record. If it is not one of yours, remove them: %s\n",
-			model.Chain{Source: source}.Named(), graph.RemoveSource(source))
+		why := "no load of it is on record"
+		if source.Undeclared {
+			why = "nothing declares that stream, so no load has to come and replace them"
+		}
+		fmt.Fprintf(os.Stderr, "idryx: delegation chains named by %s count, and %s. If it is not one of yours, remove them: %s\n",
+			source.Named(), why, graph.RemoveSource(source.Source))
 	}
 	return nil
 }

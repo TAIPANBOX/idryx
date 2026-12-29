@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -153,21 +154,26 @@ type Chain struct {
 	// Undeclared marks a chain from a bus file nothing declares: whoever can
 	// create a file on the bus picked its name.
 	Undeclared bool
-	// Cut makes this not a chain but a mark, and it then has no Principals: the
-	// file named somebody else for the identity as well, in a chain that was not
-	// taken, because it was longer than agent-passport SPEC 5.1 allows or one more
-	// than MaxChains. What the identity reaches is then not known in full, and
-	// every reader has to say so. No part of such a chain is kept: a part would
-	// pass for the whole.
+	// Cut makes this not a chain but a mark, and it then has no Principals: of some
+	// chain the file gave for the identity the order was not kept, because it was
+	// longer than agent-passport SPEC 5.1 allows or one more than MaxChains. Its
+	// principals are here all the same, each as a chain of one, so who is reached
+	// is known in full. What is lost is who stands behind whom: the depth is then
+	// at least what the chains give, and every reader of it has to say so.
 	Cut        bool
 	Principals []string
 }
 
-// MaxChains is how many distinct chains of one identity are kept from one file
-// of one source. An agent serves a user or two, or a team; a file that names
-// more principals than this for one agent is either a flood or an agent whose
-// reach is not a question of its chains. The bound is per file, so a flood in
-// one cannot push out what another says, and it is never silent: see Chain.Cut.
+// MaxChainLength is the longest chain agent-passport SPEC 5.1 allows. It is
+// chain.MaxDepth of agent-stack-go, which this package does not depend on; a test
+// of internal/ingest/tokenfuse holds the two equal.
+const MaxChainLength = 32
+
+// MaxChains is how many distinct chains of one identity are kept in order from
+// one file of one source. An agent serves a user or two, or a team; a file with
+// more than this is either a flood or an agent whose reach is not a question of
+// the order. Past it the principals are kept and the order is not (Chain.Cut). A
+// chain of one has no order to lose, and does not count.
 const MaxChains = 64
 
 // ChainFrom is the OnBehalfOf of an identity one source describes.
@@ -178,8 +184,10 @@ func ChainFrom(source string, principals ...string) []Chain {
 	return []Chain{{Source: source, Principals: append([]string(nil), principals...)}}
 }
 
-// sameFile reports whether two chains are from one file of one source.
-func (c Chain) sameFile(o Chain) bool { return c.Source == o.Source && c.Stream == o.Stream }
+// file is one file of one source, which answers for its own chains only.
+type file struct{ source, stream string }
+
+func (c Chain) file() file { return file{c.Source, c.Stream} }
 
 // before is the order chains stand in: by source, file and principals, so that
 // it does not depend on what was read first.
@@ -187,40 +195,115 @@ func (c Chain) before(o Chain) int {
 	return cmp.Or(cmp.Compare(c.Source, o.Source), cmp.Compare(c.Stream, o.Stream), slices.Compare(c.Principals, o.Principals))
 }
 
-// Join adds one chain to those of the same load. A chain that is there already
-// is not added twice, one that names nobody says nothing, and past MaxChains of
-// one file the mark (Chain.Cut) is added in place of the rest.
-func Join(chains []Chain, c Chain) []Chain {
-	if len(c.Principals) == 0 && !c.Cut {
-		return chains
-	}
-	i, found := slices.BinarySearchFunc(chains, c, Chain.before)
-	if found {
-		return chains
-	}
-	kept := 0
-	for _, have := range chains {
-		if have.sameFile(c) && !have.Cut {
-			kept++
+// ChainSet collects the chains of one identity. No chain is in it twice, and none
+// is empty. The zero value is ready to use.
+type ChainSet struct {
+	chains  map[string]Chain
+	ordered map[file]int // how many of a file have an order to keep
+
+	// steps counts the principals written and the comparisons of the sort, for the
+	// test that holds the cost.
+	steps int
+}
+
+// Add puts chains in. A principal that is named is never left out: where a chain
+// is too long or one too many to be kept in order, each of its principals goes in
+// alone, with the mark that says so (Chain.Cut). Adding what Sorted gave to
+// another set gives the same.
+func (s *ChainSet) Add(chains ...Chain) {
+	for _, c := range chains {
+		if c.Cut {
+			s.mark(c)
+			c.Cut = false
+		}
+		switch {
+		case len(c.Principals) == 0:
+		case len(c.Principals) == 1:
+			s.put(c)
+		case s.has(c):
+		case len(c.Principals) > MaxChainLength || s.ordered[c.file()] >= MaxChains:
+			s.mark(c)
+			for i := range c.Principals {
+				one := c
+				one.Principals = c.Principals[i : i+1]
+				s.put(one)
+			}
+		default:
+			s.put(c)
+			if s.ordered == nil {
+				s.ordered = map[file]int{}
+			}
+			s.ordered[c.file()]++
 		}
 	}
-	if kept >= MaxChains && !c.Cut {
-		return Join(chains, Chain{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared, Cut: true})
+}
+
+func (s *ChainSet) mark(c Chain) {
+	c.Principals, c.Cut = nil, true
+	s.put(c)
+}
+
+func (s *ChainSet) has(c Chain) bool {
+	_, ok := s.chains[c.key()]
+	return ok
+}
+
+func (s *ChainSet) put(c Chain) {
+	s.steps += 1 + len(c.Principals)
+	key := c.key()
+	if _, ok := s.chains[key]; ok {
+		return
 	}
-	c.Principals = append([]string(nil), c.Principals...)
-	return slices.Insert(chains, i, c)
+	if s.chains == nil {
+		s.chains = map[string]Chain{}
+	}
+	c.Principals = slices.Clone(c.Principals)
+	s.chains[key] = c
+}
+
+// key tells two chains apart. Each part has its length before it, since a
+// producer on the bus may write any separator into a principal.
+func (c Chain) key() string {
+	var b strings.Builder
+	for _, part := range append([]string{c.Source, c.Stream}, c.Principals...) {
+		b.WriteString(strconv.Itoa(len(part)))
+		b.WriteByte(':')
+		b.WriteString(part)
+	}
+	return b.String()
+}
+
+// Sorted is the chains, in one order whatever they were added in.
+func (s *ChainSet) Sorted() []Chain {
+	if len(s.chains) == 0 {
+		return nil
+	}
+	out := make([]Chain, 0, len(s.chains))
+	for _, c := range s.chains {
+		out = append(out, c)
+	}
+	slices.SortFunc(out, func(a, b Chain) int {
+		s.steps++
+		return a.before(b)
+	})
+	return out
 }
 
 // Replace puts the chains of a new load in place of what the same files of the
 // same sources said before, and leaves every other chain as it is.
 func Replace(chains, load []Chain) []Chain {
-	out := slices.DeleteFunc(slices.Clone(chains), func(old Chain) bool {
-		return slices.ContainsFunc(load, old.sameFile)
-	})
+	again := map[file]bool{}
 	for _, c := range load {
-		out = Join(out, c)
+		again[c.file()] = true
 	}
-	return out
+	var set ChainSet
+	for _, c := range chains {
+		if !again[c.file()] {
+			set.Add(c)
+		}
+	}
+	set.Add(load...)
+	return set.Sorted()
 }
 
 // sourceName is the shape of a name that can be printed as it is: ASCII, no

@@ -98,7 +98,7 @@ func TestJSONGolden(t *testing.T) {
           "value": ""
         },
         {
-          "name": "idryx:delegationIncomplete",
+          "name": "idryx:delegationOrderLost",
           "value": ""
         },
         {
@@ -166,7 +166,7 @@ func TestJSONGolden(t *testing.T) {
           "value": "agents"
         },
         {
-          "name": "idryx:delegationIncomplete",
+          "name": "idryx:delegationOrderLost",
           "value": ""
         },
         {

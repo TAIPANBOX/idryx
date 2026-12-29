@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/model"
 	_ "github.com/jackc/pgx/v5/stdlib" // register the "pgx" database/sql driver
 )
@@ -356,26 +357,34 @@ func RemoveSource(source string) string {
 	return "DELETE FROM on_behalf_of" + is + " DELETE FROM on_behalf_of_cut" + is
 }
 
-// UnloadedChainSources lists the sources that have a chain in the graph and no
-// load on record: nothing will come to replace what they said. A source on the
-// bus may have any name, and the names are as whoever wrote them left them.
-func (s *PgStore) UnloadedChainSources(ctx context.Context) ([]string, error) {
+// RemoveUndeclared is the statements that remove all that files nothing declares
+// said of who acts for whom.
+const RemoveUndeclared = "DELETE FROM on_behalf_of WHERE undeclared; DELETE FROM on_behalf_of_cut WHERE undeclared;"
+
+// UnloadedChainSources lists, in stream.Order, the sources with a chain in the
+// graph that no load has to come and replace: those with no load on record, and
+// every one that nothing declares, on record or not. Reading a file once puts it
+// on record, and whoever dropped that file on the bus need not write it again. The
+// names are as whoever wrote them left them.
+func (s *PgStore) UnloadedChainSources(ctx context.Context) ([]model.Chain, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT o.source FROM (SELECT source FROM on_behalf_of UNION SELECT source FROM on_behalf_of_cut) o
-		 WHERE o.source <> '' AND NOT EXISTS (SELECT 1 FROM source_loads l WHERE l.source = o.source)`)
+		`SELECT o.source, bool_or(o.undeclared) FROM
+		   (SELECT source, undeclared FROM on_behalf_of UNION SELECT source, undeclared FROM on_behalf_of_cut) o
+		 WHERE o.source <> '' GROUP BY o.source
+		 HAVING bool_or(o.undeclared) OR NOT EXISTS (SELECT 1 FROM source_loads l WHERE l.source = o.source)`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []model.Chain
 	for rows.Next() {
-		var source string
-		if err := rows.Scan(&source); err != nil {
+		var c model.Chain
+		if err := rows.Scan(&c.Source, &c.Undeclared); err != nil {
 			return nil, err
 		}
-		out = append(out, source)
+		out = append(out, c)
 	}
-	slices.Sort(out)
+	slices.SortFunc(out, stream.Order)
 	return out, rows.Err()
 }
 
@@ -471,8 +480,15 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	}
 
 	// Retrieve every identity's delegation chains (agent-passport SPEC §5:
-	// ordered root-first), each in position order. Join puts them in one order
+	// ordered root-first), each in position order. The set puts them in one order
 	// whatever the database's collation, and keeps no two alike.
+	chains := map[string]*model.ChainSet{}
+	add := func(identityID string, c model.Chain) {
+		if chains[identityID] == nil {
+			chains[identityID] = &model.ChainSet{}
+		}
+		chains[identityID].Add(c)
+	}
 	oboRows, err := tx.QueryContext(ctx,
 		`SELECT identity_id, source, chain, principal, stream, undeclared FROM on_behalf_of ORDER BY identity_id, source, chain, position`)
 	if err != nil {
@@ -487,8 +503,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	var c model.Chain
 	done := func() {
 		if len(c.Principals) > 0 {
-			id := store.ensure(at.identityID)
-			id.OnBehalfOf = model.Join(id.OnBehalfOf, c)
+			add(at.identityID, c)
 		}
 	}
 	for oboRows.Next() {
@@ -521,11 +536,13 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		if err := cutRows.Scan(&identityID, &mark.Source, &mark.Stream, &mark.Undeclared); err != nil {
 			return nil, err
 		}
-		id := store.ensure(identityID)
-		id.OnBehalfOf = model.Join(id.OnBehalfOf, mark)
+		add(identityID, mark)
 	}
 	if err := cutRows.Err(); err != nil {
 		return nil, err
+	}
+	for identityID, set := range chains {
+		store.ensure(identityID).OnBehalfOf = set.Sorted()
 	}
 
 	// Retrieve every agent's Passport-declared models (SPEC §4.5) in

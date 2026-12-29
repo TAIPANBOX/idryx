@@ -114,7 +114,7 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", a.DelegationDepth)},
 			{Name: "idryx:onBehalfOf", Value: strings.Join(onBehalfOf(a.DelegationChain), ",")},
 			{Name: "idryx:delegationSources", Value: strings.Join(a.DelegationSources, ",")},
-			{Name: "idryx:delegationIncomplete", Value: strings.Join(a.DelegationIncomplete, ",")},
+			{Name: "idryx:delegationOrderLost", Value: strings.Join(a.DelegationOrderLost, ",")},
 			{Name: "idryx:blastRadiusCount", Value: fmt.Sprintf("%d", len(a.BlastRadius))},
 			{Name: "idryx:blastRadius", Value: strings.Join(a.BlastRadius, ",")},
 		},

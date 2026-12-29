@@ -59,16 +59,28 @@ Feature: What one source says of who an agent acts for never hides what another 
     Then the inventory's is named first, and what is left out is counted by kind
   # @test:TestTheInventorysAdminIsNamedFirst
 
-  Scenario: a flood of chains is not silence
-    Given a file that names more chains for an agent than are kept
+  Scenario: an admin is named however many chains a file has
+    Given a file with more chains for an agent than are kept in order, one of them with an admin
     When the detectors run
-    Then there is a finding, and it says that the picture is incomplete
-  # @test:TestAFloodDoesNotSilenceTheFinding
+    Then the finding names the admin and says that the depth is at least what it shows
+  # @test:TestAChainWithNoOrderStillNamesTheAdmin
+
+  Scenario: many users and no admin are not a finding
+    Given an agent that acts for 10,000 users, none of whom holds admin
+    When the detectors run
+    Then there is no finding of excessive agency for it
+  # @test:TestAnAdminIsNamedHoweverManyChainsAFileHas
+
+  Scenario: a file is known by its whole name
+    Given an admin that tokenfuse.ndjson names for an agent
+    When tokenfuse.log names somebody else for the same agent
+    Then the agent is still found to reach the admin
+  # @test:TestTheNameOfAFileIsItsWholeName
 
   Scenario: a chain longer than the specification allows hides nothing
     Given an event of an agent whose on_behalf_of has 33 entries
     When the file is read and the detectors run
-    Then the agent and the event are there, and the findings say that its delegation is incomplete
+    Then the agent, the event and every principal are there, and the findings say that the depth is at least what they show
   # @test:TestALongChainHidesNeitherTheAgentNorWhatItDid
 
   Scenario: sources stand in one order wherever they are listed
@@ -77,11 +89,23 @@ Feature: What one source says of who an agent acts for never hides what another 
     Then the inventory comes first and the undeclared file last, and no principal of the inventory is left out
   # @test:TestSourcesStandInOneOrderEverywhere
 
-  Scenario: a source nobody loads any more is listed with the way to remove it
-    Given a chain of a source with no load on record, whatever its name
+  Scenario: a file nothing declares is listed with the way to remove it
+    Given a chain from such a file, read once and so on record, whatever its name
     When any source is loaded
     Then the load prints the statement that removes that source and no other
   # @test:TestLoadListsTheChainSourcesWithNoLoadOnRecord
+
+  Scenario: the operator's own source is not pushed out of that list
+    Given 25 files nothing declares, whose names sort before a declared source's
+    When none of them has a load on record
+    Then the declared source is in the list, and one statement removes all the others
+  # @test:TestTheRealSourceIsNotPushedOutOfTheStaleList
+
+  Scenario: an operator withdraws the chains of one agent from one file
+    Given an agent whose file no longer names it
+    When the two documented statements are run
+    Then the chains and the mark of that file are gone for that agent, and nothing else
+  # @test:TestTheDocumentedStatementsWithdrawOneChain
 
   Scenario: a chain stored before its source was recorded still counts
     Given a database whose chains have no source

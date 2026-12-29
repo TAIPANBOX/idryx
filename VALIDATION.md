@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 137 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 148 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -674,8 +674,14 @@ of one file as well.
 **A chain one entry too long.** @measured 2026-12-29,
 `TestALongChainHidesNeitherTheAgentNorWhatItDid` against a tree that refused the whole line: an event
 `budget_exhausted` with 33 entries in `on_behalf_of`, the first of them an admin, gave no
-`runaway_agent` and no `excessive_agency` finding. The line is kept now without its chain, and both
-fire and say that the delegation is incomplete.
+`runaway_agent` and no `excessive_agency` finding. The line is kept now with every
+principal in it: `excessive_agency` names the admin, `runaway_agent` counts what the admin holds, and
+both say that the depth is at least what they show.
+
+**An admin after the 64th chain.** @measured 2026-12-29, `TestAnAdminIsNamedHoweverManyChainsAFileHas`
+against a tree that kept 64 chains of a file and dropped the rest with a mark: 65 lines for 65 users and
+then one for an admin gave "agent may reach admin through delegation, which cannot be ruled out", word
+for word what 10,000 users and no admin gave. Now the first names the admin and the second is no finding.
 
 **The cost of the walk.** @measured 2026-12-29, Apple silicon, in memory: n agents that each name all
 the others, one of which acts for an admin.
@@ -694,7 +700,7 @@ Both start, and both find the admin, over all the principals as one chain: depth
 line is 2. Loading `wardryx.ndjson` with either leaves that one chain and deletes the inventory's and
 tokenfuse's. Loading an inventory that names nobody with either, right after this release filled the
 database, deletes the chains of every source for that agent, and the finding goes silent. The mark that
-a chain was not taken stays, so this release still reports that agent as incomplete. After going
+an order was not kept stays, so this release still reports the depth of that agent as a lower bound. After going
 forward again, loading tokenfuse brings the finding back.
 
 **The key is rebuilt under a lock.** @measured 2026-12-29, Postgres 18.3 on an Apple silicon laptop:

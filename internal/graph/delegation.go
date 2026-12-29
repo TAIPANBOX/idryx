@@ -22,9 +22,11 @@ import (
 //
 // It ends on any input: an identity is expanded once, whatever cycles the
 // sources make between them. The walk has no limit of its own, because a limit
-// would drop principals in silence. The limits are at the door and are heard of:
-// a chain longer than SPEC 5.1 allows is not taken, nor one past model.MaxChains
-// of one file, and either marks the identity as incomplete (Reach.Incomplete).
+// would drop principals in silence. The limits at the door (model.ChainSet) drop
+// none either: of a chain longer than SPEC 5.1 allows, or past model.MaxChains of
+// one file, every principal is taken and the order is not. Whom an identity
+// reaches, and what with, is then exact, and only the depth is a lower bound
+// (Reach.OrderLost).
 
 // Delegations is the delegation graph of a set of identities, built once and
 // then asked about any number of them. It is not safe for concurrent use.
@@ -42,7 +44,7 @@ type Delegations struct {
 	in    [][]edge  // the same, turned round
 	hops  [][]hop   // identity -> its chains, entry by entry
 	by    [][]int32 // identity -> the labels of its chains
-	cut   [][]int32 // the labels of the marks that a chain was left out
+	cut   [][]int32 // the labels of the marks that an order was not kept
 	admin []bool    // whether it holds a permission with admin
 
 	group  []int32         // which identities reach each other
@@ -509,10 +511,10 @@ func (r Reach) SourcesTo(target string) []string {
 	return d.named(labels)
 }
 
-// Incomplete names, in stream.Order, the sources that gave somebody in the walk a
-// chain that was not taken (model.Chain.Cut). What it led to is unknown, so an
-// answer over this walk is at least what it says and may be more.
-func (r Reach) Incomplete() []string { return r.named(r.d.cut) }
+// OrderLost names, in stream.Order, the sources that gave somebody in the walk a
+// chain whose order was not kept (model.Chain.Cut). Everybody in it is in the walk;
+// the depth is at least what Depth and AdminDepth say, and may be more.
+func (r Reach) OrderLost() []string { return r.named(r.d.cut) }
 
 // Grant is one permission in a blast radius and the identity it is reached
 // through, the nearest one that holds it.

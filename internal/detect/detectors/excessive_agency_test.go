@@ -2,6 +2,7 @@ package detectors
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -252,45 +253,44 @@ func TestTheInventorysAdminIsNamedFirst(t *testing.T) {
 	}
 }
 
-// TestAFloodDoesNotSilenceTheFinding: past the bound on chains the one that leads
-// to an admin may be among those not kept.
-func TestAFloodDoesNotSilenceTheFinding(t *testing.T) {
+// TestAChainWithNoOrderStillNamesTheAdmin: a flood, or a chain longer than the SPEC
+// allows, costs the order of the principals. Each of them is still looked at, an
+// admin among them is named, and only the depth is a lower bound.
+func TestAChainWithNoOrderStillNamesTheAdmin(t *testing.T) {
 	withFixedNow(t)
-	flood := make([]model.Chain, model.MaxChains+1)
-	for i := range flood {
-		flood[i] = model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{fmt.Sprint("user://u", i)}}
+	flood := func(last string) (chains []model.Chain) {
+		for i := range model.MaxChains {
+			chains = append(chains, model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{"user://root", fmt.Sprint("user://u", i)}})
+		}
+		return append(chains, model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{last, "user://z"}})
 	}
-	long := []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Cut: true}}
+	long := []model.Chain{{Source: "tokenfuse", Stream: "tokenfuse", Principals: append([]string{"role:admin"}, slices.Repeat([]string{"user://z"}, 32)...)}}
 	g := agentGraph()
 	excessiveBefore := len(detect(NewExcessiveAgency(), g))
-	g.AddIdentity(model.Identity{ID: "agent:flood", Type: model.IdentityAgent, OnBehalfOf: flood})
-	g.AddIdentity(model.Identity{ID: "agent:both", Type: model.IdentityAgent, OnBehalfOf: append(model.ChainFrom("agents", "role:admin"), flood...)})
-	g.AddEvent(spendEvent("agent:flood", model.EventBudgetExhausted, time.Hour))
-	g.AddIdentity(model.Identity{ID: "agent:long", Type: model.IdentityAgent, OnBehalfOf: long})
-	g.AddEvent(spendEvent("agent:long", model.EventBudgetExhausted, time.Hour))
-	g.AddIdentity(model.Identity{ID: "agent:above", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "agent:long")})
-	const why = "a delegation chain was not read (longer than 32, or one more than 64 in a file), named by tokenfuse"
-	got := detect(NewExcessiveAgency(), g)
-	if a := got["agent:flood"]; a.Severity != model.SeverityHigh || a.Summary != "agent may reach admin through delegation, which cannot be ruled out: "+why {
-		t.Errorf("a flood alone: %s %q", a.Severity, a.Summary)
+	for id, chains := range map[string][]model.Chain{
+		"agent:flood": flood("user://y"), "agent:both": flood("role:admin"), "agent:long": long, "agent:above": model.ChainFrom("agents", "agent:both"),
+	} {
+		g.AddIdentity(model.Identity{ID: id, Type: model.IdentityAgent, OnBehalfOf: chains})
+		g.AddEvent(spendEvent(id, model.EventBudgetExhausted, time.Hour))
 	}
-	for _, id := range []string{"agent:long", "agent:above"} { // and whoever reaches it
-		if a := got[id]; a.Severity != model.SeverityHigh || !strings.HasSuffix(a.Summary, why) {
-			t.Errorf("%s: %s %q", id, a.Severity, a.Summary)
+	const why = "; the depth is AT LEAST that: the order of a delegation chain was not kept (longer than 32, or one more than 64 in a file), named by tokenfuse"
+	got := detect(NewExcessiveAgency(), g)
+	for id, want := range map[string]string{ // the last one reaches it
+		"agent:both":  "agent reaches admin via role:admin (delegation depth 1), named by tokenfuse" + why,
+		"agent:long":  "agent reaches admin via role:admin (delegation depth 1), named by tokenfuse" + why,
+		"agent:above": "agent reaches admin via role:admin (delegation depth 2), named by agents, tokenfuse" + why,
+	} {
+		if a := got[id]; a.Severity != model.SeverityCritical || a.Summary != want {
+			t.Errorf("%s: %s %q\nwant %q", id, a.Severity, a.Summary, want)
 		}
 	}
-	if len(got) != 4+excessiveBefore {
-		t.Errorf("%d findings, want those four and the %d the graph had", len(got), excessiveBefore)
+	if a, found := got["agent:flood"]; found || len(got) != 3+excessiveBefore {
+		t.Errorf("%d findings, want those three and the %d the graph had; a flood with no admin: %q", len(got), excessiveBefore, a.Summary)
 	}
-	if a := detect(NewRunawayAgent(), g)["agent:long"]; a.Severity != model.SeverityCritical || !strings.Contains(a.Summary, "INCOMPLETE: "+why) ||
-		!strings.Contains(a.Summary, "corroborating: delegation not read in full, unattested, blast radius not known in full") {
-		t.Errorf("runaway_agent over a chain that was not read: %s %q", a.Severity, a.Summary)
-	}
-	if a := got["agent:both"]; a.Severity != model.SeverityCritical || a.Summary != "agent reaches admin via role:admin (delegation depth 1), named by agents; this is INCOMPLETE: "+why {
-		t.Errorf("a flood beside an admin: %s %q", a.Severity, a.Summary)
-	}
-	if a := detect(NewRunawayAgent(), g)["agent:flood"]; !strings.Contains(a.Summary, "INCOMPLETE: "+why) {
-		t.Errorf("runaway_agent: %q", a.Summary)
+	runaway := detect(NewRunawayAgent(), g)
+	if a := runaway["agent:flood"]; a.Severity != model.SeverityHigh || !strings.Contains(a.Summary, "delegation depth 2 (named by tokenfuse)"+why) ||
+		!strings.HasSuffix(a.Summary, "corroborating: delegation depth 2, unattested") {
+		t.Errorf("runaway_agent over a flood: %s %q", a.Severity, a.Summary)
 	}
 }
 

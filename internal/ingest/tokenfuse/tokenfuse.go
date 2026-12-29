@@ -97,11 +97,11 @@ type Report struct {
 	// and bounded at maxForeignPairs; the count above is always the whole.
 	Foreign []Foreign
 	// TooLong counts events whose on_behalf_of is longer than agent-passport SPEC
-	// 5.1 allows. The event is ingested and its chain is not.
+	// 5.1 allows. The event is ingested, and so is every principal in it.
 	TooLong int
-	// Cut lists the agents with a chain that was not taken, too long or past
-	// model.MaxChains distinct ones in one file. What such an agent reaches is not
-	// known in full, and a finding over it says so.
+	// Cut lists the agents with a chain whose order was not kept, too long or past
+	// model.MaxChains distinct ones in one file. Who such an agent reaches is known
+	// in full, and the depth is at least what is found.
 	Cut []string
 	// UnknownStream counts events read from a file whose stem nothing
 	// declares, the line claiming the stem itself. They ARE ingested (a plane
@@ -274,11 +274,11 @@ func StderrSummary(rep Report) string {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
 	}
 	if rep.TooLong > 0 {
-		parts = append(parts, fmt.Sprintf("%d line(s) with an on_behalf_of of more than %d entries, which agent-passport SPEC 5.1 forbids: ingested without the chain",
+		parts = append(parts, fmt.Sprintf("%d line(s) with an on_behalf_of of more than %d entries, which agent-passport SPEC 5.1 forbids: every principal was taken, the order was not",
 			rep.TooLong, chain.MaxDepth))
 	}
 	if len(rep.Cut) > 0 {
-		parts = append(parts, fmt.Sprintf("%d agent(s) whose delegation is INCOMPLETE, by a chain that long or by more than %d distinct ones in one file: %s",
+		parts = append(parts, fmt.Sprintf("%d agent(s) whose delegation depth is AT LEAST what is shown, by a chain that long or by more than %d distinct ones in one file: %s",
 			len(rep.Cut), model.MaxChains, namesList(rep.Cut)))
 	}
 	if len(rep.UnknownTypes) > 0 {
@@ -406,7 +406,8 @@ func verifyChain(data []byte, file string) Chain {
 //     hardcodes which producer wrote the file.
 //   - Every on_behalf_of entry becomes part of that agent's delegation chain
 //     from that source (model.Identity.OnBehalfOf, agent-passport SPEC §5),
-//     and every distinct chain is kept, up to model.MaxChains. Entries with the
+//     and every distinct chain is kept, in order up to model.MaxChains and
+//     principal by principal past it (model.ChainSet). Entries with the
 //     user:// scheme also create an IdentityHuman identity (ID = the URI,
 //     Source = env.Source) the first time they're seen, when not already
 //     produced.
@@ -451,13 +452,16 @@ func Parse(data []byte) ([]model.Identity, []model.Event, Report) {
 func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []model.Event, Report) {
 	rep := newReport()
 	rep.Chain = verifyChain(data, file)
-	stem := ""
+	// The stem decides what the file may carry. What it said before is replaced by
+	// its whole name: tokenfuse.log is another file than tokenfuse.ndjson.
+	stem, name := "", ""
 	if file != "" {
-		stem = stream.Stem(file)
+		stem, name = stream.Stem(file), filepath.Base(file)
 	}
 	foreign := map[string]*Foreign{}
 	unknown := map[string]*UnknownFile{}
 	agentAt := map[string]int{} // agent id -> its place in identities
+	chains := map[string]*model.ChainSet{}
 	seenHumans := map[string]bool{}
 	var identities []model.Identity
 	var events []model.Event
@@ -555,20 +559,20 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 		// of them let whoever wrote a line choose which. An event with none says
 		// nothing about who the agent acts for.
 		//
-		// A chain longer than the SPEC allows is not taken, whole or in part, and
-		// leaves a mark instead. The line stands: dropping it would let whoever can
-		// make a chain long hide the agent and what it did.
-		agent := &identities[agentAt[env.AgentID]]
-		said := model.Chain{Source: env.Source, Stream: stem, Undeclared: undeclared, Principals: env.OnBehalfOf}
-		if len(said.Principals) > chain.MaxDepth {
-			rep.TooLong++
-			said.Principals, said.Cut = nil, true
+		// A chain longer than the SPEC allows gives its principals and not its
+		// order (model.ChainSet). The line stands: dropping it would let whoever
+		// can make a chain long hide the agent and what it did.
+		if chains[env.AgentID] == nil {
+			chains[env.AgentID] = &model.ChainSet{}
 		}
-		agent.OnBehalfOf = model.Join(agent.OnBehalfOf, said)
+		chains[env.AgentID].Add(model.Chain{Source: env.Source, Stream: name, Undeclared: undeclared, Principals: env.OnBehalfOf})
+		if len(env.OnBehalfOf) > chain.MaxDepth {
+			rep.TooLong++
+		}
 
 		// Human principals named in the chain become their own identity the
 		// first time they're seen, when not already produced elsewhere.
-		for _, p := range said.Principals {
+		for _, p := range env.OnBehalfOf {
 			if strings.HasPrefix(p, "user://") && !seenHumans[p] {
 				seenHumans[p] = true
 				identities = append(identities, model.Identity{
@@ -603,6 +607,9 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			// alongside wardryx policy events for the same agent_id).
 			Source: env.Source,
 		})
+	}
+	for agent, set := range chains {
+		identities[agentAt[agent]].OnBehalfOf = set.Sorted()
 	}
 	if sc.Err() != nil {
 		rep.Incomplete = append(rep.Incomplete, file)
@@ -679,6 +686,7 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 		id   string
 	}
 	at := map[node]int{} // where in identities a node already is
+	chains := map[int]*model.ChainSet{}
 	var identities []model.Identity
 	var events []model.Event
 
@@ -691,24 +699,26 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 		for _, id := range ids {
 			i, seen := at[node{id.Type, id.ID}]
 			if !seen {
-				at[node{id.Type, id.ID}] = len(identities)
+				i = len(identities)
+				at[node{id.Type, id.ID}] = i
 				identities = append(identities, id)
-				continue
+				chains[i] = &model.ChainSet{}
 			}
-			// Known from an earlier file, which does not know who this file's
-			// producer says it acts for.
-			for _, c := range id.OnBehalfOf {
-				identities[i].OnBehalfOf = model.Join(identities[i].OnBehalfOf, c)
-			}
+			// An earlier file does not know who this file's producer says it acts
+			// for.
+			chains[i].Add(id.OnBehalfOf...)
 		}
 		events = append(events, evs...)
 		rep.merge(r)
+	}
+	for i, set := range chains {
+		identities[i].OnBehalfOf = set.Sorted()
 	}
 	rep.Cut = cutAgents(identities)
 	return identities, events, rep, nil
 }
 
-// cutAgents lists, sorted, the agents with a chain that was not taken.
+// cutAgents lists, sorted, the agents with a chain whose order was not kept.
 func cutAgents(identities []model.Identity) []string {
 	var out []string
 	for _, id := range identities {

@@ -51,9 +51,10 @@ type AgentBOM struct {
 	// inventory declares and what the bus saw are told apart here.
 	DelegationDepth   int
 	DelegationSources []string
-	// DelegationIncomplete names the sources that gave more chains than are
-	// kept, so that the chain and the blast radius may be larger than shown.
-	DelegationIncomplete []string
+	// DelegationOrderLost names the sources that gave a chain whose order was not
+	// kept: DelegationChain and BlastRadius are exact, and DelegationDepth is at
+	// least what it says.
+	DelegationOrderLost []string
 
 	// BlastRadius is the sorted, de-duplicated set of permission names
 	// reachable through DelegationChain (graph.Reach.Grants): everything this
@@ -111,17 +112,17 @@ func buildAgent(delegations *graph.Delegations, id *model.Identity) AgentBOM {
 	sort.Strings(radius)
 
 	return AgentBOM{
-		ID:                   id.ID,
-		Owner:                id.Owner,
-		Runtime:              id.Runtime,
-		Parent:               id.Parent,
-		Attestation:          id.Attestation,
-		Privileged:           id.Privileged,
-		Tools:                tools,
-		DelegationChain:      chain,
-		DelegationDepth:      depth,
-		DelegationSources:    reach.Sources(),
-		DelegationIncomplete: reach.Incomplete(),
-		BlastRadius:          radius,
+		ID:                  id.ID,
+		Owner:               id.Owner,
+		Runtime:             id.Runtime,
+		Parent:              id.Parent,
+		Attestation:         id.Attestation,
+		Privileged:          id.Privileged,
+		Tools:               tools,
+		DelegationChain:     chain,
+		DelegationDepth:     depth,
+		DelegationSources:   reach.Sources(),
+		DelegationOrderLost: reach.OrderLost(),
+		BlastRadius:         radius,
 	}
 }

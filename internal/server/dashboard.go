@@ -992,8 +992,8 @@ function delegationHTML(d) {
   // one line. Several chains give a list of who is reached, nearest first.
   const oneLine = d.depth === d.chain.length - 1;
   let html = '<div class="delegation-tree">' + items.join(oneLine ? '<div class="tree-arrow">↓</div>' : '') + '</div>';
-  if (d.incomplete) {
-    html += '<div style="margin-top: 1rem; color: var(--critical);">INCOMPLETE: a delegation chain was not read, named by ' + esc([...new Set(d.incomplete.map(s => s.shown))].join(', ')) + '. The chain and the blast radius may be larger.</div>';
+  if (d.order_lost) {
+    html += '<div style="margin-top: 1rem; color: var(--critical);">The order of a delegation chain was not kept, named by ' + esc([...new Set(d.order_lost.map(s => s.shown))].join(', ')) + '. Everybody it names is listed, and the depth is at least ' + esc(d.depth) + '.</div>';
   }
 
   // Blast radius: the union of permissions reachable across the whole chain.

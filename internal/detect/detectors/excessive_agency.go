@@ -49,36 +49,36 @@ func (d *ExcessiveAgency) Detect(g graph.Reader) []model.Alert {
 		}
 		reach := delegations.From(id.ID)
 		admins := reach.Admins()
-		missing := reach.Incomplete()
-		alert := model.Alert{Detector: d.Name(), IdentityID: id.ID, Severity: model.SeverityHigh, Time: now()}
-		switch {
-		case len(slices.Concat(admins[:]...)) > 0:
-			depth, by := reach.AdminDepth()
-			// Privilege reached through multiple hops is easy to miss and harder
-			// to reason about, and so is a depth that is only known to be at
-			// least this.
-			if depth > 1 || len(missing) > 0 {
-				alert.Severity = model.SeverityCritical
-			}
-			alert.Summary = adminSummary(reach, admins, depth, by)
-			if len(missing) > 0 {
-				alert.Summary += "; this is INCOMPLETE: " + leftOut(missing)
-			}
-		case len(missing) > 0:
-			// Silence here would let whoever writes enough chains, or one long
-			// enough, hide the one that leads to an admin.
-			alert.Summary = "agent may reach admin through delegation, which cannot be ruled out: " + leftOut(missing)
-		default:
+		if len(slices.Concat(admins[:]...)) == 0 {
 			continue
 		}
-		alerts = append(alerts, alert)
+		depth, by := reach.AdminDepth()
+		lost := reach.OrderLost()
+		// Privilege reached through multiple hops is easy to miss and harder to
+		// reason about, and so is a depth that is only known to be at least this.
+		severity := model.SeverityHigh
+		if depth > 1 || len(lost) > 0 {
+			severity = model.SeverityCritical
+		}
+		alerts = append(alerts, model.Alert{
+			Detector:   d.Name(),
+			IdentityID: id.ID,
+			Severity:   severity,
+			Summary:    adminSummary(reach, admins, depth, by) + atLeast(lost),
+			Time:       now(),
+		})
 	}
 	return alerts
 }
 
-// leftOut says whose chains were not all taken.
-func leftOut(sources []string) string {
-	return fmt.Sprintf("a delegation chain was not read (longer than %d, or one more than %d in a file), named by %s", chain.MaxDepth, model.MaxChains, namedBy(sources))
+// atLeast says that the depth before it is a lower bound and by whose chains, or
+// nothing where there are none.
+func atLeast(orderLost []string) string {
+	if len(orderLost) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("; the depth is AT LEAST that: the order of a delegation chain was not kept (longer than %d, or one more than %d in a file), named by %s",
+		chain.MaxDepth, model.MaxChains, namedBy(orderLost))
 }
 
 // maxAdminsNamed bounds how many admin principals one finding spells out.

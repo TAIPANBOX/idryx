@@ -119,10 +119,10 @@ END $$;
 
 ALTER TABLE identities DROP COLUMN IF EXISTS on_behalf_of;
 
--- One row per file that named somebody else for the identity in a chain that was
--- not taken: too long, or one too many. A finding over the identity says that it
--- does not know everything. A table of its own, because a chain not taken has no
--- principal, and because a release before 1.5.0 then leaves the mark alone.
+-- One row per file that gave the identity a chain whose order was not kept: too
+-- long, or one too many. Its principals are in on_behalf_of, each as a chain of
+-- one, and a finding over the identity says that the depth is a lower bound. A
+-- table of its own, because the mark has no principal, and because a release before 1.5.0 then leaves the mark alone.
 CREATE TABLE IF NOT EXISTS on_behalf_of_cut (
     identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
     source      TEXT NOT NULL,
