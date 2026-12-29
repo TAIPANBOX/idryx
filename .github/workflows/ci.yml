@@ -102,6 +102,11 @@ jobs:
       - name: no pipe ends in a grep that leaves early
         run: ./scripts/no-reader-leaves-a-pipe-early.sh
 
+      # AGENTS.md invariant 24: each promise of `detect --every` broken one at a
+      # time, and the test that holds it required to fail.
+      - name: the detect --every tests can still fail
+        run: ./scripts/detect-every-mutants.sh
+
       # Last, because it mutates tracked files and restores them: anything
       # after it would run against a tree it had just rewritten and put back.
       #
