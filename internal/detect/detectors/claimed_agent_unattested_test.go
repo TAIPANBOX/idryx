@@ -100,7 +100,7 @@ func TestAnAgentIsSilentOnceAPlaneHasCheckedItsCredential(t *testing.T) {
 	busEvidence(g, agent)
 	sensorSawClaim(g, agent, 2)
 
-	if got := NewClaimedAgentUnattested().Detect(g); len(got) != 1 || !strings.Contains(got[0].Summary, "without a check of its credential") {
+	if got := NewClaimedAgentUnattested().Detect(g); len(got) != 1 || !strings.Contains(got[0].Summary, "none of the events in its name in this graph records a check of its credential") {
 		t.Errorf("an event nobody checked anything for: %+v, want a finding that says so", got)
 	}
 	g.AddEvent(model.Event{IdentityID: agent, Type: "policy_allow", Source: "wardryx", Time: fixedNow(), Proven: true})

@@ -40,9 +40,8 @@ func witnesses() []witness {
 		{"allowed by a release that did not say", "wardryx.ndjson", witnessLine("wardryx", "policy_allow", ""), false},
 		{"a word of another type in the same field", "wardryx.ndjson", witnessLine("wardryx", "policy_allow", `,"data":{"identity_source":["agent-token"]}`), false},
 		{"another event with the same word", "wardryx.ndjson", witnessLine("wardryx", "identity_mismatch", token("agent-token")), false},
-		{"a page was fetched under its key", "scopyx.ndjson", witnessLine("scopyx", "web_fetch", ""), true},
-		{"a page was refused under its key", "scopyx.ndjson", witnessLine("scopyx", "web_blocked", ""), true},
-		{"another event of scopyx", "scopyx.ndjson", witnessLine("scopyx", "web_other", ""), false},
+		{"a page was fetched under a static key", "scopyx.ndjson", witnessLine("scopyx", "web_fetch", ""), false},
+		{"a page was refused under a static key", "scopyx.ndjson", witnessLine("scopyx", "web_blocked", ""), false},
 		{"spend under a proven delegation to it", "tokenfuse.ndjson", witnessLine("tokenfuse", "budget_exhausted", byAgent+key), true},
 		{"a proven delegation to somebody else", "tokenfuse.ndjson", witnessLine("tokenfuse", "budget_exhausted", `,"on_behalf_of":["`+planner+`","agent://acme.example/other"]`+key), false},
 		{"a delegation nobody proved", "tokenfuse.ndjson", witnessLine("tokenfuse", "budget_exhausted", byAgent), false},
@@ -174,5 +173,47 @@ func TestTwoInventoriesDoNotTakeTurnsOverAnOwner(t *testing.T) {
 				t.Errorf("%v: %s, %s, %s, %s, want those of %s", named, id.Owner, id.Runtime, id.Parent, id.Attestation, c.want)
 			}
 		}
+	}
+}
+
+// TestAnUndeclaredFileDoesNotVouchForAClaim: a process that names itself after an
+// agent nobody has on record is a finding, and one line in a file nothing declares
+// used to be record enough.
+func TestAnUndeclaredFileDoesNotVouchForAClaim(t *testing.T) {
+	const claim = "claimed_agent_unknown"
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		known bool
+	}{
+		{"nobody", map[string]string{"wardryx.ndjson": chainLine("wardryx", "agent://acme.example/other")}, false},
+		{"an undeclared file", map[string]string{"zz.ndjson": witnessLine("zz", "run_started", "")}, false},
+		{"a declared stream", map[string]string{"wardryx.ndjson": witnessLine("wardryx", "policy_allow", "")}, true},
+		{"both", map[string]string{"000.ndjson": witnessLine("000", "run_started", ""), "wardryx.ndjson": witnessLine("wardryx", "policy_allow", "")}, true},
+	} {
+		dir := busDir(t, c.files)
+		loads := loadList{}
+		if err := loads.Set("tokenfuse:" + filepath.Join(dir, "*.ndjson")); err != nil {
+			t.Fatal(err)
+		}
+		captureStderr(t, func() {
+			g, err := buildGraph("", "", "", "", "", "", "", loads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			g.(*graph.Store).AddEvent(model.Event{IdentityID: ebpfcapture.ClaimedPrefix + planner, Type: model.EventEgress, Resource: "api.openai.com:443"})
+			found := ""
+			for _, a := range runDetectors(g) {
+				if a.Detector == claim {
+					found = a.Summary
+				}
+			}
+			if (found == "") != c.known {
+				t.Errorf("%s: finding %q, want silence %v", c.name, found, c.known)
+			}
+			if says := strings.Contains(found, "zz (undeclared stream)"); says != (c.files["zz.ndjson"] != "") {
+				t.Errorf("%s: %q, want the file named only where there is one", c.name, found)
+			}
+		})
 	}
 }

@@ -253,8 +253,9 @@ an absent invariant.
 
    **Owner and parent are decided against, not deferred.** Owner has no observed
    counterpart at all, so the only available comparison is one declaration
-   against another, and `AddIdentity`'s last-non-empty-wins merge erases even
-   that before a detector runs. Parent has a counterpart the spec says may
+   against another, and `model.Identity.Attribute` keeps only the better one of
+   those before a detector runs (invariant 23). Parent has a counterpart the spec
+   says may
    legitimately differ: SPEC 4.2 is an org chart, SPEC 5 is a per-request chain,
    and this repository's own model doc says they are "usually, but not
    necessarily" the same, so a detector on their inequality cries wolf by
@@ -876,7 +877,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 217 named mutants with those of invariants 22, 23 and 25, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 223 named mutants with those of invariants 22, 23 and 25, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -1088,7 +1089,8 @@ an absent invariant.
     `TestPgWhoseWordAnOwnerIsAcrossReleases`,
     `TestPgWhoseWordAnIdentityIsAsInMemory`,
     `TestPgTwoLoadsAtOnceSettleWhoseWordItIs`,
-    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M189 of
+    `TestPgALoadOfThousandsIsSettledWhole`,
+    `TestPgWhoseWordAnIdentityIsAcrossReleases`; gate: M149 to M189, M222 and M223 of
     `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/the-bus-does-not-rename-an-identity.feature`)*
 
@@ -1113,12 +1115,14 @@ an absent invariant.
     detector that writes a figure says that it moves, and nothing reads one back out
     of the finished line: a summary repeats names from the bus, and one that looks
     like a count would hide the next finding. **A detector whose summary counts how
-    often something happened, or how long ago, writes the figure with `say` and
-    `grown{}`; one that counts what it found (hosts, admins, sources, permissions) and does not name
+    often something happened, how long ago, or addresses, writes the figure with `say`
+    and `grown{}`; one that counts another set it found (admins, sources, permissions,
+    countries, devices) and does not name
     all of it writes `members{}`, which puts a hash of the whole set into `Same`**
     (`internal/detect/detectors/summary.go`): one more admin past the bound, or one in
-    place of another, is news. **One that stamps an event's time adds itself to
-    `eventTimed`.**
+    place of another, is news. Addresses are left out because they move: four of them,
+    one replaced each pass, were a finding a pass. **One that stamps an event's time
+    adds itself to `eventTimed`.**
 
     A pass that fails is reported and forgets nothing. A signal lets a pass run
     `everyGrace` longer, under `docker stop`'s ten seconds, and then leaves it
@@ -1131,27 +1135,37 @@ an absent invariant.
     `TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs`,
     `TestAnotherMemberOfWhatWasFoundIsAnotherFinding`,
     `TestANameThatReadsLikeAFigureIsAName` (`internal/detect/detectors`), M205 to
-    M217 of `scripts/postgres-parity-mutants.sh`;
+    M219 of `scripts/postgres-parity-mutants.sh`;
     scenarios: `features/detect-every.feature`. That a new detector is added to the
     first of these is held by review, not by a gate)*
 
 25. **An event in an agent's name is no proof that the agent is attested, unless
-    the plane that wrote it had checked a credential of the agent.**
+    its producer records that it had checked a credential of the agent.**
     `@decided 2026-12-29`. Any event under the established name used to take
     `claimed_agent_unattested` away, one of an unknown type in a file nothing
-    declares as well, so whoever could write a line could silence it. The rule was
-    built on the reading that a bus event means some infrastructure established the
-    identity. For most events that is not so: the agent id of a tokenfuse event is a
-    header, and that of a wardryx decision under a static key is the caller's word.
+    declares as well. The rule was built on the reading that a bus event means some
+    infrastructure established the identity. For most events that is not so: the
+    agent id of a tokenfuse event is a header, and that of a wardryx decision under a
+    static key is the caller's word.
 
     **One list, `proven` in `internal/ingest/tokenfuse/proven.go`**, read from what
     each producer writes: vouchryx `delegation_issued`; wardryx `policy_allow`,
-    `policy_deny` and `approval_requested` with `identity_source` `agent-token`;
-    scopyx `web_fetch` and `web_blocked`; any tokenfuse event with a
-    `delegation_proof` whose chain ends in the agent it names. Add to it only from the
-    producer's code, and never for a type because it is new. A file nothing declares
-    is not asked. A stream the operator declared is believed, as everywhere: this
-    says which plane checked, and does not check the plane.
+    `policy_deny` and `approval_requested` with `identity_source` `agent-token`; any
+    tokenfuse event with a `delegation_proof` whose chain ends in the agent it names.
+    **A static key is no proof, in any plane**: that is `client-key` of wardryx and
+    every event of scopyx, whose one key behind the tokenfuse broker any client uses.
+    Add to the list only from the producer's code, and never for a type because it is
+    new.
+
+    **Named limits, not defects.** A declared stream is a file with the NAME of a
+    known producer. Nothing else is checked, so whoever can create or append to such a
+    file in the directory idryx reads is believed: each journal has to be writable by
+    its own producer only (SECURITY.md). Without `WARDRYX_AGENT_TOKEN_ISSUER`, which is
+    the default, `agent-token` is what the caller of wardryx reported, for any agent,
+    and the event does not say so. A proof has no age: one old event silences for as
+    long as the graph holds it, as any event did before. A file nothing declares is
+    not asked for proof, and does not vouch for a claim in `claimed_agent_unknown`
+    either.
 
     The answer is kept with the event (`model.Event.Proven`, `events.proven`,
     `event_sources.proven`) and is no part of the event's natural key: two copies of
@@ -1163,8 +1177,9 @@ an absent invariant.
     (`internal/detect/detectors`), `TestOnlyADeclaredFileIsAskedForProof`
     (`internal/ingest/tokenfuse`), and with a database
     `TestOnlyACheckedCredentialSaysTheAgentIsAttestedOverPostgres`,
-    `TestPgAProvenEventAsInMemory`; gate: M190 to M204 of
-    `scripts/postgres-parity-mutants.sh`; scenarios:
+    `TestPgAProvenEventAsInMemory`; for the claim nobody has on record,
+    `TestAnUndeclaredFileDoesNotVouchForAClaim` (`cmd/idryx`); gate: M190 to M204, M220
+    and M221 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/an-event-is-not-an-attestation.feature`)*
 
 ## Decisions that have no gate yet

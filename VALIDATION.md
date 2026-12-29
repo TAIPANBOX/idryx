@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 217 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 223 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an

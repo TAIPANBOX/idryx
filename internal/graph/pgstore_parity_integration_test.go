@@ -1296,6 +1296,42 @@ func TestPgWhoseWordAnOwnerIsAcrossReleases(t *testing.T) {
 	want("and the Passport", "p", "passport", "agents")
 }
 
+// TestPgALoadOfThousandsIsSettledWhole: a load settles its identities a thousand at a
+// time, and each has its own word, owner and time whichever round it was in, also
+// where another source spoke first.
+func TestPgALoadOfThousandsIsSettledWhole(t *testing.T) {
+	s, mem := openStore(t, emptySchema(t)), New(nil)
+	for _, source := range []string{"mcp", "agents", "passport"} {
+		var ids []model.Identity
+		for i := range 2*attributeChunk + 7 {
+			id := model.Identity{ID: fmt.Sprintf("id%05d", i), Source: source, Type: model.IdentityAgent, Owner: fmt.Sprint(source, i)}
+			if source == "mcp" {
+				id.Type = model.IdentityMCPServer
+			}
+			if i%2 == 0 {
+				id.Created = time.Unix(int64(i+1), 0).UTC()
+			}
+			if source == "passport" && i%3 != 0 {
+				id.Owner = ""
+			}
+			ids = append(ids, id)
+		}
+		if err := s.IngestIdentities(context.Background(), ids, Lists{}); err != nil {
+			t.Fatal(err)
+		}
+		mem.AddLoad(ids, Lists{})
+		got, want := snapshotIdentities(t, s), comparable(mem)
+		if len(got) != len(want) {
+			t.Fatalf("after %s: %d identities, want %d", source, len(got), len(want))
+		}
+		for i := range got {
+			if !reflect.DeepEqual(got[i], want[i]) {
+				t.Fatalf("after %s: Postgres %+v, in memory %+v", source, got[i], want[i])
+			}
+		}
+	}
+}
+
 // TestPgAProvenEventAsInMemory: that a credential was checked is kept for each
 // producer, by the copy that says so, whatever was loaded first, and it does not
 // make a second event of the same one.

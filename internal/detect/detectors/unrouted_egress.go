@@ -200,11 +200,11 @@ func (d *UnroutedEgress) Detect(g graph.Reader) []model.Alert {
 
 		sev := model.SeverityMedium
 		summary := say("a process claiming to be %s reached %d public destination(s) directly (e.g. %s) while that agent's web egress is governed by the plane (%d journal event(s)): a governed fetch is performed by the enforcement point's own process, so these connections never passed it. Either the agent fetches outside its plane, or something else is using its name",
-			agent, members{len(sp.public), sp.public}, grown{sp.public[0]}, grown{gv.events})
+			agent, grown{len(sp.public)}, grown{sp.public[0]}, grown{gv.events})
 		if gv.refused > 0 {
 			sev = model.SeverityHigh
 			summary = say("a process claiming to be %s was refused by the web-egress plane (%d refusal(s) of %d journal event(s)) and reached %d public destination(s) directly (e.g. %s): connections that never passed the enforcement point that had already said no to this agent",
-				agent, grown{gv.refused}, grown{gv.events}, members{len(sp.public), sp.public}, grown{sp.public[0]})
+				agent, grown{gv.refused}, grown{gv.events}, grown{len(sp.public)}, grown{sp.public[0]})
 		}
 		alerts = append(alerts, summary.add(notJudged(sp)).on(model.Alert{
 			Detector:   d.Name(),

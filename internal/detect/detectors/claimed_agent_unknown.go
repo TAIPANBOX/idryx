@@ -1,7 +1,6 @@
 package detectors
 
 import (
-	"fmt"
 	"sort"
 	"strings"
 
@@ -54,10 +53,17 @@ func (d *ClaimedAgentUnknown) Detect(g graph.Reader) []model.Alert {
 	// agent", not "was a Passport document ingested in this run". Narrowing it
 	// to Passports would report every agent an operator tracks by some other
 	// means, which is a detector nobody keeps switched on.
+	//
+	// A record whose best word is that of a file nothing declares is not one of
+	// them: whoever can create a file on the bus would vouch for its own process.
 	known := make(map[string]bool, len(identities))
+	undeclared := map[string]string{} // by whose word the graph has it, all the same
 	for _, id := range identities {
-		if !ebpfcapture.IsClaimed(id.ID) {
-			known[id.ID] = true
+		if ebpfcapture.IsClaimed(id.ID) {
+			continue
+		}
+		if known[id.ID] = !id.Undeclared; id.Undeclared {
+			undeclared[id.ID] = model.Chain{Source: id.Source, Undeclared: true}.Named()
 		}
 	}
 
@@ -87,21 +93,24 @@ func (d *ClaimedAgentUnknown) Detect(g graph.Reader) []model.Alert {
 		}
 
 		sev := model.SeverityHigh
-		summary := fmt.Sprintf("a process declared itself %s (AGENT_PASSPORT_ID), and no Passport, IAM record or agent-event in this graph names that agent: either it is undeclared, or the value is wrong",
+		summary := say("a process declared itself %s (AGENT_PASSPORT_ID), and no Passport, IAM record or declared agent-event stream in this graph names that agent: either it is undeclared, or the value is wrong",
 			claimed)
 		if len(llmProviders) > 0 {
 			sev = model.SeverityCritical
-			summary = fmt.Sprintf("a process declared itself %s (AGENT_PASSPORT_ID) and reached an external LLM API (%s); no Passport, IAM record or agent-event in this graph names that agent",
+			summary = say("a process declared itself %s (AGENT_PASSPORT_ID) and reached an external LLM API (%s); no Passport, IAM record or declared agent-event stream in this graph names that agent",
 				claimed, strings.Join(sortedKeys(llmProviders), ", "))
 		}
 
-		alerts = append(alerts, model.Alert{
+		if by := undeclared[claimed]; by != "" {
+			summary = summary.add(say("; only %s does", by))
+		}
+
+		alerts = append(alerts, summary.on(model.Alert{
 			Detector:   d.Name(),
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
-			Summary:    summary,
-		})
+		}))
 	}
 	sort.Slice(alerts, func(i, j int) bool { return alerts[i].IdentityID < alerts[j].IdentityID })
 	return alerts

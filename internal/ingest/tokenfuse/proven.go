@@ -17,14 +17,17 @@ import (
 //     credential was verified. A refusal and a revocation carry the name as well,
 //     and are no proof of anything about its holder.
 //   - wardryx decisions with identity_source "agent-token": the agent's own token
-//     was verified, by wardryx where it has an issuer and at the enforcement
-//     point's door where it has none. Under "client-key" the name is the caller's.
-//   - scopyx web_fetch and web_blocked: scopyx takes the agent from the key that
-//     was presented, and writes no event without one.
+//     was verified, by wardryx where WARDRYX_AGENT_TOKEN_ISSUER is set. Where it is
+//     not, which is the default, the word is the caller's, for whichever agent it
+//     names, and the event does not say which of the two it is.
 //   - tokenfuse, any event with a delegation_proof (agent-passport SPEC 5.2): the
 //     record of a verified token bound to a key. It speaks for the current actor,
 //     which is the last of on_behalf_of; the agent id itself is a header. As the
 //     SPEC says, the record is not taken for a proof of the chain.
+//
+// A static key proves nothing, in any plane: whoever has it is the agent. That is
+// "client-key" of wardryx and every event of scopyx, whose one key behind the
+// tokenfuse broker any client of the broker uses.
 func proven(env event.Event, line []byte) bool {
 	switch env.Source {
 	case "vouchryx":
@@ -34,8 +37,6 @@ func proven(env event.Event, line []byte) bool {
 		case "policy_allow", "policy_deny", "approval_requested":
 			return env.Data["identity_source"] == "agent-token"
 		}
-	case "scopyx":
-		return env.Type == "web_fetch" || env.Type == "web_blocked"
 	case "tokenfuse":
 		chain := env.OnBehalfOf
 		if len(chain) == 0 || chain[len(chain)-1] != env.AgentID {

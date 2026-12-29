@@ -16,13 +16,14 @@ import (
 // for one.
 type text struct{ shown, same string }
 
-// grown marks an argument of say that moves: how often something happened, or how
-// long ago. A figure that counts the members of a set the finding is about is not
-// one: see members.
+// grown marks an argument of say that moves: how often something happened, how
+// long ago, or to and from how many addresses, since those of a cloud service or a
+// moving client change from pass to pass. A figure that counts the members of
+// another set the finding is about is not one: see members.
 type grown struct{ v any }
 
 // members marks an argument of say that stands for a set the line does not spell
-// out: a count of hosts, or of the admins past the bound. Another member is another
+// out: a count of countries, or of the admins past the bound. Another member is another
 // finding, one put in place of another as well, so the set is part of what the
 // finding is, as a hash that is never shown. Its order is not.
 type members struct {

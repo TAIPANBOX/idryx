@@ -13,7 +13,7 @@ import (
 )
 
 // TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs goes over every detector that
-// counts how often something happened: with more of the same the summary moves and Same does not, or
+// counts how often something happened, or addresses: with more, or others, the summary moves and Same does not, or
 // `detect --every` delivers the finding again each pass.
 func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 	withFixedNow(t)
@@ -25,12 +25,12 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 			}
 		}
 	}
-	// The same three destinations, connected to more and more often.
 	egress := func(id string) func(g *graph.Store, n int) {
 		return func(g *graph.Store, n int) {
-			for i := range 3 * n {
-				host := []string{"203.0.113.1:443", "10.0.0.1:443", "api.openai.com:443"}[i%3]
-				g.AddEvent(model.Event{IdentityID: id, Type: model.EventEgress, Resource: host, Time: fixedNow().Add(-time.Duration(i+1) * time.Minute)})
+			for i := range n {
+				for _, host := range []string{"203.0.113.%d:443", "10.0.0.%d:443", "api.openai.com:%d"} {
+					g.AddEvent(model.Event{IdentityID: id, Type: model.EventEgress, Resource: fmt.Sprintf(host, 100-n+i), Time: fixedNow().Add(-time.Duration(i+1) * time.Minute)})
+				}
 			}
 		}
 	}
@@ -68,6 +68,17 @@ func TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs(t *testing.T) {
 		{"beaconing", NewBeaconing(), func(g *graph.Store, n int) {
 			for i := range n + 20 {
 				g.AddEvent(model.Event{IdentityID: "proc:x", Type: model.EventEgress, Resource: "beacon.example:443", Time: fixedNow().Add(-time.Duration(i*(60+n)+i%3) * time.Second)})
+			}
+		}},
+		{"shared_credential, addresses", NewSharedCredential(), func(g *graph.Store, n int) {
+			g.AddIdentity(model.Identity{ID: agent, Source: "agents", Type: model.IdentityAgent})
+			for i := range n {
+				g.AddEvent(model.Event{IdentityID: agent, IP: fmt.Sprintf("203.0.113.%d", 100-n+i), Time: fixedNow()})
+			}
+		}},
+		{"unmanaged_egress", NewUnmanagedEgress(), func(g *graph.Store, n int) {
+			for i := range n {
+				g.AddEvent(model.Event{IdentityID: ebpfcapture.IdentityPrefix + "x", Type: model.EventEgress, Resource: fmt.Sprintf("203.0.113.%d:443", 100-n+i), Time: fixedNow()})
 			}
 		}},
 		{"unrouted_egress", NewUnroutedEgress(), func(g *graph.Store, n int) {
@@ -131,9 +142,6 @@ func TestAnotherMemberOfWhatWasFoundIsAnotherFinding(t *testing.T) {
 			}
 		}
 	}
-	claimed := func(g *graph.Store, host string) {
-		event(g, model.Event{IdentityID: "claimed:" + agent, Type: model.EventEgress, Resource: host + ".example:443"})
-	}
 	for _, c := range []struct {
 		name string
 		d    interface {
@@ -141,10 +149,6 @@ func TestAnotherMemberOfWhatWasFoundIsAnotherFinding(t *testing.T) {
 		}
 		add func(g *graph.Store, member string)
 	}{
-		{"shared_credential, addresses", NewSharedCredential(), func(g *graph.Store, m string) {
-			isAgent(g)
-			event(g, model.Event{IdentityID: agent, IP: m})
-		}},
 		{"shared_credential, countries", NewSharedCredential(), func(g *graph.Store, m string) {
 			isAgent(g)
 			event(g, model.Event{IdentityID: agent, Country: m})
@@ -152,17 +156,6 @@ func TestAnotherMemberOfWhatWasFoundIsAnotherFinding(t *testing.T) {
 		{"shared_credential, devices", NewSharedCredential(), func(g *graph.Store, m string) {
 			isAgent(g)
 			event(g, model.Event{IdentityID: agent, Device: m})
-		}},
-		{"unmanaged_egress", NewUnmanagedEgress(), func(g *graph.Store, m string) {
-			event(g, model.Event{IdentityID: ebpfcapture.IdentityPrefix + "x", Type: model.EventEgress, Resource: m + ".example:443"})
-		}},
-		{"unrouted_egress", NewUnroutedEgress(), func(g *graph.Store, m string) {
-			event(g, model.Event{IdentityID: agent, Type: "web_fetch", Source: "scopyx"})
-			claimed(g, m)
-		}},
-		{"unrouted_egress after a refusal", NewUnroutedEgress(), func(g *graph.Store, m string) {
-			event(g, model.Event{IdentityID: agent, Type: model.EventWebBlocked, Source: "scopyx"})
-			claimed(g, m)
 		}},
 		{"runaway_agent, blast radius", NewRunawayAgent(), func(g *graph.Store, m string) {
 			isAgent(g)

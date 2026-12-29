@@ -183,66 +183,130 @@ func declaredSource(id model.Identity) string {
 	return id.Source
 }
 
-// attribute settles what a load says of an identity whose row it holds locked, by
-// model.Identity.Attribute, and stores what changed. is has the columns of the row,
-// and declared is its declared_source.
-func attribute(ctx context.Context, tx *sql.Tx, is, said model.Identity, declared string) error {
-	words, err := calledAgentBy(ctx, tx, is.ID)
-	if err != nil {
-		return err
-	}
-	fields, err := saidBy(ctx, tx, is.ID)
-	if err != nil {
-		return err
-	}
-	is.CalledAgentBy, is.SaidBy = words[is.ID], fields[is.ID].of(is)
-	is.TypeByWord()
-	was := is
-	// An earlier release kept no word beside the type, and the type may go now. A
-	// row of this release has every word it was given, and one that is missing was
-	// removed by the operator.
-	recorded := declared == is.Source || declared == undeclaredMark+is.Source
-	if is.Type == model.IdentityAgent && !recorded && !slices.ContainsFunc(is.CalledAgentBy, func(w model.Word) bool { return w.Source == is.Source }) {
-		is.CalledAgentBy = append(slices.Clone(is.CalledAgentBy), model.Word{Source: is.Source})
-	}
-	is.Attribute(said)
+// stored is an identity as its row has it, which the load holds locked, and what
+// the load says of it.
+type stored struct {
+	is, said model.Identity
+	declared string // declared_source
+}
 
-	if is.Type != was.Type || declaredSource(is) != declared || is.Source != was.Source || !maps.Equal(fieldValues(is), fieldValues(was)) {
-		var created any
-		if !is.Created.IsZero() {
-			created = is.Created
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE identities SET type = $2, source = $3, declared_source = $4, owner = $5, created = $6, runtime = $7, parent = $8, attestation = $9 WHERE id = $1`,
-			is.ID, string(is.Type), is.Source, declaredSource(is), is.Owner, created, is.Runtime, is.Parent, is.Attestation); err != nil {
-			return err
-		}
+// attributeChunk is how many identities one round of statements settles. Reading
+// whose word each was one identity at a time is what a load would then spend its
+// time on.
+const attributeChunk = 1000
+
+// attribute settles what a load says of identities whose rows it holds locked, by
+// model.Identity.Attribute, and stores what changed.
+func attribute(ctx context.Context, tx *sql.Tx, all []stored) error {
+	ids := make([]string, len(all))
+	for i, id := range all {
+		ids[i] = id.is.ID
 	}
-	if !slices.Equal(is.CalledAgentBy, was.CalledAgentBy) {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM called_agent_by WHERE identity_id = $1`, is.ID); err != nil {
-			return err
+	words, err := calledAgentBy(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+	fields, err := saidBy(ctx, tx, ids)
+	if err != nil {
+		return err
+	}
+
+	var rows, by, said columns
+	var created []*time.Time
+	var undeclared []bool
+	var reworded []string
+	for _, s := range all {
+		is, declared := s.is, s.declared
+		is.CalledAgentBy, is.SaidBy = words[is.ID], fields[is.ID].of(is)
+		is.TypeByWord()
+		was := is
+		// An earlier release kept no word beside the type, and the type may go now. A
+		// row of this release has every word it was given, and one that is missing was
+		// removed by the operator.
+		//
+		// Nobody recorded whether that file was declared, and the word is not marked
+		// undeclared: a finding would then say so as a fact, and RemoveUndeclared
+		// would take what an operator's own producer said. It has no file, so it is
+		// one of UnownedWords, and load counts those out loud until they are gone.
+		recorded := declared == is.Source || declared == undeclaredMark+is.Source
+		if is.Type == model.IdentityAgent && !recorded && !slices.ContainsFunc(is.CalledAgentBy, func(w model.Word) bool { return w.Source == is.Source }) {
+			is.CalledAgentBy = append(slices.Clone(is.CalledAgentBy), model.Word{Source: is.Source})
 		}
-		for _, w := range is.CalledAgentBy {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO called_agent_by (identity_id, source, stream, undeclared) VALUES ($1, $2, $3, $4)`,
-				is.ID, w.Source, w.Stream, w.Undeclared); err != nil {
-				return err
+		is.Attribute(s.said)
+
+		values, before := fieldValues(is), fieldValues(was)
+		if is.Type != was.Type || declaredSource(is) != declared || is.Source != was.Source || !maps.Equal(values, before) {
+			rows.add(is.ID, string(is.Type), is.Source, declaredSource(is), is.Owner, is.Runtime, is.Parent, is.Attestation)
+			at := &is.Created
+			if is.Created.IsZero() {
+				at = nil
+			}
+			created = append(created, at)
+		}
+		if !slices.Equal(is.CalledAgentBy, was.CalledAgentBy) {
+			reworded = append(reworded, is.ID)
+			for _, w := range is.CalledAgentBy {
+				by.add(is.ID, w.Source, w.Stream)
+				undeclared = append(undeclared, w.Undeclared)
 			}
 		}
+		for field, source := range is.SaidBy {
+			if source == was.SaidBy[field] && values[field] == before[field] {
+				continue
+			}
+			said.add(is.ID, field, source, values[field])
+		}
 	}
-	values, before := fieldValues(is), fieldValues(was)
-	for field, source := range is.SaidBy {
-		if source == was.SaidBy[field] && values[field] == before[field] {
+
+	for _, w := range []struct {
+		query string
+		args  []any
+	}{
+		{`UPDATE identities i SET type = n.type, source = n.source, declared_source = n.declared, owner = n.owner,
+		  runtime = n.runtime, parent = n.parent, attestation = n.attestation, created = n.created
+		  FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::timestamptz[])
+		    AS n(id, type, source, declared, owner, runtime, parent, attestation, created) WHERE i.id = n.id`,
+			append(rows.args(), created)},
+		{`DELETE FROM called_agent_by WHERE identity_id = ANY($1::text[])`, []any{reworded}},
+		{`INSERT INTO called_agent_by (identity_id, source, stream, undeclared)
+		  SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[])`,
+			append(by.args(), undeclared)},
+		{`INSERT INTO field_sources (identity_id, field, source, value)
+		  SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[])
+		  ON CONFLICT (identity_id, field) DO UPDATE SET source = EXCLUDED.source, value = EXCLUDED.value`,
+			said.args()},
+	} {
+		if first, _ := w.args[0].([]string); len(first) == 0 {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO field_sources (identity_id, field, source, value) VALUES ($1, $2, $3, $4)
-			 ON CONFLICT (identity_id, field) DO UPDATE SET source = EXCLUDED.source, value = EXCLUDED.value`,
-			is.ID, field, source, values[field]); err != nil {
+		if _, err := tx.ExecContext(ctx, w.query, w.args...); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// columns are rows of text to write, column by column, as unnest takes them.
+type columns [][]string
+
+func (c *columns) add(row ...string) {
+	if *c == nil {
+		*c = make(columns, len(row))
+	}
+	for i, v := range row {
+		(*c)[i] = append((*c)[i], v)
+	}
+}
+
+func (c columns) args() []any {
+	if c == nil {
+		return []any{[]string(nil)}
+	}
+	out := make([]any, len(c))
+	for i := range c {
+		out[i] = c[i]
+	}
+	return out
 }
 
 // fieldValues is what field_sources.value holds for each field. The time is as
@@ -281,12 +345,23 @@ func (rows fieldRows) of(id model.Identity) map[string]string {
 	return out
 }
 
-// calledAgentBy reads who calls an identity an agent, or every identity where the id
-// is empty, sorted as the model keeps it whatever the collation is.
-func calledAgentBy(ctx context.Context, tx *sql.Tx, id string) (map[string][]model.Word, error) {
+// of is the condition that reads the rows of these identities, or of every one where
+// ids is nil, and its arguments. Two statements and not one with an OR in it, which
+// no index serves.
+func of(ids []string) (where string, args []any) {
+	if ids == nil {
+		return "", nil
+	}
+	return " WHERE identity_id = ANY($1::text[])", []any{ids}
+}
+
+// calledAgentBy reads who calls these identities an agent, or every identity where ids
+// is nil, sorted as the model keeps it whatever the collation is.
+func calledAgentBy(ctx context.Context, tx *sql.Tx, ids []string) (map[string][]model.Word, error) {
+	where, args := of(ids)
 	rows, err := tx.QueryContext(ctx,
-		`SELECT identity_id, source, stream, undeclared FROM called_agent_by WHERE $1 = '' OR identity_id = $1
-		 ORDER BY identity_id, source COLLATE "C", stream COLLATE "C"`, id)
+		`SELECT identity_id, source, stream, undeclared FROM called_agent_by`+where+`
+		 ORDER BY identity_id, source COLLATE "C", stream COLLATE "C"`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -304,9 +379,9 @@ func calledAgentBy(ctx context.Context, tx *sql.Tx, id string) (map[string][]mod
 }
 
 // saidBy reads field_sources the same way.
-func saidBy(ctx context.Context, tx *sql.Tx, id string) (map[string]fieldRows, error) {
-	rows, err := tx.QueryContext(ctx,
-		`SELECT identity_id, field, source, value FROM field_sources WHERE $1 = '' OR identity_id = $1`, id)
+func saidBy(ctx context.Context, tx *sql.Tx, ids []string) (map[string]fieldRows, error) {
+	where, args := of(ids)
+	rows, err := tx.QueryContext(ctx, `SELECT identity_id, field, source, value FROM field_sources`+where, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -369,6 +444,17 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	defer tx.Rollback()
 
 	// Pass 1: Upsert identities without on_behalf_of to establish the rows.
+	locked := make([]stored, 0, attributeChunk)
+	settle := func() error {
+		if len(locked) == 0 {
+			return nil
+		}
+		if err := attribute(ctx, tx, locked); err != nil {
+			return fmt.Errorf("upsert identity %q or one of the %d after it: %w", locked[0].is.ID, len(locked)-1, err)
+		}
+		locked = locked[:0]
+		return nil
+	}
 	for _, id := range identities {
 		var lastUsedVal any
 		if !id.LastUsed.IsZero() {
@@ -394,10 +480,16 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 			return fmt.Errorf("upsert identity %q: %w", id.ID, err)
 		}
 		is.Type, is.Undeclared, is.Created = model.IdentityType(typ), leastWord(is.Source, declared), created.Time
-		if err := attribute(ctx, tx, is, *id, declared); err != nil {
-			return fmt.Errorf("upsert identity %q: %w", id.ID, err)
+		if locked = append(locked, stored{is, *id, declared}); len(locked) == attributeChunk {
+			if err := settle(); err != nil {
+				return err
+			}
 		}
-
+	}
+	if err := settle(); err != nil {
+		return err
+	}
+	for _, id := range identities {
 		// Delete existing permissions and insert the new ones.
 		if len(id.Permissions) > 0 || lists.Grants {
 			if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE identity_id = $1", id.ID); err != nil {
@@ -672,7 +764,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	words, err := calledAgentBy(ctx, tx, "")
+	words, err := calledAgentBy(ctx, tx, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -681,7 +773,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 		node.CalledAgentBy = by
 		node.TypeByWord()
 	}
-	said, err := saidBy(ctx, tx, "")
+	said, err := saidBy(ctx, tx, nil)
 	if err != nil {
 		return nil, err
 	}

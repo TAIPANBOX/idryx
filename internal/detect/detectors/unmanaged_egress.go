@@ -56,7 +56,7 @@ func (d *UnmanagedEgress) Detect(g graph.Reader) []model.Alert {
 
 		sev := model.SeverityMedium
 		summary := say("network activity observed via eBPF, attributable only to process name (%d destination(s), e.g. %s) -- no IAM, agent-event, or Passport record for this identity",
-			members{len(destinations), destinations}, grown{destinations[0]})
+			grown{len(destinations)}, grown{destinations[0]})
 		if len(llmProviders) > 0 {
 			sev = model.SeverityHigh
 			summary = say("unattributed process reached an external LLM API directly (%s), observed via eBPF with no governed connector recording it",

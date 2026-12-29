@@ -74,6 +74,7 @@ PGWORD, ACROSS = "TestPgWhoseWordAnIdentityIsAsInMemory", "TestPgWhoseWordAnIden
 RENAMES = "TestALineOnTheBusDoesNotRenameAnIdentity"
 ITSOWN, OWNER = "TestAFileReplacesOnlyItsOwnWord", "TestWhoseWordAnOwnerIs"
 OWNERACROSS, PROVENPG = "TestPgWhoseWordAnOwnerIsAcrossReleases", "TestPgAProvenEventAsInMemory"
+VOUCHES, BIG = "TestAnUndeclaredFileDoesNotVouchForAClaim", "TestPgALoadOfThousandsIsSettledWhole"
 MEMBER = "TestAnotherMemberOfWhatWasFoundIsAnotherFinding"
 DOCUMENTED = "TestTheDocumentedStatementsWithdrawOneChain"
 REMOVED = "TestWhatAnUndeclaredFileSaidOfAgentsLeavesByTheListedStatement"
@@ -506,7 +507,7 @@ M = [
  ("M153", "a file nothing declares ranks as a declared stream", WORD,
   "return Rank(i.Source, i.Undeclared)", "return Rank(i.Source, false)", "./internal/model", ORDERS),
  ("M154", "Postgres keeps the word of the first load", PG,
-  "\tis.Attribute(said)\n", "\t_ = said\n", GRAPH, PGWORD),
+  "\t\tis.Attribute(s.said)\n", "", GRAPH, PGWORD),
  ("M155", "a load goes by what stood there before it waited", PG,
   "RETURNING type, source,",
   "RETURNING type, COALESCE((SELECT i.source FROM identities i WHERE i.id = identities.id), source),",
@@ -540,7 +541,7 @@ M = [
  ("M169", "an agent of 1.4.3 is none once its inventory is loaded", PG,
   "is.Type == model.IdentityAgent && !recorded &&", "false && !recorded &&", GRAPH, ACROSS),
  ("M170", "in Postgres the word of a file nothing declares is one of a declared stream", PG,
-  "is.ID, w.Source, w.Stream, w.Undeclared)", "is.ID, w.Source, w.Stream, false)", GRAPH, PGWORD),
+  "append(undeclared, w.Undeclared)", "append(undeclared, false)", GRAPH, PGWORD),
  ("M171", "the API says an agent only of what has that type", SERVER,
   "id.IsAgent(),", "id.Type == model.IdentityAgent,", SERVED, "TestAnIdentityJudgedAsAnAgentIsShownAsOne"),
  ("M172", "a word the operator removed comes back with the next load", PG,
@@ -592,8 +593,8 @@ M = [
   "env.Data[\"identity_source\"] == \"agent-token\"", "env.Data[\"identity_source\"] != nil", CLI, ATTESTED),
  ("M194", "a denied decision does not prove", PROVEN,
   "\"policy_allow\", \"policy_deny\",", "\"policy_allow\",", CLI, ATTESTED),
- ("M195", "any event of scopyx proves", PROVEN,
-  "env.Type == \"web_fetch\" || env.Type == \"web_blocked\"", "env.Type != \"\"", CLI, ATTESTED),
+ ("M195", "a fetch under the static key of scopyx proves", PROVEN,
+  "\tcase \"tokenfuse\":\n", "\tcase \"scopyx\":\n\t\treturn true\n\tcase \"tokenfuse\":\n", CLI, ATTESTED),
  ("M196", "a proven delegation speaks for whoever the header names", PROVEN,
   "len(chain) == 0 || chain[len(chain)-1] != env.AgentID", "len(chain) == 0", CLI, ATTESTED),
  ("M197", "a delegation nobody proved is enough", PROVEN,
@@ -632,14 +633,26 @@ M = [
   "fmt.Fprintf(h, \"%d:%s\", len(name), name)", "fmt.Fprint(h, name)", DETECT, MEMBER),
  ("M213", "one more source past the bound is no news", AGENCY,
   "members{n, names[maxSourcesNamed:]}", "grown{n}", DETECT, MEMBER),
- ("M214", "one more address a credential is used from is no news", "internal/detect/detectors/shared_credential.go",
-  "members{len(ips), sortedKeys(ips)}", "grown{len(ips)}", DETECT, MEMBER),
- ("M215", "one more destination of an unmanaged process is no news", "internal/detect/detectors/unmanaged_egress.go",
-  "members{len(destinations), destinations}", "grown{len(destinations)}", DETECT, MEMBER),
- ("M216", "one more destination past the plane is no news", "internal/detect/detectors/unrouted_egress.go",
-  "agent, members{len(sp.public), sp.public}", "agent, grown{len(sp.public)}", DETECT, MEMBER),
+ ("M214", "each address a credential moves to is news", "internal/detect/detectors/shared_credential.go",
+  "grown{len(ips)}", "members{len(ips), sortedKeys(ips)}", DETECT, "TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs"),
+ ("M215", "each address an unmanaged process moves to is news", "internal/detect/detectors/unmanaged_egress.go",
+  "grown{len(destinations)}", "members{len(destinations), destinations}", DETECT, "TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs"),
+ ("M216", "each address past the plane is news", "internal/detect/detectors/unrouted_egress.go",
+  "agent, grown{len(sp.public)}", "agent, members{len(sp.public), sp.public}", DETECT, "TestAFigureThatGrowsIsNotPartOfWhatTheFindingIs"),
  ("M217", "another permission in the blast radius with the same count is no news", "internal/detect/detectors/runaway_agent.go",
   "grants.of = append(grants.of, b.Permission.Name)", "_ = b", DETECT, MEMBER),
+ ("M218", "one more country a credential is used from is no news", "internal/detect/detectors/shared_credential.go",
+  "members{len(countries), sortedKeys(countries)}", "grown{len(countries)}", DETECT, MEMBER),
+ ("M219", "nor is one more device", "internal/detect/detectors/shared_credential.go",
+  "members{len(devices), sortedKeys(devices)}", "grown{len(devices)}", DETECT, MEMBER),
+ ("M220", "a file nothing declares vouches for a claim", "internal/detect/detectors/claimed_agent_unknown.go",
+  "known[id.ID] = !id.Undeclared", "known[id.ID] = true", CLI, VOUCHES),
+ ("M221", "the finding does not name that file", "internal/detect/detectors/claimed_agent_unknown.go",
+  "by != \"\" {", "by != \"\" && false {", CLI, VOUCHES),
+ ("M222", "a load reads nothing of whose word an identity already is", PG,
+  "\" WHERE identity_id = ANY($1::text[])\"", "\" WHERE identity_id = ANY($1::text[]) AND FALSE\"", GRAPH, PGWORD),
+ ("M223", "only the last thousand of a load are settled", PG,
+  "len(locked) == attributeChunk {\n\t\t\tif err := settle(); err != nil {", "len(locked) == attributeChunk {\n\t\t\tlocked = locked[:0]\n\t\t\tif err := settle(); err != nil {", GRAPH, BIG),
 ]
 
 wanted = set(sys.argv[1:])

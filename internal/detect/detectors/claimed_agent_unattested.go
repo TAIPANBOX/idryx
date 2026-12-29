@@ -111,7 +111,7 @@ func (d *ClaimedAgentUnattested) Detect(g graph.Reader) []model.Alert {
 		}
 		spoken := "nothing that authenticates identities has spoken about this agent in this graph"
 		if len(established.Events) > 0 {
-			spoken = "the events in its name in this graph were written without a check of its credential"
+			spoken = "none of the events in its name in this graph records a check of its credential"
 		}
 
 		sev := model.SeverityMedium
