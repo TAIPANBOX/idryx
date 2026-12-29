@@ -57,22 +57,35 @@ CREATE TABLE IF NOT EXISTS declared_models (
 -- IDs) that may not (yet) have their own identities row, so this table
 -- intentionally has no FK on principal — only on the owning identity.
 --
--- One chain per source that named one. source is empty for a chain written
--- before the column existed: nobody can say whose it is, so it is kept beside
--- the others and no load replaces it.
+-- Every distinct chain a source gave, numbered within the source. stream is the
+-- bus file it came from, empty for an inventory: a load replaces the chains of
+-- the files it read and no others. undeclared marks a file nothing declares, and
+-- cut a file that gave the identity more chains than are kept. source and
+-- stream are both empty for a chain nobody recorded an owner for, which is kept
+-- beside the others and which no load replaces.
 CREATE TABLE IF NOT EXISTS on_behalf_of (
     identity_id TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
     source      TEXT NOT NULL DEFAULT '',
+    chain       INT  NOT NULL DEFAULT 0,
     position    INT  NOT NULL,
     principal   TEXT NOT NULL,
-    PRIMARY KEY (identity_id, source, position)
+    stream      TEXT NOT NULL DEFAULT '',
+    undeclared  BOOLEAN NOT NULL DEFAULT FALSE,
+    cut         BOOLEAN NOT NULL DEFAULT FALSE,
+    PRIMARY KEY (identity_id, source, chain, position)
 );
 
 -- Earlier releases had no source, and then a source outside the key: one chain
 -- per identity, the last source to name one replacing the others. Release 1.4.3
 -- and earlier still start on the wider key and load into it, since they never
--- insert ON CONFLICT here; what they load replaces every source's chain.
+-- insert ON CONFLICT here and every new column has a default. The columns are
+-- added without rewriting the table; the key is built anew, and the table is
+-- locked while it is.
 ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS chain INT NOT NULL DEFAULT 0;
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS stream TEXT NOT NULL DEFAULT '';
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS undeclared BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS cut BOOLEAN NOT NULL DEFAULT FALSE;
 DO $$
 DECLARE
     narrow TEXT;
@@ -81,7 +94,7 @@ BEGIN
     WHERE conrelid = 'on_behalf_of'::regclass AND contype = 'p' AND array_length(conkey, 1) = 2;
     IF narrow IS NOT NULL THEN
         EXECUTE format('ALTER TABLE on_behalf_of DROP CONSTRAINT %I', narrow);
-        ALTER TABLE on_behalf_of ADD PRIMARY KEY (identity_id, source, position);
+        ALTER TABLE on_behalf_of ADD PRIMARY KEY (identity_id, source, chain, position);
     END IF;
 END $$;
 
@@ -102,7 +115,7 @@ BEGIN
         INSERT INTO on_behalf_of (identity_id, position, principal)
         SELECT id, 0, on_behalf_of FROM identities
         WHERE on_behalf_of IS NOT NULL AND on_behalf_of <> ''
-        ON CONFLICT (identity_id, source, position) DO NOTHING;
+        ON CONFLICT (identity_id, source, chain, position) DO NOTHING;
     END IF;
 END $$;
 

@@ -645,7 +645,7 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 92 faults back one at a time, and each is
+no producer. `scripts/postgres-parity-mutants.sh` puts 125 faults back one at a time, and each is
 caught (@measured Postgres 18.3, 2026-12-29).
 
 **Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
@@ -663,8 +663,37 @@ each of the 24 orders, give the identity the in-memory graph holds
 --load agents:... --load wardryx:...` had no `excessive_agency` finding and the same two files in the
 other order had one. Now both orders give "agent reaches admin via agent://acme.example/lead (delegation
 depth 1), named by agents", and so does a database the older binary filled, once the inventory is loaded
-again. The older binary starts on the upgraded database, reads all three principals as one chain (depth
-3, critical), and its own load of the bus file brings its old answer back.
+again.
+
+**Two files of one source.** @measured 2026-12-29, `TestAnotherFileOfTheSameSourceHidesNothing` against
+a tree that kept one chain per source: `tokenfuse.ndjson` names an admin, `tokenfuse-mcp.ndjson` names
+`user://nobody`, both say `tokenfuse`, and there was no `excessive_agency` finding for the glob or for
+the two loaded in turn. With every distinct chain kept there is one in every order, and for two lines
+of one file as well.
+
+**The cost of the walk.** @measured 2026-12-29, Apple silicon, in memory: n agents that each name all
+the others, one of which acts for an admin.
+
+| | n = 400, before | n = 400 | n = 800, before | n = 800 |
+|---|---|---|---|---|
+| `excessive_agency` | 5.2 s | 0.15 s | 41.9 s | 1.1 s |
+| Agent-BOM | 3.3 s | 0.08 s | 29.7 s | 0.6 s |
+
+n agents that each name every later one, where no two answers are the same, take 0.25 s and 1.9 s.
+`TestTheCostFollowsTheChains` holds the growth by the number of edges looked at.
+
+**Earlier releases on the 1.5.0 key.** @measured 2026-12-29 with binaries built from `v1.4.2` and from
+`8473c7b` (1.4.3), Postgres 18.3, a database this release filled from an inventory and two producers.
+Both start, and both find the admin, over all the principals as one chain: depth 5 where the longest
+line is 2. Loading `wardryx.ndjson` with either leaves that one chain and deletes the inventory's and
+tokenfuse's. Loading an inventory that names nobody with 1.4.3, right after this release filled the
+database, deletes the chains of every source for that agent, and the finding goes silent. After going
+forward again, loading tokenfuse brings the finding back.
+
+**The key is rebuilt under a lock.** @measured 2026-12-29, Postgres 18.3 on an Apple silicon laptop:
+the first start over 1 000 000 rows of `on_behalf_of` (193 MB with its index) took 2.2 s and the second
+0.6 s; over 5 000 000 rows (964 MB), 14.2 s and 2.7 s. A reader of the table during the first of these
+waited 1.3 s.
 
 **A name on the bus is not a right.** Which source may take a list back was first decided by the
 source inside the record, which on the bus is a name its writer picks. @measured on that tree

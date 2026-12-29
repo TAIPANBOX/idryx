@@ -4,6 +4,7 @@ package remediation
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -166,20 +167,34 @@ func rotateAzure(id model.Identity) string {
 	return strings.TrimSpace(sb.String())
 }
 
+// maxGrantsShown bounds how many principals the advice for one agent repeats.
+const maxGrantsShown = 8
+
 func rotateAgent(id model.Identity) string {
 	name := lastSegment(id.ID)
 	var sb strings.Builder
 	sb.WriteString("# AI Agent Credential Rotation\n")
 	sb.WriteString(fmt.Sprintf("# Revoke and reissue the long-lived API token for agent %q.\n", id.ID))
-	// Each source's immediate principal, since any of the grants may be the live
-	// one. Quoted: on the bus it is text a producer wrote, and a line break in it
+	// Each immediate principal, since any of the grants may be the live one.
+	// Quoted: on the bus it is text a producer wrote, and a line break in it
 	// would leave this comment and become Terraform.
+	var grants []string
 	for _, c := range id.OnBehalfOf {
 		if len(c.Principals) == 0 {
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
-			c.Principals[len(c.Principals)-1], c.Named()))
+		grant := fmt.Sprintf("# This agent delegates from %q (named by %s); rotating its token does not change that grant.\n",
+			c.Principals[len(c.Principals)-1], c.Named())
+		if !slices.Contains(grants, grant) {
+			grants = append(grants, grant)
+		}
+	}
+	for i, grant := range grants {
+		if i == maxGrantsShown {
+			sb.WriteString(fmt.Sprintf("# And %d more.\n", len(grants)-i))
+			break
+		}
+		sb.WriteString(grant)
 	}
 	sb.WriteString(fmt.Sprintf("# 1. Issue a new token in the agent runtime/gateway for %q.\n", name))
 	sb.WriteString("# 2. Update the agent's secret store, then revoke the previous token.\n\n")

@@ -34,6 +34,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/TAIPANBOX/agent-stack-go/v2/chain"
 	"github.com/TAIPANBOX/agent-stack-go/v2/event"
 	"github.com/TAIPANBOX/agent-stack-go/v2/passport"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
@@ -94,6 +95,13 @@ type Report struct {
 	// Foreign names the (file, claimed source) pairs behind that count, sorted
 	// and bounded at maxForeignPairs; the count above is always the whole.
 	Foreign []Foreign
+	// TooLong counts well-formed events whose on_behalf_of is longer than
+	// agent-passport SPEC 5.1 allows. They are not ingested.
+	TooLong int
+	// Cut lists the agents one file named more than model.MaxChains distinct
+	// chains for. The rest of those were not kept, so what the agent reaches is
+	// incomplete, and a finding over it says so.
+	Cut []string
 	// UnknownStream counts events read from a file whose stem nothing
 	// declares, the line claiming the stem itself. They ARE ingested (a plane
 	// this build has not heard of must not go unseen) and counted, because
@@ -120,7 +128,8 @@ type FileTally struct {
 	Producer string
 	Declared bool
 	// Lines is how many non-blank lines were read, and Refused how many of them
-	// were not ingested: malformed, or claiming a source the file may not carry.
+	// were not ingested: malformed, claiming a source the file may not carry, or
+	// with a chain longer than the SPEC allows.
 	Lines, Refused int
 	// Sources is whose events were ingested from it, sorted.
 	Sources []string
@@ -264,6 +273,14 @@ func StderrSummary(rep Report) string {
 	if rep.Malformed > 0 {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
 	}
+	if rep.TooLong > 0 {
+		parts = append(parts, fmt.Sprintf("%d line(s) NOT ingested: their on_behalf_of has more than %d entries, which agent-passport SPEC 5.1 forbids",
+			rep.TooLong, chain.MaxDepth))
+	}
+	if len(rep.Cut) > 0 {
+		parts = append(parts, fmt.Sprintf("%d agent(s) with more than %d distinct delegation chains in one file, the rest NOT kept, so what they reach is incomplete: %s",
+			len(rep.Cut), model.MaxChains, namesList(rep.Cut)))
+	}
 	if len(rep.UnknownTypes) > 0 {
 		types := make([]string, 0, len(rep.UnknownTypes))
 		for t := range rep.UnknownTypes {
@@ -316,6 +333,7 @@ func (r *Report) merge(o Report) {
 	}
 	r.Chain.merge(o.Chain)
 	r.ForeignSource += o.ForeignSource
+	r.TooLong += o.TooLong
 	r.UnknownStream += o.UnknownStream
 	r.Incomplete = append(r.Incomplete, o.Incomplete...)
 	r.Files = append(r.Files, o.Files...)
@@ -387,8 +405,8 @@ func verifyChain(data []byte, file string) Chain {
 //     "tokenfuse", "wardryx", "mockryx", "verdryx"); Parse never assumes or
 //     hardcodes which producer wrote the file.
 //   - Every on_behalf_of entry becomes part of that agent's delegation chain
-//     from that source (model.Identity.OnBehalfOf, agent-passport SPEC §5):
-//     the first chain each source names in this blob. Entries with the
+//     from that source (model.Identity.OnBehalfOf, agent-passport SPEC §5),
+//     and every distinct chain is kept, up to model.MaxChains. Entries with the
 //     user:// scheme also create an IdentityHuman identity (ID = the URI,
 //     Source = env.Source) the first time they're seen, when not already
 //     produced.
@@ -433,12 +451,13 @@ func Parse(data []byte) ([]model.Identity, []model.Event, Report) {
 func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []model.Event, Report) {
 	rep := newReport()
 	rep.Chain = verifyChain(data, file)
-	stem := stream.Stem(file)
+	stem := ""
+	if file != "" {
+		stem = stream.Stem(file)
+	}
 	foreign := map[string]*Foreign{}
 	unknown := map[string]*UnknownFile{}
 	agentAt := map[string]int{} // agent id -> its place in identities
-	type chainKey struct{ agent, source string }
-	seenChains := map[chainKey]bool{}
 	seenHumans := map[string]bool{}
 	var identities []model.Identity
 	var events []model.Event
@@ -470,6 +489,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 		// refused line is counted and ingested as nothing: the identity graph
 		// is what idryx reasons over, and an event that claims a plane it does
 		// not belong to must not put a node or a behaviour into it.
+		undeclared := false
 		if pol != nil {
 			switch pol.Check(stem, env.Source) {
 			case stream.Foreign:
@@ -482,6 +502,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 				}
 				continue
 			case stream.AllowedUnknownStem:
+				undeclared = true
 				rep.UnknownStream++
 				if u, ok := unknown[file]; ok {
 					u.Count++
@@ -490,6 +511,13 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 				}
 			case stream.Allowed:
 			}
+		}
+
+		// A chain longer than the SPEC allows is no chain, and the line that
+		// carries it is refused whole, like any other that breaks the envelope.
+		if len(env.OnBehalfOf) > chain.MaxDepth {
+			rep.TooLong++
+			continue
 		}
 
 		if _, seen := agentAt[env.AgentID]; !seen {
@@ -529,15 +557,14 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			})
 		}
 
-		// The first chain each producer names for the agent. An event with none
-		// says nothing about who the agent acts for, so it neither is a chain
-		// nor uses up the producer's word, and one producer's chain does not
-		// stand in for another's in a file that carries several.
-		if by := (chainKey{env.AgentID, env.Source}); len(env.OnBehalfOf) > 0 && !seenChains[by] {
-			seenChains[by] = true
-			agent := &identities[agentAt[env.AgentID]]
-			agent.OnBehalfOf = append(agent.OnBehalfOf, model.ChainFrom(env.Source, env.OnBehalfOf...)...)
-		}
+		// Every distinct chain the file names for the agent: an agent acts for
+		// one user in one request and for another in the next, and keeping one
+		// of them let whoever wrote a line choose which. An event with none says
+		// nothing about who the agent acts for.
+		agent := &identities[agentAt[env.AgentID]]
+		agent.OnBehalfOf = model.Join(agent.OnBehalfOf, model.Chain{
+			Source: env.Source, Stream: stem, Undeclared: undeclared, Principals: env.OnBehalfOf,
+		})
 
 		// Human principals named in the chain become their own identity the
 		// first time they're seen, when not already produced elsewhere.
@@ -580,7 +607,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	if sc.Err() != nil {
 		rep.Incomplete = append(rep.Incomplete, file)
 	}
-	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource}
+	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource + rep.TooLong}
 	if pol != nil {
 		tally.Producer, tally.Declared = pol.Producer(stem)
 	}
@@ -589,6 +616,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	}
 	sort.Strings(tally.Sources)
 	rep.Files = append(rep.Files, tally)
+	rep.Cut = cutAgents(identities)
 	for _, f := range foreign {
 		rep.Foreign = append(rep.Foreign, *f)
 	}
@@ -609,8 +637,8 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 // path or a glob pattern such as "data/*.ndjson" — and parses each with
 // Parse, aggregating identities, events, and the report. Files are processed
 // in sorted-path order for a deterministic result; an agent or human seen in
-// an earlier file is not re-emitted as a new identity by a later one, and a
-// delegation chain of a source the earlier files had none from joins it. Load
+// an earlier file is not re-emitted as a new identity by a later one, and the
+// delegation chains the later file names join those it has. Load
 // only returns an error for I/O failures (bad glob pattern, unreadable
 // file); content problems are tolerated per Parse's contract and surfaced in
 // the returned Report instead.
@@ -670,14 +698,25 @@ func LoadWith(pathOrGlob string, policy stream.Policy) ([]model.Identity, []mode
 			// Known from an earlier file, which does not know who this file's
 			// producer says it acts for.
 			for _, c := range id.OnBehalfOf {
-				known := func(have model.Chain) bool { return have.Source == c.Source }
-				if !slices.ContainsFunc(identities[i].OnBehalfOf, known) {
-					identities[i].OnBehalfOf = append(identities[i].OnBehalfOf, c)
-				}
+				identities[i].OnBehalfOf = model.Join(identities[i].OnBehalfOf, c)
 			}
 		}
 		events = append(events, evs...)
 		rep.merge(r)
 	}
+	rep.Cut = cutAgents(identities)
 	return identities, events, rep, nil
+}
+
+// cutAgents lists, sorted, the agents one file named more chains for than are
+// kept.
+func cutAgents(identities []model.Identity) []string {
+	var out []string
+	for _, id := range identities {
+		if slices.ContainsFunc(id.OnBehalfOf, func(c model.Chain) bool { return c.Cut }) {
+			out = append(out, id.ID)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

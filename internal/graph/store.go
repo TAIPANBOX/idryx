@@ -4,6 +4,7 @@
 package graph
 
 import (
+	"slices"
 	"sort"
 	"time"
 
@@ -60,9 +61,35 @@ func (s *Store) AddEvent(e model.Event) {
 // connector) into the graph. Metadata fields are filled in; events from other
 // sources on the same ID are preserved, and permissions are unioned by name
 // (see mergePermissions) rather than appended, so re-ingesting one inventory
-// cannot double a grant. Delegation chains are kept per source: a chain replaces
-// the one the same source named before, and no other.
+// cannot double a grant. It is a load of one: see AddLoad for its chains.
 func (s *Store) AddIdentity(in model.Identity) {
+	s.AddLoad([]model.Identity{in}, Lists{})
+}
+
+// AddLoad merges the identities one load describes. Within a load every chain
+// is kept, however many lines and files it came from. The load as a whole takes
+// the place of what the same files of the same sources said before of the
+// identities it names a chain for, which is how a chain is withdrawn. Of lists,
+// Chain counts here: the source names its chains in full, so an identity it
+// describes without one has none from it any more.
+func (s *Store) AddLoad(load []model.Identity, lists Lists) {
+	chains := map[string][]model.Chain{}
+	for _, in := range load {
+		s.merge(in)
+		for _, c := range in.OnBehalfOf {
+			chains[in.ID] = model.Join(chains[in.ID], c)
+		}
+	}
+	for _, in := range load {
+		id := s.ensure(in.ID)
+		if lists.Chain && len(chains[in.ID]) == 0 {
+			id.OnBehalfOf = slices.DeleteFunc(id.OnBehalfOf, func(c model.Chain) bool { return c.Source == in.Source && c.Stream == "" })
+		}
+		id.OnBehalfOf = model.Replace(id.OnBehalfOf, chains[in.ID])
+	}
+}
+
+func (s *Store) merge(in model.Identity) {
 	id := s.ensure(in.ID)
 	if in.Type != model.IdentityHuman {
 		id.Type = in.Type
@@ -84,9 +111,6 @@ func (s *Store) AddIdentity(in model.Identity) {
 	}
 	if in.Runtime != "" {
 		id.Runtime = in.Runtime
-	}
-	for _, c := range in.OnBehalfOf {
-		setChain(id, c.Source, c.Principals)
 	}
 	if in.Parent != "" {
 		id.Parent = in.Parent

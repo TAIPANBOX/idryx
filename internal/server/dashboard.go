@@ -961,7 +961,7 @@ function renderDetails(id) {
 }
 
 // Draw the delegation chain and the blast radius of one identity. The walk is the
-// server's (graph.WalkDelegationChain), the one the detectors decide by, so what
+// server's (graph.Delegations), the one the detectors decide by, so what
 // is drawn here cannot differ from what a finding says. If another identity was
 // picked meanwhile, the box is no longer in the page and the answer is dropped.
 function loadDelegation(identityId) {
@@ -983,12 +983,18 @@ function delegationHTML(d) {
     return '<div class="tree-node ' + (index === 0 ? 'active-node' : '') + '">' +
       '<div class="tree-node-info">' +
       '<span class="tree-node-id">' + esc(link.identity) + '</span>' +
-      '<span class="tree-node-type">' + esc(nodeLabel) + (link.sources.length > 0 ? ' · named by ' + esc(link.sources.join(', ')) : '') + '</span>' +
+      '<span class="tree-node-type">' + esc(nodeLabel) + (link.sources.length > 0 ? ' · named by ' + esc([...new Set(link.sources.map(s => s.shown))].join(', ')) : '') + '</span>' +
       '</div>' +
       '<span class="badge badge-' + esc(nodeObj.type) + '">' + esc(nodeObj.type) + '</span>' +
       '</div>';
   });
-  let html = '<div class="delegation-tree">' + items.join('<div class="tree-arrow">↓</div>') + '</div>';
+  // An arrow says that one acts for the next, which holds only where the walk is
+  // one line. Several chains give a list of who is reached, nearest first.
+  const oneLine = d.depth === d.chain.length - 1;
+  let html = '<div class="delegation-tree">' + items.join(oneLine ? '<div class="tree-arrow">↓</div>' : '') + '</div>';
+  if (d.incomplete) {
+    html += '<div style="margin-top: 1rem; color: var(--critical);">INCOMPLETE: more delegation chains than are read, named by ' + esc(d.incomplete.join(', ')) + '. The chain and the blast radius may be larger.</div>';
+  }
 
   // Blast radius: the union of permissions reachable across the whole chain.
   // This is what an attacker gains if this agent is compromised.

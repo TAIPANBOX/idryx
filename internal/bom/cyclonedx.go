@@ -7,8 +7,6 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
-
-	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // cyclonedxDoc is the top-level CycloneDX-flavoured document a BOM renders
@@ -115,7 +113,8 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			{Name: "idryx:privileged", Value: boolString(a.Privileged)},
 			{Name: "idryx:delegationDepth", Value: fmt.Sprintf("%d", a.DelegationDepth)},
 			{Name: "idryx:onBehalfOf", Value: strings.Join(onBehalfOf(a.DelegationChain), ",")},
-			{Name: "idryx:delegationSources", Value: strings.Join(sourceNames(a.DelegationSources), ",")},
+			{Name: "idryx:delegationSources", Value: strings.Join(a.DelegationSources, ",")},
+			{Name: "idryx:delegationIncomplete", Value: strings.Join(a.DelegationIncomplete, ",")},
 			{Name: "idryx:blastRadiusCount", Value: fmt.Sprintf("%d", len(a.BlastRadius))},
 			{Name: "idryx:blastRadius", Value: strings.Join(a.BlastRadius, ",")},
 		},
@@ -135,7 +134,7 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 }
 
 // toDependency expresses an agent's delegation parents (agent-passport SPEC
-// Sec 5 OnBehalfOf, resolved via graph.WalkDelegationChain) as a CycloneDX
+// Sec 5 OnBehalfOf, resolved via graph.Reach.Chain) as a CycloneDX
 // dependency edge: the agent depends on (acts on behalf of) every principal
 // above it in the chain. An autonomous agent (a chain of just itself) gets
 // no entry at all rather than an empty "dependsOn": [] -- CycloneDX treats a
@@ -157,14 +156,6 @@ func onBehalfOf(chain []string) []string {
 		return nil
 	}
 	return chain[1:]
-}
-
-func sourceNames(sources []string) []string {
-	out := make([]string, len(sources))
-	for i, s := range sources {
-		out[i] = model.Chain{Source: s}.Named()
-	}
-	return out
 }
 
 func boolString(b bool) string {

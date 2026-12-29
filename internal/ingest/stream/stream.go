@@ -40,9 +40,10 @@ package stream
 import (
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // Verdict is what [Policy.Check] decides about one line.
@@ -243,17 +244,11 @@ func Stem(path string) string {
 	return strings.TrimSuffix(base, filepath.Ext(base))
 }
 
-// name is the shape of a stem or a source in an operator declaration. Wider
-// than the registry's `[a-z0-9-]+` so a box with its own naming is not
-// refused, and narrower than anything that could carry a separator or a
-// control character into a message.
-var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-
 // ValidName reports whether s can appear in a declaration, as a stem or as a
-// source. A caller building a hint of the form `stem=source` out of text a
-// producer wrote uses it to refuse to print a hint that could not be typed
-// back in.
-func ValidName(s string) bool { return name.MatchString(s) }
+// source (model.ValidSource). A caller building a hint of the form
+// `stem=source` out of text a producer wrote uses it to refuse to print a hint
+// that could not be typed back in.
+func ValidName(s string) bool { return model.ValidSource(s) }
 
 // ParseExtra reads the operator's declaration: comma-separated entries, each
 // `stem=source|source`. For example `events=tokenfuse|wardryx,mix=a|b`.
@@ -274,13 +269,13 @@ func ParseExtra(spec string) (map[string][]string, error) {
 		}
 		stem, list, ok := strings.Cut(entry, "=")
 		stem = strings.TrimSpace(stem)
-		if !ok || !name.MatchString(stem) {
+		if !ok || !ValidName(stem) {
 			return nil, fmt.Errorf("stream declaration %q: want stem=source|source", entry)
 		}
 		var sources []string
 		for _, s := range strings.Split(list, "|") {
 			s = strings.TrimSpace(s)
-			if !name.MatchString(s) {
+			if !ValidName(s) {
 				return nil, fmt.Errorf("stream declaration %q: %q is not a source name", entry, s)
 			}
 			if OffBus(s) {

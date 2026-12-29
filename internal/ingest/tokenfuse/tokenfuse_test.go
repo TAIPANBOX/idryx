@@ -670,47 +670,82 @@ func TestAnUnreadSourceIsJudgedAcrossEveryFileOfALoad(t *testing.T) {
 	}
 }
 
-// TestEveryProducersChainIsRead: the identity of an agent is made once per load,
-// from the first event about it, and its chain used to come from that event
-// alone. Every other producer's word on who the agent acts for was dropped, in
-// one file that carries several and across the files of a glob, and so was a
-// producer's own when its first event named nobody.
-func TestEveryProducersChainIsRead(t *testing.T) {
+// TestEveryChainOfEveryFileIsRead: the identity of an agent is made once per
+// load, from the first event about it, and its chain used to come from that event
+// alone. Every other producer's word on who the agent acts for was dropped, and
+// then every other file's of the same producer, and every other line's.
+func TestEveryChainOfEveryFileIsRead(t *testing.T) {
 	line := func(source, chain string) string {
 		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"policy_deny","agent_id":"agent://x/bot"` + chain + `}` + "\n"
 	}
 	named := func(p string) string { return `,"on_behalf_of":["` + p + `"]` }
-	want := []model.Chain{{Source: "tokenfuse", Principals: []string{"role:admin"}}, {Source: "wardryx", Principals: []string{"user://ann"}}}
-	check := func(how string, ids []model.Identity) {
+	chain := func(source, stream, principal string) model.Chain {
+		return model.Chain{Source: source, Stream: stream, Principals: []string{principal}}
+	}
+	load := func(files map[string]string) []model.Chain {
 		t.Helper()
-		var bots []model.Identity
-		for _, id := range ids {
-			if id.ID == "agent://x/bot" {
-				bots = append(bots, id)
+		dir := t.TempDir()
+		for name, body := range files {
+			if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(body), 0o600); err != nil {
+				t.Fatal(err)
 			}
 		}
-		if len(bots) != 1 || !reflect.DeepEqual(bots[0].OnBehalfOf, want) || bots[0].Source != "tokenfuse" {
-			t.Errorf("%s: %+v, want one agent of tokenfuse with the chains %v", how, bots, want)
-		}
-	}
-
-	// The first chain a producer names is the one kept, as before.
-	tokenfuse := line("tokenfuse", "") + line("tokenfuse", named("role:admin")) + line("tokenfuse", named("user://bob"))
-	wardryx := line("wardryx", named("user://ann"))
-	ids, _, _ := Parse([]byte(tokenfuse + wardryx))
-	check("one file of several producers", ids)
-
-	dir := t.TempDir()
-	for name, body := range map[string]string{"tokenfuse": tokenfuse, "wardryx": line("wardryx", "") + wardryx} {
-		if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(body), 0o600); err != nil {
+		ids, _, rep, err := Load(filepath.Join(dir, "*.ndjson"))
+		if err != nil {
 			t.Fatal(err)
 		}
+		if len(ids) == 0 || ids[0].ID != "agent://x/bot" || len(rep.Cut) != 0 {
+			t.Fatalf("read %+v, cut %v", ids, rep.Cut)
+		}
+		return ids[0].OnBehalfOf
 	}
-	ids, _, _, err := Load(filepath.Join(dir, "*.ndjson"))
-	if err != nil {
-		t.Fatal(err)
+	admin, ann := line("tokenfuse", named("role:admin")), line("tokenfuse", named("user://ann"))
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  []model.Chain
+	}{
+		{"two lines", map[string]string{"tokenfuse": admin + ann}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("tokenfuse", "tokenfuse", "user://ann")}},
+		{"two lines, the other way", map[string]string{"tokenfuse": ann + admin}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("tokenfuse", "tokenfuse", "user://ann")}},
+		{"one said twice, after a line that names nobody", map[string]string{"tokenfuse": line("tokenfuse", "") + admin + admin}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin")}},
+		{"two files of one source", map[string]string{"tokenfuse": admin, "tokenfuse-mcp": ann}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("tokenfuse", "tokenfuse-mcp", "user://ann")}},
+		{"two files of one source, the other way", map[string]string{"tokenfuse": ann, "tokenfuse-mcp": admin}, []model.Chain{chain("tokenfuse", "tokenfuse", "user://ann"), chain("tokenfuse", "tokenfuse-mcp", "role:admin")}},
+		{"two sources", map[string]string{"tokenfuse": admin, "wardryx": line("wardryx", named("user://ann"))}, []model.Chain{chain("tokenfuse", "tokenfuse", "role:admin"), chain("wardryx", "wardryx", "user://ann")}},
+		{"a stream nothing declares", map[string]string{"zz": line("zz", named("role:admin"))}, []model.Chain{{Source: "zz", Stream: "zz", Undeclared: true, Principals: []string{"role:admin"}}}},
+	} {
+		if got := load(c.files); !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
 	}
-	check("a glob", ids)
+}
+
+// TestALineWithTooLongAChainIsRefusedAndCounted: SPEC 5.1 allows 32 entries.
+func TestALineWithTooLongAChainIsRefusedAndCounted(t *testing.T) {
+	line := func(agent string, n int) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"` + agent +
+			`","on_behalf_of":["user://ann"` + strings.Repeat(`,"agent://x/a"`, n-1) + `]}` + "\n"
+	}
+	ids, events, rep := Parse([]byte(line("agent://x/at", 32) + line("agent://x/past", 33)))
+	if len(events) != 1 || events[0].IdentityID != "agent://x/at" || len(ids) != 2 || rep.TooLong != 1 || rep.Files[0].Refused != 1 {
+		t.Errorf("%d identities, %d events, %d too long, %d refused, want the first line alone and 1 and 1", len(ids), len(events), rep.TooLong, rep.Files[0].Refused)
+	}
+	if got := StderrSummary(rep); !strings.Contains(got, "1 line(s) NOT ingested: their on_behalf_of has more than 32 entries") {
+		t.Errorf("the report says %q", got)
+	}
+}
+
+func TestAFloodOfChainsIsReported(t *testing.T) {
+	var b strings.Builder
+	for i := 0; i <= model.MaxChains; i++ {
+		fmt.Fprintf(&b, `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"tokenfuse","type":"policy_deny","agent_id":"agent://x/bot","on_behalf_of":["user://u%d"]}`+"\n", i)
+	}
+	ids, _, rep := Parse([]byte(b.String()))
+	if len(ids[0].OnBehalfOf) != model.MaxChains || !reflect.DeepEqual(rep.Cut, []string{"agent://x/bot"}) {
+		t.Errorf("%d chains kept, cut %v, want %d and the agent", len(ids[0].OnBehalfOf), rep.Cut, model.MaxChains)
+	}
+	if got := StderrSummary(rep); !strings.Contains(got, `1 agent(s) with more than 64 distinct delegation chains in one file, the rest NOT kept, so what they reach is incomplete: "agent://x/bot"`) {
+		t.Errorf("the report says %q", got)
+	}
 }
 
 // TestKeyryxIsHeardFromBothItsStreams: keyryx-custody.ndjson carries keyryx, and

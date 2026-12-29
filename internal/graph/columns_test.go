@@ -227,6 +227,9 @@ var permissionPersistence = map[string]persistence{
 
 var chainPersistence = map[string]persistence{
 	"Source":     {Table: "on_behalf_of", Column: "source"},
+	"Stream":     {Table: "on_behalf_of", Column: "stream"},
+	"Undeclared": {Table: "on_behalf_of", Column: "undeclared"},
+	"Cut":        {Table: "on_behalf_of", Column: "cut"},
 	"Principals": {Table: "on_behalf_of", Column: "principal"},
 }
 

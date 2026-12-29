@@ -2,8 +2,8 @@ Feature: What one source says of who an agent acts for never hides what another 
 
   An agent had one delegation chain, and the last source to name one replaced
   the others'. An admin principal in the inventory went unfound once a bus event
-  named somebody else. Every source now keeps its own chain, and every answer is
-  given over all of them.
+  named somebody else. Every distinct chain is now kept, and every answer is given
+  over all of them.
 
   Scenario: an admin one source names is found whatever another says
     Given an inventory and a bus that name different principals for one agent, one of them an admin
@@ -17,23 +17,65 @@ Feature: What one source says of who an agent acts for never hides what another 
     Then every detector gives the same answer over both
   # @test:TestEveryDetectorAnswersTheSameOverPostgres
 
-  Scenario: another source never takes anything from what an agent reaches
+  Scenario: another file of the same source hides nothing
+    Given two files of one producer, or two lines of one file, that name different principals, one of them an admin
+    When they are loaded in either order, as one glob or one by one
+    Then the agent is found to reach the admin
+  # @test:TestAnotherFileOfTheSameSourceHidesNothing
+
+  Scenario: a chain is withdrawn by loading its file again without it
+    Given a file that named two principals for an agent
+    When it is loaded again naming one
+    Then the other is gone, and what other files and sources said stays
+  # @test:TestPgEveryChainOfEveryFileAsInMemory
+
+  Scenario: another chain never takes anything from what an agent reaches
     Given any chains from several sources, with cycles between them
     When the walk goes over all of them
-    Then it ends, reaches everything any one source alone leads to, and is no less deep
-  # @test:TestAnotherSourceNeverTakesFromAWalk
+    Then it ends, reaches everything any one of them alone leads to, and is no less deep
+  # @test:TestAnotherChainNeverTakesFromAWalk
 
-  Scenario: two sources are not a deeper chain
-    Given two sources that name one principal each
-    When the delegation depth is asked for
-    Then it is one
-  # @test:TestDepthIsOfOneChain
+  Scenario: several sources are not a deeper chain
+    Given a principal that three sources name one principal each for
+    When the delegation depth of an agent that acts for it is asked for
+    Then it is two
+  # @test:TestDepthIsTheLongestLine
 
   Scenario: every producer on the bus is heard
     Given one agent in the events of two producers, the first event naming nobody
     When they are read from one file and from two files of a glob
-    Then the agent has the chain of each producer
-  # @test:TestEveryProducersChainIsRead
+    Then the agent has every chain of each producer
+  # @test:TestEveryChainOfEveryFileIsRead
+
+  Scenario: a source cannot pass for the inventory
+    Given a bus file whose name looks like the inventory's
+    When it names an admin for an agent
+    Then the finding shows the name quoted and escaped, and says that nothing declares the stream
+  # @test:TestAFileNamedLikeAnInventoryDoesNotPassForIt
+
+  Scenario: the inventory's admin is not pushed out of the finding
+    Given a bus source that names more admins than a finding spells out
+    When the inventory names one as well
+    Then the inventory's is named first, and what is left out is counted by kind
+  # @test:TestTheInventorysAdminIsNamedFirst
+
+  Scenario: a flood of chains is not silence
+    Given a file that names more chains for an agent than are kept
+    When the detectors run
+    Then there is a finding, and it says that the picture is incomplete
+  # @test:TestAFloodDoesNotSilenceTheFinding
+
+  Scenario: a chain longer than the specification allows is refused aloud
+    Given a line whose on_behalf_of has 33 entries
+    When the file is read
+    Then the line is not ingested, and the report counts it
+  # @test:TestALineWithTooLongAChainIsRefusedAndCounted
+
+  Scenario: a source nobody loads any more is listed with the way to remove it
+    Given a chain of a source with no load on record, whatever its name
+    When any source is loaded
+    Then the load prints the statement that removes that source and no other
+  # @test:TestLoadListsTheChainSourcesWithNoLoadOnRecord
 
   Scenario: a chain stored before its source was recorded still counts
     Given a database whose chains have no source

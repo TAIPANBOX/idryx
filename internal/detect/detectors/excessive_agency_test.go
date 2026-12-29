@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -194,26 +195,95 @@ func TestTheSourceThatRaisedTheSeverityIsNamed(t *testing.T) {
 	}
 }
 
-// TestEveryAdminReachedIsNamed: the nearest admin alone would let a source put
-// its own in front of the one the inventory declares.
+// TestEveryAdminReachedIsNamed, and by whom: one alone would let a source put its
+// own in front of the one the inventory declares.
 func TestEveryAdminReachedIsNamed(t *testing.T) {
 	withFixedNow(t)
 	g := acting(model.Chain{Source: "agents", Principals: []string{"role:admin"}}, model.Chain{Source: "a-plane", Principals: []string{"role:other"}})
 	g.AddIdentity(model.Identity{ID: "role:other", Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "Owner", Admin: true}}})
-	want := "agent reaches admin via role:other (delegation depth 1), named by a-plane; also via role:admin, named by agents"
+	want := "agent reaches admin via role:admin (delegation depth 1), named by agents; also via role:other, named by a-plane"
 	if got := detect(NewExcessiveAgency(), g)["agent:both"].Summary; got != want {
 		t.Errorf(" got %q\nwant %q", got, want)
 	}
+}
 
-	var many []string
-	for i := 0; i < maxAdminsNamed+3; i++ {
-		id := fmt.Sprintf("role:%02d", i)
-		many = append(many, id)
-		g.AddIdentity(model.Identity{ID: id, Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "Owner", Admin: true}}})
+// TestTheInventorysAdminIsNamedFirst: whoever names admins on the bus must not
+// push the declared one into "more".
+func TestTheInventorysAdminIsNamedFirst(t *testing.T) {
+	withFixedNow(t)
+	g := graph.New(nil)
+	admins := func(prefix string, n int) (out []string) {
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("%s%02d", prefix, i)
+			out = append(out, id)
+			g.AddIdentity(model.Identity{ID: id, Type: model.IdentityServiceAccount, Permissions: []model.Permission{{Name: "Owner", Admin: true}}})
+		}
+		return out
 	}
-	g.AddIdentity(model.Identity{ID: "agent:many", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", many...)})
-	got := detect(NewExcessiveAgency(), g)["agent:many"].Summary
-	if strings.Count(got, "via role:") != maxAdminsNamed || !strings.HasSuffix(got, "; +3 more") {
-		t.Errorf("%d admins are reported as %q, want %d named and the rest counted", len(many), got, maxAdminsNamed)
+	bus := func(principals []string) model.Chain {
+		return model.Chain{Source: "a-plane", Stream: "a-plane", Undeclared: true, Principals: principals}
+	}
+	for _, c := range []struct {
+		agent          string
+		listed, others int
+		tail           string
+	}{
+		{"agent:one", 1, 10, "; +3 more on the word of the bus"},
+		{"agent:ten", 10, 2, "; +2 more by an inventory; +2 more on the word of the bus"},
+		{"agent:nine", 9, 0, "; +1 more by an inventory"},
+		{"agent:bus", 0, 9, "; +1 more on the word of the bus"},
+		{"agent:eight", 1, 7, "named by a-plane (undeclared stream)"},
+	} {
+		id := model.Identity{ID: c.agent, Type: model.IdentityAgent}
+		if c.listed > 0 {
+			id.OnBehalfOf = model.ChainFrom("agents", admins("listed:"+c.agent, c.listed)...)
+		}
+		if c.others > 0 {
+			id.OnBehalfOf = append(id.OnBehalfOf, bus(admins("bus:"+c.agent, c.others)))
+		}
+		g.AddIdentity(id)
+		got := detect(NewExcessiveAgency(), g)[c.agent].Summary
+		if !strings.HasSuffix(got, c.tail) || strings.Count(got, "via ") != maxAdminsNamed {
+			t.Errorf("%s: %q, want %d admins named and then %q", c.agent, got, maxAdminsNamed, c.tail)
+		}
+		if n := strings.Count(got, "via listed:"); n != min(c.listed, maxAdminsNamed) || c.listed > 0 && !strings.HasPrefix(got, "agent reaches admin via listed:") {
+			t.Errorf("%s: %q names %d of the inventory's %d first", c.agent, got, n, c.listed)
+		}
+	}
+}
+
+// TestAFloodDoesNotSilenceTheFinding: past the bound on chains the one that leads
+// to an admin may be among those not kept.
+func TestAFloodDoesNotSilenceTheFinding(t *testing.T) {
+	withFixedNow(t)
+	flood := make([]model.Chain, model.MaxChains+1)
+	for i := range flood {
+		flood[i] = model.Chain{Source: "tokenfuse", Stream: "tokenfuse", Principals: []string{fmt.Sprint("user://u", i)}}
+	}
+	g := agentGraph()
+	g.AddIdentity(model.Identity{ID: "agent:flood", Type: model.IdentityAgent, OnBehalfOf: flood})
+	g.AddIdentity(model.Identity{ID: "agent:both", Type: model.IdentityAgent, OnBehalfOf: append(model.ChainFrom("agents", "role:admin"), flood...)})
+	g.AddEvent(spendEvent("agent:flood", model.EventBudgetExhausted, time.Hour))
+	const why = "more than 64 distinct delegation chains in one file, the rest not read, named by tokenfuse"
+	got := detect(NewExcessiveAgency(), g)
+	if a := got["agent:flood"]; a.Severity != model.SeverityHigh || a.Summary != "agent may reach admin through delegation, which cannot be ruled out: "+why {
+		t.Errorf("a flood alone: %s %q", a.Severity, a.Summary)
+	}
+	if a := got["agent:both"]; a.Severity != model.SeverityCritical || a.Summary != "agent reaches admin via role:admin (delegation depth 1), named by agents; this is INCOMPLETE: "+why {
+		t.Errorf("a flood beside an admin: %s %q", a.Severity, a.Summary)
+	}
+	if a := detect(NewRunawayAgent(), g)["agent:flood"]; !strings.Contains(a.Summary, "INCOMPLETE: "+why) {
+		t.Errorf("runaway_agent: %q", a.Summary)
+	}
+}
+
+func TestSourcesNamedAreBoundedAndDeclaredOnesFirst(t *testing.T) {
+	names := []string{`"\u0430gents" (undeclared stream)`}
+	for i := 0; i < maxSourcesNamed; i++ {
+		names = append(names, fmt.Sprintf("p%d (undeclared stream)", i))
+	}
+	got := namedBy(append(names, "wardryx"))
+	if !strings.HasPrefix(got, "wardryx, ") || !strings.HasSuffix(got, " +2 more") || strings.Count(got, ",") != maxSourcesNamed-1 {
+		t.Errorf("named %q", got)
 	}
 }

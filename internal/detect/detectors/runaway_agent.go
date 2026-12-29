@@ -90,7 +90,7 @@ var spendEventTypes = map[model.EventType]bool{
 // Corroborating facts (each contributes at most one to the count, order
 // fixed for a deterministic summary):
 //  1. privileged/admin permission present: id.Privileged || id.HasAdmin()
-//  2. delegation depth >= 1 (graph.DelegationDepth): the agent is acting on
+//  2. delegation depth >= 1 (graph.Reach.Depth): the agent is acting on
 //     behalf of at least one principal, on the word of any source, not
 //     autonomous. It is one fact however many sources name one
 //  3. unattested identity: Attestation is "" or "none" (agent-passport SPEC
@@ -105,10 +105,7 @@ func NewRunawayAgent() *RunawayAgent { return &RunawayAgent{} }
 func (d *RunawayAgent) Name() string { return "runaway_agent" }
 
 func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
-	index := map[string]*model.Identity{}
-	for _, id := range g.Identities() {
-		index[id.ID] = id
-	}
+	delegations := graph.NewDelegations(g.Identities())
 
 	var alerts []model.Alert
 	for _, id := range g.Identities() {
@@ -130,12 +127,16 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			continue
 		}
 
-		depth := graph.DelegationDepth(index, id.ID, nil)
+		reach := delegations.From(id.ID)
+		depth, _ := reach.Depth()
 		delegation := fmt.Sprintf("delegation depth %d", depth)
 		if depth > 0 {
-			delegation += " (named by " + namedBy(graph.DelegationSources(index, id.ID, "")) + ")"
+			delegation += " (named by " + namedBy(reach.Sources()) + ")"
 		}
-		blast := graph.BlastRadius(index, id.ID)
+		if missing := reach.Incomplete(); len(missing) > 0 {
+			delegation += "; delegation and blast radius are INCOMPLETE: " + tooMany(missing)
+		}
+		blast := reach.Grants()
 		unattested := id.Attestation == "" || id.Attestation == "none"
 
 		facts := 0

@@ -23,17 +23,18 @@ func delegationServer() *Server {
 }
 
 // TestIdentitiesKeepOneListAndAddEachSources: on_behalf_of stays the root-first
-// list of strings its readers decode, as written while one source names a chain.
+// list of strings its readers decode, as written while there is one chain.
 func TestIdentitiesKeepOneListAndAddEachSources(t *testing.T) {
 	var got []map[string]any
 	if err := json.Unmarshal(get(t, delegationServer().Handler(), "/api/identities").Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
+	wardryx := `{"principals":["user://ann","agent:lead"],"shown":"wardryx","source":"wardryx"}`
 	want := map[string][2]string{
 		"role:admin": {"null", "null"},
-		"agent:one":  {`["user://ann","agent:lead"]`, `[{"principals":["user://ann","agent:lead"],"source":"wardryx"}]`},
+		"agent:one":  {`["user://ann","agent:lead"]`, `[` + wardryx + `]`},
 		"agent:bot": {`["user://ann","agent:lead","role:admin"]`,
-			`[{"principals":["role:admin"],"source":"agents"},{"principals":["user://ann","agent:lead"],"source":"wardryx"}]`},
+			`[{"principals":["role:admin"],"shown":"agents","source":"agents"},` + wardryx + `]`},
 	}
 	for _, id := range got {
 		one, _ := json.Marshal(id["on_behalf_of"])
@@ -41,6 +42,64 @@ func TestIdentitiesKeepOneListAndAddEachSources(t *testing.T) {
 		if w := want[id["id"].(string)]; string(one) != w[0] || string(each) != w[1] {
 			t.Errorf("%s: on_behalf_of %s, by source %s, want %s and %s", id["id"], one, each, w[0], w[1])
 		}
+	}
+}
+
+// TestASourceIsSaidInOneFormAndCannotPassForAnother: both documents carry the
+// source as it was written, empty where none is recorded, beside a form that is
+// safe to draw.
+func TestASourceIsSaidInOneFormAndCannotPassForAnother(t *testing.T) {
+	g := graph.New(nil)
+	say := func(c model.Chain) {
+		c.Principals = []string{"lead"}
+		g.AddIdentity(model.Identity{ID: "bot", Type: model.IdentityAgent, OnBehalfOf: []model.Chain{c}})
+	}
+	say(model.Chain{})
+	say(model.Chain{Source: "a source not recorded", Stream: "a source not recorded", Undeclared: true})
+	say(model.Chain{Source: "agents"})
+	say(model.Chain{Source: "\u0430gents", Stream: "\u0430gents", Undeclared: true})
+	h := New(g, nil).Handler()
+
+	want := []apiSource{
+		{Shown: "a source not recorded"},
+		{Source: "a source not recorded", Stream: "a source not recorded", Undeclared: true, Shown: `"a source not recorded" (undeclared stream)`},
+		{Source: "agents", Shown: "agents"},
+		{Source: "\u0430gents", Stream: "\u0430gents", Undeclared: true, Shown: `"\u0430gents" (undeclared stream)`},
+	}
+	var walk apiDelegation
+	if err := json.Unmarshal(get(t, h, "/api/delegation?identity=bot").Body.Bytes(), &walk); err != nil {
+		t.Fatal(err)
+	}
+	if got := walk.Chain[1].Sources; !reflect.DeepEqual(got, want) {
+		t.Errorf("/api/delegation: %+v, want %+v", got, want)
+	}
+	var ids []apiIdentity
+	if err := json.Unmarshal(get(t, h, "/api/identities").Body.Bytes(), &ids); err != nil {
+		t.Fatal(err)
+	}
+	var got []apiSource
+	for _, c := range ids[0].BySource {
+		got = append(got, c.apiSource)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("/api/identities: %+v, want %+v", got, want)
+	}
+}
+
+// TestTheWalkFollowsARefresh: the delegation graph is kept between questions,
+// and must not outlive the graph it was read from.
+func TestTheWalkFollowsARefresh(t *testing.T) {
+	s := delegationServer()
+	h := s.Handler()
+	get(t, h, "/api/delegation?identity=agent:bot")
+	g := graph.New(nil)
+	g.AddIdentity(model.Identity{ID: "agent:new", Type: model.IdentityAgent, OnBehalfOf: model.ChainFrom("agents", "role:x")})
+	s.Replace(g, nil)
+	if rr := get(t, h, "/api/delegation?identity=agent:new"); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "role:x") {
+		t.Errorf("after a refresh: %d %s", rr.Code, rr.Body)
+	}
+	if rr := get(t, h, "/api/delegation?identity=agent:bot"); rr.Code != http.StatusNotFound {
+		t.Errorf("an identity the refresh took away: %d, want 404", rr.Code)
 	}
 }
 
@@ -53,8 +112,9 @@ func TestDelegationIsTheDetectorsWalk(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
+	wardryx := []apiSource{{Source: "wardryx", Shown: "wardryx"}}
 	want := apiDelegation{Identity: "agent:bot", Depth: 2,
-		Chain:       []apiLink{{"agent:bot", []string{}}, {"role:admin", []string{"agents"}}, {"agent:lead", []string{"wardryx"}}, {"user://ann", []string{"wardryx"}}},
+		Chain:       []apiLink{{"agent:bot", []apiSource{}}, {"role:admin", []apiSource{{Source: "agents", Shown: "agents"}}}, {"agent:lead", wardryx}, {"user://ann", wardryx}},
 		BlastRadius: []apiGrant{{"Owner", true, "role:admin"}, {"read", false, "role:admin"}},
 	}
 	if !reflect.DeepEqual(got, want) {

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/TAIPANBOX/idryx/internal/model"
 	_ "github.com/jackc/pgx/v5/stdlib" // register the "pgx" database/sql driver
@@ -164,7 +166,7 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 // visible; erasing one is silent.
 type Lists struct {
 	Grants bool // the permissions: every inventory
-	Chain  bool // its own delegation chain: the agent inventory
+	Chain  bool // its own delegation chains: the agent inventory
 	Models bool // the declared models: the passport
 }
 
@@ -185,9 +187,7 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	// One load may describe an identity more than once. The in-memory Store has
 	// the rules for that, so it applies them here too.
 	batch := New(nil)
-	for _, id := range reported {
-		batch.AddIdentity(id)
-	}
+	batch.AddLoad(reported, lists)
 	identities := batch.Identities()
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -259,29 +259,46 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	}
 
 	// Pass 2: Write each identity's delegation chains now that all identities
-	// are present. Replace-in-place (delete then insert) keeps re-ingestion
-	// idempotent, same as the permissions handling above, and it is per source:
-	// no load touches a chain another source named, or one with no source, since
-	// nobody can say whose that is (see UnownedChains).
+	// are present, by the rule of Store.AddLoad: what a file of a source said
+	// before is deleted, and all it says now is inserted. No load touches the
+	// chains of another file or source, or those whose file is not recorded,
+	// since nobody can say whose they are (see UnownedChains). The row of the
+	// identity is locked by the first pass, so two loads do not pick the same
+	// chain number.
 	for _, id := range identities {
-		chains := id.OnBehalfOf
+		files := id.OnBehalfOf
 		if lists.Chain {
-			// The source lists every chain it knows, so its own goes even when it
+			// The source lists every chain it knows, so its own go even when it
 			// names none now.
-			chains = append([]model.Chain{{Source: id.Source}}, chains...)
+			files = append([]model.Chain{{Source: id.Source}}, files...)
 		}
-		for _, c := range chains {
+		for i, c := range files {
+			if i > 0 && c.Source == files[i-1].Source && c.Stream == files[i-1].Stream {
+				continue
+			}
 			if _, err := tx.ExecContext(ctx,
-				"DELETE FROM on_behalf_of WHERE identity_id = $1 AND source = $2", id.ID, c.Source); err != nil {
+				"DELETE FROM on_behalf_of WHERE identity_id = $1 AND source = $2 AND stream = $3", id.ID, c.Source, c.Stream); err != nil {
 				return fmt.Errorf("clear on_behalf_of of %q for %q: %w", c.Source, id.ID, err)
 			}
-			for i, principal := range c.Principals {
-				if _, err := tx.ExecContext(ctx,
-					`INSERT INTO on_behalf_of (identity_id, source, position, principal) VALUES ($1, $2, $3, $4)`,
-					id.ID, c.Source, i, principal); err != nil {
-					return fmt.Errorf("insert on_behalf_of[%d] of %q for %q: %w", i, c.Source, id.ID, err)
+		}
+		next := 0
+		for i, c := range id.OnBehalfOf {
+			if i == 0 || c.Source != id.OnBehalfOf[i-1].Source {
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COALESCE(MAX(chain) + 1, 0) FROM on_behalf_of WHERE identity_id = $1 AND source = $2`,
+					id.ID, c.Source).Scan(&next); err != nil {
+					return fmt.Errorf("number on_behalf_of of %q for %q: %w", c.Source, id.ID, err)
 				}
 			}
+			for position, principal := range c.Principals {
+				if _, err := tx.ExecContext(ctx,
+					`INSERT INTO on_behalf_of (identity_id, source, chain, position, principal, stream, undeclared, cut)
+					 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+					id.ID, c.Source, next, position, principal, c.Stream, c.Undeclared, c.Cut); err != nil {
+					return fmt.Errorf("insert on_behalf_of[%d] of %q for %q: %w", position, c.Source, id.ID, err)
+				}
+			}
+			next++
 		}
 
 		// The Passport's declared models (SPEC §4.5), same replace-in-place
@@ -304,16 +321,70 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 	return tx.Commit()
 }
 
-// UnownedChains counts the identities with a delegation chain no source is
-// recorded for, which is every chain stored before the column existed. Such a
-// chain is walked like any other. No load takes it back, because a load cannot
-// tell that it is its own: treating it as the inventory's erased what the bus
-// had said, in silence. It leaves by an operator's hand, once every source has
-// been loaded again and has its own copy of what it says.
+// UnownedChains counts the identities with a delegation chain whose file is not
+// recorded: every one stored before 1.5.0 except the inventory's own, which has
+// no file. Such a chain is walked like any other. No load takes it back, because
+// a load cannot tell that it is its own: treating it as the inventory's erased
+// what the bus had said, in silence. It leaves by an operator's hand, once every
+// source has been loaded again and has its own copy of what it says.
 func (s *PgStore) UnownedChains(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT identity_id) FROM on_behalf_of WHERE source = ''`).Scan(&n)
+	err := s.db.QueryRowContext(ctx, `SELECT count(DISTINCT identity_id) FROM on_behalf_of WHERE `+UnownedWhere).Scan(&n)
 	return n, err
+}
+
+// UnownedWhere is the condition UnownedChains counts by, for the statement an
+// operator is shown.
+const UnownedWhere = `stream = '' AND source <> 'agents'`
+
+// UnloadedChainSources lists the sources that have a chain in the graph and no
+// load on record: nothing will come to replace what they said. A source on the
+// bus may have any name, and the names are as whoever wrote them left them.
+func (s *PgStore) UnloadedChainSources(ctx context.Context) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT DISTINCT o.source FROM on_behalf_of o
+		 WHERE o.source <> '' AND NOT EXISTS (SELECT 1 FROM source_loads l WHERE l.source = o.source)`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return nil, err
+		}
+		out = append(out, source)
+	}
+	slices.Sort(out)
+	return out, rows.Err()
+}
+
+// QuoteLiteral writes s as a Postgres string literal of ASCII characters, one
+// line long, for a statement an operator pastes. Whoever can create a file on the
+// bus picks a source's name, so it may hold a quote, a backslash, a line break or
+// a letter that looks like another; the literal names exactly that source and
+// can end nowhere but at its end.
+func QuoteLiteral(s string) string {
+	if !strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' || r == '\\' || r == '\'' }) {
+		return "'" + s + "'"
+	}
+	var b strings.Builder
+	b.WriteString("E'")
+	for _, r := range s {
+		switch {
+		case r == '\'':
+			b.WriteString("''")
+		case r == '\\':
+			b.WriteString(`\\`)
+		case r < ' ' || r > '~':
+			fmt.Fprintf(&b, `\U%08X`, r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteString("'")
+	return b.String()
 }
 
 // Snapshot reads the whole graph into an in-memory Store. The Store sorts events
@@ -381,30 +452,44 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	}
 
 	// Retrieve every identity's delegation chains (agent-passport SPEC §5:
-	// ordered root-first) and attach them source by source, in position order.
+	// ordered root-first), each in position order. Join puts them in one order
+	// whatever the database's collation, and keeps no two alike.
 	oboRows, err := tx.QueryContext(ctx,
-		`SELECT identity_id, source, principal FROM on_behalf_of ORDER BY identity_id, source, position`)
+		`SELECT identity_id, source, chain, principal, stream, undeclared, cut FROM on_behalf_of ORDER BY identity_id, source, chain, position`)
 	if err != nil {
 		return nil, err
 	}
 	defer oboRows.Close()
-	type owner struct{ identityID, source string }
-	chains := map[owner][]string{}
+	type key struct {
+		identityID, source string
+		chain              int
+	}
+	var at key
+	var c model.Chain
+	done := func() {
+		if len(c.Principals) > 0 {
+			id := store.ensure(at.identityID)
+			id.OnBehalfOf = model.Join(id.OnBehalfOf, c)
+		}
+	}
 	for oboRows.Next() {
-		var o owner
+		var k key
 		var principal string
-		if err := oboRows.Scan(&o.identityID, &o.source, &principal); err != nil {
+		row := model.Chain{}
+		if err := oboRows.Scan(&k.identityID, &k.source, &k.chain, &principal, &row.Stream, &row.Undeclared, &row.Cut); err != nil {
 			return nil, err
 		}
-		chains[o] = append(chains[o], principal)
+		if k != at {
+			done()
+			row.Source = k.source
+			at, c = k, row
+		}
+		c.Principals = append(c.Principals, principal)
 	}
 	if err := oboRows.Err(); err != nil {
 		return nil, err
 	}
-	// setChain puts the sources in one order whatever the database's collation.
-	for o, principals := range chains {
-		setChain(store.ensure(o.identityID), o.source, principals)
-	}
+	done()
 
 	// Retrieve every agent's Passport-declared models (SPEC §4.5) in
 	// declaration order. Without this the undeclared_llm detector saw an

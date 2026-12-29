@@ -2,11 +2,11 @@
 package model
 
 import (
+	"cmp"
+	"regexp"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 )
 
 // EventType is the normalized kind of an identity event.
@@ -145,9 +145,26 @@ type DeclaredModel struct {
 type Chain struct {
 	// Source is the connector or the bus producer that named the chain. Empty
 	// for one a database kept before it recorded whose it was.
-	Source     string
+	Source string
+	// Stream is the bus file the chain was read from, by its stem, and empty for
+	// an inventory's. One source may write several files, and each of them
+	// answers for its own chains only (Replace).
+	Stream string
+	// Undeclared marks a chain from a bus file nothing declares: whoever can
+	// create a file on the bus picked its name.
+	Undeclared bool
+	// Cut marks that the file gave the identity more than MaxChains chains and
+	// the rest were not kept.
+	Cut        bool
 	Principals []string
 }
+
+// MaxChains is how many distinct chains of one identity are kept from one file
+// of one source. An agent serves a user or two, or a team; a file that names
+// more principals than this for one agent is either a flood or an agent whose
+// reach is not a question of its chains. The bound is per file, so a flood in
+// one cannot push out what another says, and it is never silent: see Cut.
+const MaxChains = 64
 
 // ChainFrom is the OnBehalfOf of an identity one source describes.
 func ChainFrom(source string, principals ...string) []Chain {
@@ -157,17 +174,87 @@ func ChainFrom(source string, principals ...string) []Chain {
 	return []Chain{{Source: source, Principals: append([]string(nil), principals...)}}
 }
 
-// Named says whose word the chain is, for a line a person reads. The name of a
-// bus source comes from a file name, so one that would not stay on its line is
-// quoted.
-func (c Chain) Named() string {
-	switch {
-	case c.Source == "":
-		return "a source not recorded"
-	case strings.ContainsFunc(c.Source, func(r rune) bool { return !unicode.IsPrint(r) || r == ',' || r == ';' }):
-		return strconv.Quote(c.Source)
+// sameFile reports whether two chains are from one file of one source.
+func (c Chain) sameFile(o Chain) bool { return c.Source == o.Source && c.Stream == o.Stream }
+
+// before is the order chains stand in: by source, file and principals, so that
+// it does not depend on what was read first.
+func (c Chain) before(o Chain) int {
+	return cmp.Or(cmp.Compare(c.Source, o.Source), cmp.Compare(c.Stream, o.Stream), slices.Compare(c.Principals, o.Principals))
+}
+
+// Join adds one chain to those of the same load. A chain that is there already
+// is not added twice, one that names nobody says nothing, and past MaxChains of
+// one file the rest are dropped and the file's are marked Cut.
+func Join(chains []Chain, c Chain) []Chain {
+	if len(c.Principals) == 0 {
+		return chains
 	}
-	return c.Source
+	i, found := slices.BinarySearchFunc(chains, c, Chain.before)
+	if found {
+		chains[i].Cut = chains[i].Cut || c.Cut
+		return chains
+	}
+	kept, last := 0, 0
+	for j := range chains {
+		if chains[j].sameFile(c) {
+			kept, last = kept+1, j
+		}
+	}
+	if kept >= MaxChains {
+		chains[last].Cut = true
+		return chains
+	}
+	c.Principals = append([]string(nil), c.Principals...)
+	return slices.Insert(chains, i, c)
+}
+
+// Replace puts the chains of a new load in place of what the same files of the
+// same sources said before, and leaves every other chain as it is.
+func Replace(chains, load []Chain) []Chain {
+	out := slices.DeleteFunc(slices.Clone(chains), func(old Chain) bool {
+		return slices.ContainsFunc(load, old.sameFile)
+	})
+	for _, c := range load {
+		out = Join(out, c)
+	}
+	return out
+}
+
+// sourceName is the shape of a name that can be printed as it is: ASCII, no
+// space, no separator.
+var sourceName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+
+// ValidSource reports whether s has the shape of a source or a stream name. It
+// is wider than the registry's `[a-z0-9-]+`, so a box with its own naming is
+// not refused, and narrower than anything that could carry a separator, a
+// control character or a look-alike letter into a message.
+func ValidSource(s string) bool { return sourceName.MatchString(s) }
+
+// maxSourceShown bounds how much of a name that is not a plain one is repeated.
+const maxSourceShown = 64
+
+// Named says whose word the chain is, for a line a person reads. The name of a
+// bus source comes from a file name, and anybody who can create a file there
+// picks it: one that is not a plain name is quoted, with every character
+// outside ASCII escaped, so that "agents " and a Cyrillic look-alike cannot
+// pass for the inventory. No plain name has a space, so no source can pass for
+// one that is not recorded either.
+func (c Chain) Named() string {
+	name := c.Source
+	switch {
+	case name == "":
+		return "a source not recorded"
+	case !ValidSource(name):
+		if len(name) > maxSourceShown {
+			name = name[:maxSourceShown] + "..."
+		}
+		name = strconv.QuoteToASCII(name)
+	}
+	if c.Undeclared {
+		name += " (undeclared stream)"
+	}
+	return name
 }
 
 // Identity is an actor in the graph: a human, service account, key, or agent.
@@ -187,14 +274,14 @@ type Identity struct {
 	// Agent / delegation metadata (zero for non-agents).
 	Runtime string // where the agent executes, e.g. "langgraph", "bedrock"
 
-	// OnBehalfOf holds who this identity acts for, one delegation chain per
-	// source that named one: what an inventory declares and what the bus saw in
-	// operation are two facts, and neither replaces the other. In a graph the
-	// chains are sorted by source, one per source, none of them empty. No chain
-	// means no source named a principal.
+	// OnBehalfOf holds who this identity acts for: every distinct delegation
+	// chain every source gave. What an inventory declares and what the bus saw in
+	// operation are two facts, and so are two requests on the bus; none replaces
+	// another. In a graph the chains are sorted, and none is empty or there
+	// twice. No chain means no source named a principal.
 	//
 	// A question about reach is answered over all of them, by
-	// graph.WalkDelegationChain. Do not read the first one, or the last.
+	// graph.Delegations. Do not read the first one, or the last.
 	OnBehalfOf []Chain
 
 	// Parent is the agent's static provisioning parent (agent-passport SPEC
@@ -228,9 +315,9 @@ type Identity struct {
 }
 
 // Principals is OnBehalfOf as one root-first list, for a reader that has room for
-// one: the last is an immediate principal. For an identity one source describes
-// it is that source's chain as written. For several it is every principal they
-// name, once each, and not a chain anybody reported.
+// one: the last is an immediate principal. For an identity with one chain it is
+// that chain as written. For several it is every principal they name, once each,
+// and not a chain anybody reported.
 func (i *Identity) Principals() []string {
 	if len(i.OnBehalfOf) == 1 {
 		return append([]string(nil), i.OnBehalfOf[0].Principals...)

@@ -98,6 +98,10 @@ func TestJSONGolden(t *testing.T) {
           "value": ""
         },
         {
+          "name": "idryx:delegationIncomplete",
+          "value": ""
+        },
+        {
           "name": "idryx:blastRadiusCount",
           "value": "1"
         },
@@ -160,6 +164,10 @@ func TestJSONGolden(t *testing.T) {
         {
           "name": "idryx:delegationSources",
           "value": "agents"
+        },
+        {
+          "name": "idryx:delegationIncomplete",
+          "value": ""
         },
         {
           "name": "idryx:blastRadiusCount",

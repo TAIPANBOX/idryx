@@ -874,7 +874,7 @@ an absent invariant.
     `TestLoadRecordsWhichSourcesItRead`, `TestABusFileCannotSpeakForAnInventory` and
     `TestLoadingASourceAgainTakesBackWhatItNoLongerSays` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 92 named mutants with invariant 22's, in the same job, with
+    `scripts/postgres-parity-mutants.sh`, 125 named mutants with invariant 22's, in the same job, with
     four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
@@ -883,59 +883,104 @@ an absent invariant.
     source to name one won, so an admin principal the inventory declares went
     unfound once a bus event named somebody else, and the other way round.
     Preferring either side hides an admin the other names, so nobody wins:
-    `model.Identity.OnBehalfOf` holds a chain per source, in Postgres under the
-    key `(identity_id, source, position)`, and every reader decides over all.
+    `model.Identity.OnBehalfOf` holds every distinct chain every source gave, in
+    Postgres under the key `(identity_id, source, chain, position)`, and every
+    reader decides over all.
 
     **There is one walk**, in `internal/graph/delegation.go`: the closure from an
     identity over every chain of everyone it reaches. A closure only grows when a
     chain is added, and that is the whole argument. Do not write another walk, do
     not read `OnBehalfOf[0]`, and do not cap the walk: whoever writes a long chain
-    would choose what falls off. It ends because an identity is expanded once, so
-    it takes at most one step per principal stored. The dashboard had a copy of
-    the walk in JavaScript and asks `/api/delegation` now.
+    would choose what falls off. It ends because an identity is expanded once.
+    `graph.NewDelegations` reads the chains once per detector run, BOM or served
+    graph, and is asked about every agent; do not build one per agent.
 
-    **Depth is of one chain, reach is of all.** `DelegationDepth` is the largest
-    number of principals behind any one of the agent's own chains. The length of
-    the walk is not a depth: an inventory and a bus that name one principal each
-    are two chains of one. For `excessive_agency` only chains that lead to an
-    admin count, so a further chain that leads to none does not raise the
-    severity. A bus writer can raise it, by a longer chain to an admin or by
-    saying who the admin acts for, and is then named. The finding names every
-    admin reached (eight, then a count), the sources that have to be believed for
-    each, and those of the depth when they are others.
+    **Depth is one definition at every step** (`graph.Reach.Depth`): the number of
+    principals on the longest line of delegation. A line goes from an identity to
+    the immediate principal of one of its chains, along that chain, and at any
+    principal on into that one's own chains. Principals that act for one another
+    in a cycle are all counted, once: each cycle is condensed into one node, and
+    the longest line over what is left is found in one pass. It never shrinks when
+    a chain is added, and three sources that name one principal each add one
+    level, wherever they stand. For `excessive_agency` it is the longest line that
+    passes an admin, so a line that has none does not raise the severity. A bus
+    writer can raise it and is then named.
 
-    **A source replaces its own chain and no other.** The agent inventory that
-    names nobody clears its own; the bus clears nothing by silence, and a writer
-    on it can add to what is reached and take nothing away. In a load of several
-    events, files or producers each producer's first chain is kept.
+    **What a load replaces is what the same file said before.** Within one load
+    every chain of every file and line is kept, whatever the order. The load as a
+    whole then takes the place of what the same files of the same sources said of
+    the agents it names a chain for, in both stores the same way
+    (`Store.AddLoad`), and **that is how a chain is withdrawn**: load the file
+    again without it. The unit is the file and not the source, because a producer
+    writes several (`tokenfuse.ndjson` and `tokenfuse-mcp.ndjson` both say
+    `tokenfuse`, and a deployment loads them in turn), and replacing the whole
+    source would let one silence the other. An agent the file no longer names at
+    all keeps its chains: the bus clears nothing by silence, and only the agent
+    inventory, which lists everybody, clears its own by naming nobody. So a writer
+    on the bus can add to what is reached and take nothing another file or source
+    said away.
 
-    **A chain with no recorded source** (`source = ''`, stored by 1.4.2 or
-    earlier) may be anybody's, so it is walked and no load takes it back.
-    `idryx load` counts them and prints the statement that removes them once
-    every source has been loaded again. Releases up to 1.4.3 run on the new key:
-    they read every principal, and a load of theirs that names a chain leaves
-    only that one, so after going back and forward load every source again.
+    **A bound is heard of.** A bus line whose `on_behalf_of` has more than 32
+    entries (agent-passport SPEC 5.1) is refused whole and counted with the lines
+    not read. `model.MaxChains` (64) bounds the distinct chains kept for one agent
+    from one file, so a flood in one file cannot push out what another says. The
+    load names the agents that hit it, the mark is stored, and
+    `excessive_agency`, `runaway_agent`, the Agent-BOM and `/api/delegation` say
+    that the picture is incomplete: an agent past the bound is a finding even when
+    no admin is reached.
 
-    **Named limits, not defects.** One source has one chain per agent: the bus
-    names a principal per request, and of several from one producer the first in a
-    load is kept, and the latest load over `--db`. A principal the bus names is an
-    observation and not attested; the finding says whose word it is.
-    *(test: `TestAnotherSourceNeverTakesFromAWalk` (random graphs, against the walk
-    before it as well), `TestEachSourceKeepsItsOwnChain`,
-    `TestTheWalkTakesEverySource`, `TestDepthIsOfOneChain`,
-    `TestDelegationSourcesNamesEveryHopOfTheWay` (`internal/graph`),
+    **A finding names its sources**, for each admin those of every way there. It
+    is not the smallest set that has to be believed: where two sources each lead
+    there alone it names both. Admins the inventories alone lead to come first,
+    then the others, eight in all, with a count of each kind left out: a producer
+    can name as many admins as it likes. A source on the bus is named by whoever
+    creates the file, so `model.Chain.Named` quotes every name that is not a plain
+    one, with what is not ASCII escaped, and marks a stream nothing declares.
+    Print a source with it and in no other way.
+
+    **A chain nothing will replace** is reported by `idryx load` with the
+    statement that removes it. A chain whose file is not recorded (every one an
+    earlier release stored, except the inventory's) may be anybody's: it is walked
+    and no load takes it back. A source with a chain and no row in `source_loads`
+    is listed, its name as a literal of ASCII characters on one line
+    (`graph.QuoteLiteral`), because the name is hostile text.
+
+    **Going back.** 1.4.2 and 1.4.3 start on the new key and read every principal
+    as one chain, so their depth counts principals. A load of theirs that names a
+    chain for an agent leaves only that chain, and an inventory that names nobody
+    can remove the chains of every source for that agent. After going forward
+    again, load every source again.
+
+    **Named limits, not defects.** Two files with one name and one source are one
+    file: loaded separately from two directories, the later replaces the earlier,
+    so give them in one glob. A principal the bus names is an observation and not
+    attested; the finding says whose word it is.
+    *(test: `TestAnotherChainNeverTakesFromAWalk` (random graphs, against the walk
+    before it and against depths found by hand), `TestEachSourceKeepsItsOwnChain`,
+    `TestTheWalkTakesEverySource`, `TestDepthIsTheLongestLine`,
+    `TestAdminDepthIsOfALineWithAnAdmin`, `TestSourcesToNamesEveryHopOfTheWay`,
+    `TestAFileKeepsAllItsChainsAndReplacesOnlyItsOwn`,
+    `TestAFloodOfChainsIsCutAndSaysSo`, `TestTheCostFollowsTheChains` (edges
+    looked at, not time) (`internal/graph`),
     `TestAnAdminOneSourceNamesIsFoundWhateverAnotherSays`,
-    `TestEveryAdminReachedIsNamed`,
+    `TestEveryAdminReachedIsNamed`, `TestTheInventorysAdminIsNamedFirst`,
+    `TestAFloodDoesNotSilenceTheFinding`,
     `TestTheSourceThatRaisedTheSeverityIsNamed` (`internal/detect/detectors`),
-    `TestEveryProducersChainIsRead` (`internal/ingest/tokenfuse`),
-    `TestDelegationIsTheDetectorsWalk`, `TestIdentitiesKeepOneListAndAddEachSources`
-    (`internal/server`), and with a database
+    `TestEveryChainOfEveryFileIsRead`,
+    `TestALineWithTooLongAChainIsRefusedAndCounted` (`internal/ingest/tokenfuse`),
+    `TestASourceNameCannotPassForAnother` (`internal/model`),
+    `TestAnotherFileOfTheSameSourceHidesNothing` (`cmd/idryx`),
+    `TestDelegationIsTheDetectorsWalk`, `TestIdentitiesKeepOneListAndAddEachSources`,
+    `TestASourceIsSaidInOneFormAndCannotPassForAnother` (`internal/server`), and
+    with a database `TestPgEveryChainOfEveryFileAsInMemory`,
+    `TestPgASourceWithNoLoadOnRecordIsListed`,
     `TestPgAChainWithNoRecordedSourceIsKeptAndCounted`,
     `TestPgEarlierReleasesRunOnAChainPerSource`,
     `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
     `TestLoadSaysWhichChainsNobodyOwns`,
-    `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57 and
-    M66 to M89, M91 and M92 of `scripts/postgres-parity-mutants.sh`; scenarios:
+    `TestLoadListsTheChainSourcesWithNoLoadOnRecord`,
+    `TestEveryDetectorAnswersTheSameOverPostgres`; gate: M45, M46, M57, M66 to M89
+    and M91 to M125 of `scripts/postgres-parity-mutants.sh`; scenarios:
     `features/each-source-keeps-its-own-chain.feature`)*
 
 ## Decisions that have no gate yet

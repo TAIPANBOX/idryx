@@ -4,8 +4,10 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"sort"
 	"sync"
 
@@ -29,11 +31,12 @@ type Server struct {
 	graph    graph.Reader
 	alerts   []model.Alert
 	remParam []graph.StoredRemediation // when non-nil, served instead of recomputing
+	walks    *walks                    // of graph, replaced with it
 }
 
 // New returns a Server over the given graph and precomputed alerts.
 func New(g graph.Reader, alerts []model.Alert) *Server {
-	return &Server{graph: g, alerts: alerts}
+	return &Server{graph: g, alerts: alerts, walks: &walks{}}
 }
 
 // Replace swaps in a freshly rebuilt graph and its alerts, atomically with
@@ -43,6 +46,7 @@ func (s *Server) Replace(g graph.Reader, alerts []model.Alert) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.graph = g
+	s.walks = &walks{}
 	s.alerts = alerts
 }
 
@@ -151,7 +155,8 @@ type apiIdentity struct {
 	LastUsed   string `json:"last_used,omitempty"`
 	Runtime    string `json:"runtime,omitempty"`
 	// OnBehalfOf is every principal any source named, as one root-first list
-	// (model.Identity.Principals); BySource is each source's own chain.
+	// (model.Identity.Principals). It is a union and, with more than one chain,
+	// not a chain: BySource holds the chains, and is what to draw.
 	OnBehalfOf  []string        `json:"on_behalf_of,omitempty"`
 	BySource    []apiChain      `json:"on_behalf_of_by_source,omitempty"`
 	Permissions []apiPermission `json:"permissions,omitempty"`
@@ -161,27 +166,45 @@ type apiIdentity struct {
 	Alerts      int             `json:"alerts"`
 }
 
-// apiChain is one source's word on who an identity acts for, root first. The
-// source is empty for a chain stored before the database recorded whose it was.
+// apiSource says whose word something is. Source is as the producer wrote it and
+// empty where a database recorded none; Shown is the same for a person to read,
+// with a name that could pass for another one quoted and escaped, and is what a
+// page should draw.
+type apiSource struct {
+	Source     string `json:"source"`
+	Stream     string `json:"stream,omitempty"`
+	Undeclared bool   `json:"undeclared,omitempty"`
+	Shown      string `json:"shown"`
+}
+
+func sourceOf(c model.Chain) apiSource {
+	return apiSource{Source: c.Source, Stream: c.Stream, Undeclared: c.Undeclared, Shown: c.Named()}
+}
+
+// apiChain is one chain a source gave for an identity, root first. Cut says that
+// the source gave more than are kept.
 type apiChain struct {
-	Source     string   `json:"source"`
+	apiSource
+	Cut        bool     `json:"cut,omitempty"`
 	Principals []string `json:"principals"`
 }
 
 // apiDelegation is the walk the detectors decide by, for one identity: what
-// /api/delegation answers and the dashboard draws.
+// /api/delegation answers and the dashboard draws. Incomplete names the sources
+// that gave more chains than are kept.
 type apiDelegation struct {
 	Identity    string     `json:"identity"`
 	Depth       int        `json:"depth"`
 	Chain       []apiLink  `json:"chain"`
 	BlastRadius []apiGrant `json:"blast_radius"`
+	Incomplete  []string   `json:"incomplete,omitempty"`
 }
 
 // apiLink is one principal of the walk and the sources that name it as one. The
 // first link is the identity itself, which nobody has to name.
 type apiLink struct {
-	Identity string   `json:"identity"`
-	Sources  []string `json:"sources"`
+	Identity string      `json:"identity"`
+	Sources  []apiSource `json:"sources"`
 }
 
 type apiGrant struct {
@@ -190,51 +213,80 @@ type apiGrant struct {
 	Via   string `json:"via"`
 }
 
+// walks is the delegation graph of the graph being served, built by the first
+// question about it and kept until the graph is replaced. The API has no
+// authentication, so answering must not cost a walk over everybody each time,
+// nor hold the lock the refresh waits for, and mu lets one question at a time
+// spend the time it takes.
+type walks struct {
+	mu          sync.Mutex
+	index       map[string]*model.Identity
+	delegations *graph.Delegations
+}
+
 // handleDelegation answers for one identity and not in /api/identities, because
 // a walk per identity makes that document grow with the square of the graph.
 func (s *Server) handleDelegation(w http.ResponseWriter, r *http.Request) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	index := map[string]*model.Identity{}
-	for _, id := range s.graph.Identities() {
-		index[id.ID] = id
-	}
+	g, walks := s.graph, s.walks
+	s.mu.RUnlock()
+
 	id := r.URL.Query().Get("identity")
-	if _, ok := index[id]; !ok {
+	out, ok := walks.delegation(g, id)
+	if !ok {
 		http.Error(w, "no such identity", http.StatusNotFound)
 		return
 	}
-	out := apiDelegation{Identity: id, Depth: graph.DelegationDepth(index, id, nil), BlastRadius: []apiGrant{}}
-	chain := graph.WalkDelegationChain(index, id)
-	named := map[string]map[string]bool{}
+	writeJSON(w, out)
+}
+
+func (k *walks) delegation(g graph.Reader, id string) (apiDelegation, bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.delegations == nil {
+		ids := g.Identities()
+		k.index = make(map[string]*model.Identity, len(ids))
+		for _, id := range ids {
+			k.index[id.ID] = id
+		}
+		k.delegations = graph.NewDelegations(ids)
+	}
+	if _, ok := k.index[id]; !ok {
+		return apiDelegation{}, false
+	}
+	reach := k.delegations.From(id)
+	depth, _ := reach.Depth()
+	out := apiDelegation{Identity: id, Depth: depth, BlastRadius: []apiGrant{}, Incomplete: reach.Incomplete()}
+	chain := reach.Chain()
+	named := map[string][]apiSource{}
 	for _, link := range chain {
-		node, ok := index[link]
+		node, ok := k.index[link]
 		if !ok {
 			continue
 		}
 		for _, c := range node.OnBehalfOf {
+			by := sourceOf(c)
 			for _, p := range c.Principals {
-				if named[p] == nil {
-					named[p] = map[string]bool{}
+				if !slices.Contains(named[p], by) {
+					named[p] = append(named[p], by)
 				}
-				named[p][c.Named()] = true
 			}
 		}
 	}
 	for i, link := range chain {
-		l := apiLink{Identity: link, Sources: []string{}}
+		l := apiLink{Identity: link, Sources: []apiSource{}}
 		if i > 0 {
-			for source := range named[link] {
-				l.Sources = append(l.Sources, source)
-			}
-			sort.Strings(l.Sources)
+			l.Sources = named[link]
+			slices.SortFunc(l.Sources, func(a, b apiSource) int {
+				return cmp.Or(cmp.Compare(a.Source, b.Source), cmp.Compare(a.Stream, b.Stream))
+			})
 		}
 		out.Chain = append(out.Chain, l)
 	}
-	for _, g := range graph.Reachable(index, id) {
+	for _, g := range reach.Grants() {
 		out.BlastRadius = append(out.BlastRadius, apiGrant{Name: g.Name, Admin: g.Admin, Via: g.Via})
 	}
-	writeJSON(w, out)
+	return out, true
 }
 
 func (s *Server) identitiesJSON() []apiIdentity {
@@ -257,7 +309,7 @@ func (s *Server) identitiesJSON() []apiIdentity {
 
 		var bySource []apiChain
 		for _, c := range id.OnBehalfOf {
-			bySource = append(bySource, apiChain{Source: c.Source, Principals: c.Principals})
+			bySource = append(bySource, apiChain{apiSource: sourceOf(c), Cut: c.Cut, Principals: c.Principals})
 		}
 
 		createdStr := ""

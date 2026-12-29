@@ -8,7 +8,7 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
-// These tests pin down WalkDelegationChain's documented contract without a
+// These tests pin down the walk's documented contract without a
 // database: exact order/content of the returned chain, and — critically for a
 // security product ingesting attacker-influenceable on_behalf_of arrays from
 // external NDJSON — guaranteed termination on cycles, self-references, and
@@ -23,6 +23,22 @@ func idx(chains map[string][]string) map[string]*model.Identity {
 		out[id] = &model.Identity{ID: id, OnBehalfOf: model.ChainFrom("agents", chain...)}
 	}
 	return out
+}
+
+func reachOf(index map[string]*model.Identity, start string) Reach {
+	var ids []*model.Identity
+	for _, id := range index {
+		ids = append(ids, id)
+	}
+	return NewDelegations(ids).From(start)
+}
+
+func walkOf(index map[string]*model.Identity, start string) []string {
+	return reachOf(index, start).Chain()
+}
+
+func grantsOf(index map[string]*model.Identity, start string) []Grant {
+	return reachOf(index, start).Grants()
 }
 
 func assertChain(t *testing.T, got, want []string) {
@@ -42,7 +58,7 @@ func TestWalkDelegationChainOneHop(t *testing.T) {
 		"agent:a":   {"principal"},
 		"principal": nil,
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"), []string{"agent:a", "principal"})
+	assertChain(t, walkOf(index, "agent:a"), []string{"agent:a", "principal"})
 }
 
 // A flattened multi-entry chain on one identity (the event-source case: the
@@ -52,7 +68,7 @@ func TestWalkDelegationChainFlattenedArray(t *testing.T) {
 	index := idx(map[string][]string{
 		"agent:a": {"user://x/root", "agent://x/mid"}, // root-first per SPEC §5
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"),
+	assertChain(t, walkOf(index, "agent:a"),
 		[]string{"agent:a", "agent://x/mid", "user://x/root"})
 }
 
@@ -64,7 +80,7 @@ func TestWalkDelegationChainStitched(t *testing.T) {
 		"agent:b": {"agent:c"},
 		"agent:c": nil,
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"),
+	assertChain(t, walkOf(index, "agent:a"),
 		[]string{"agent:a", "agent:b", "agent:c"})
 }
 
@@ -76,9 +92,9 @@ func TestWalkDelegationChainTwoNodeCycle(t *testing.T) {
 		"agent:a": {"agent:b"},
 		"agent:b": {"agent:a"},
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"), []string{"agent:a", "agent:b"})
+	assertChain(t, walkOf(index, "agent:a"), []string{"agent:a", "agent:b"})
 	// And from the other side of the cycle.
-	assertChain(t, WalkDelegationChain(index, "agent:b"), []string{"agent:b", "agent:a"})
+	assertChain(t, walkOf(index, "agent:b"), []string{"agent:b", "agent:a"})
 }
 
 // A self-referencing identity A→A terminates with just A.
@@ -86,7 +102,7 @@ func TestWalkDelegationChainSelfReference(t *testing.T) {
 	index := idx(map[string][]string{
 		"agent:a": {"agent:a"},
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"), []string{"agent:a"})
+	assertChain(t, walkOf(index, "agent:a"), []string{"agent:a"})
 }
 
 // A chain entry with no corresponding graph node: the walk terminates cleanly
@@ -96,12 +112,12 @@ func TestWalkDelegationChainMissingLink(t *testing.T) {
 	index := idx(map[string][]string{
 		"agent:a": {"ghost://nowhere"},
 	})
-	assertChain(t, WalkDelegationChain(index, "agent:a"), []string{"agent:a", "ghost://nowhere"})
+	assertChain(t, walkOf(index, "agent:a"), []string{"agent:a", "ghost://nowhere"})
 }
 
 // A start ID absent from the index entirely still returns itself.
 func TestWalkDelegationChainUnknownStart(t *testing.T) {
-	assertChain(t, WalkDelegationChain(idx(nil), "agent:unknown"), []string{"agent:unknown"})
+	assertChain(t, walkOf(idx(nil), "agent:unknown"), []string{"agent:unknown"})
 }
 
 // A longer cycle reached mid-walk (A→B→C→B) and a flattened array containing
@@ -113,14 +129,14 @@ func TestWalkDelegationChainCycleVariants(t *testing.T) {
 		"agent:b": {"agent:c"},
 		"agent:c": {"agent:b"},
 	})
-	assertChain(t, WalkDelegationChain(deep, "agent:a"),
+	assertChain(t, walkOf(deep, "agent:a"),
 		[]string{"agent:a", "agent:b", "agent:c"})
 
 	selfInArray := idx(map[string][]string{
 		"agent:a":   {"agent:a", "principal"}, // hostile: walker named as its own root
 		"principal": nil,
 	})
-	assertChain(t, WalkDelegationChain(selfInArray, "agent:a"),
+	assertChain(t, walkOf(selfInArray, "agent:a"),
 		[]string{"agent:a", "principal"})
 }
 
@@ -154,13 +170,13 @@ func TestBlastRadiusDedupesByName(t *testing.T) {
 	index["agent:a"].Permissions = []model.Permission{{Name: "shared", Admin: false}, {Name: "a-only"}}
 	index["agent:b"].Permissions = []model.Permission{{Name: "shared", Admin: true}, {Name: "b-only"}}
 
-	got := BlastRadius(index, "agent:a")
+	got := grantsOf(index, "agent:a")
 	if len(got) != 3 {
 		t.Fatalf("BlastRadius = %+v, want 3 de-duplicated permissions", got)
 	}
 	byName := map[string]model.Permission{}
 	for _, p := range got {
-		byName[p.Name] = p
+		byName[p.Name] = p.Permission
 	}
 	if _, ok := byName["a-only"]; !ok {
 		t.Error("missing a-only")
@@ -171,7 +187,7 @@ func TestBlastRadiusDedupesByName(t *testing.T) {
 	if p, ok := byName["shared"]; !ok || !p.Admin {
 		t.Errorf("shared = %+v, want agent:b's admin grant to show through", p)
 	}
-	for _, g := range Reachable(index, "agent:a") {
+	for _, g := range grantsOf(index, "agent:a") {
 		if want := map[string]string{"a-only": "agent:a", "b-only": "agent:b", "shared": "agent:b"}[g.Name]; g.Via != want {
 			t.Errorf("%s is reached through %s, want %s", g.Name, g.Via, want)
 		}
@@ -183,7 +199,7 @@ func TestBlastRadiusDedupesByName(t *testing.T) {
 // no permissions of its own and nothing to union, so BlastRadius is empty,
 // not an error.
 func TestBlastRadiusEmptyForUnknownStart(t *testing.T) {
-	if got := BlastRadius(idx(nil), "agent:unknown"); len(got) != 0 {
+	if got := grantsOf(idx(nil), "agent:unknown"); len(got) != 0 {
 		t.Errorf("BlastRadius = %+v, want empty", got)
 	}
 }
