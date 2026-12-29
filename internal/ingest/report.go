@@ -1,6 +1,9 @@
 package ingest
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"strings"
+)
 
 // Report summarizes one connector parse call: how many records were read and
 // how many were skipped for being malformed (e.g. a timestamp that does not
@@ -31,7 +34,8 @@ var recordLists = map[string][]string{
 
 // ListsNoRecords reports whether data is source's own document saying it has no
 // records: at least one of the source's lists is there, and each that is there
-// is empty. The parsers answer "no records, no error" for a JSON document of any
+// is empty. A key is matched whatever its case, as encoding/json matches it for
+// the parsers. The parsers answer "no records, no error" for a JSON document of any
 // other kind as well, because a key they do not find is a list they read as
 // empty. This is how a caller tells the two apart.
 func ListsNoRecords(source string, data []byte) bool {
@@ -39,18 +43,22 @@ func ListsNoRecords(source string, data []byte) bool {
 	_ = json.Unmarshal(data, &doc) // an array is not a map; the "" key covers it
 	found := false
 	for _, key := range recordLists[source] {
-		raw, named := doc[key]
-		if key == "" {
-			raw, named = data, doc == nil
+		var lists []json.RawMessage
+		if key == "" && doc == nil {
+			lists = append(lists, data)
 		}
-		if !named {
-			continue
+		for name, raw := range doc {
+			if key != "" && strings.EqualFold(name, key) {
+				lists = append(lists, raw)
+			}
 		}
-		var list []json.RawMessage
-		if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > 0 {
-			return false
+		for _, raw := range lists {
+			var list []json.RawMessage
+			if err := json.Unmarshal(raw, &list); err != nil || list == nil || len(list) > 0 {
+				return false
+			}
+			found = true
 		}
-		found = true
 	}
 	return found
 }

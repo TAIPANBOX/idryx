@@ -249,6 +249,10 @@ jobs:
         env:
           DATABASE_URL: postgres://idryx:idryx@localhost:5432/idryx_test?sslmode=disable
         run: ./scripts/postgres-parity-mutants.sh
+      - name: a mutant that was not judged is not reported as killed
+        env:
+          DATABASE_URL: postgres://idryx:idryx@localhost:5432/idryx_test?sslmode=disable
+        run: ./scripts/gates-have-teeth.sh postgres-parity-mutants
       - name: upload integration coverage profile
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

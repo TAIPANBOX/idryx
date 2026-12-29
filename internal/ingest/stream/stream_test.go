@@ -160,6 +160,27 @@ func TestAllowedForNamesWhatWouldHaveBeenAccepted(t *testing.T) {
 	}
 }
 
+// TestProducerNamesWhoseSilenceAnEmptyStreamIs: an empty file has no line to say
+// who wrote it, so its stream does, and a stream several may write says nobody.
+func TestProducerNamesWhoseSilenceAnEmptyStreamIs(t *testing.T) {
+	p := Default().Extend(map[string][]string{"demo": {"tokenfuse", "wardryx"}, "tokenfuse": {"wardryx"}, "events": {"scopyx"}})
+	for _, c := range []struct {
+		stem, want string
+		declared   bool
+	}{
+		{"scopyx", "scopyx", true},
+		{"tokenfuse-openai", "tokenfuse", true}, // a second process, never a source of its own
+		{"tokenfuse", "tokenfuse", true},        // an added source does not make its own name doubtful
+		{"events", "scopyx", true},
+		{"demo", "", true},
+		{"nobody", "", false},
+	} {
+		if got, declared := p.Producer(c.stem); got != c.want || declared != c.declared {
+			t.Errorf("Producer(%q) = %q, %v, want %q, %v", c.stem, got, declared, c.want, c.declared)
+		}
+	}
+}
+
 func TestStem(t *testing.T) {
 	for in, want := range map[string]string{
 		"/var/lib/stack/events/tokenfuse.ndjson":     "tokenfuse",

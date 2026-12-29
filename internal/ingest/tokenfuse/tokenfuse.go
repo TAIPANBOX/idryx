@@ -105,6 +105,24 @@ type Report struct {
 	// ingested nor counted, so no other number here can show it, and a file cut
 	// at its first line looks exactly like an empty one.
 	Incomplete []string
+	// Files is what each file contributed, in the order they were read. The
+	// counts above are of the whole load, and a load of several files has to
+	// say which of them had nothing in it and whose lines were refused.
+	Files []FileTally
+}
+
+// FileTally is what one file contributed to a Report.
+type FileTally struct {
+	File string
+	// Producer is the source the file speaks for when it is empty (see
+	// stream.Policy.Producer), and Declared whether its stream is a known one.
+	Producer string
+	Declared bool
+	// Lines is how many non-blank lines were read, and Refused how many of them
+	// were not ingested: malformed, or claiming a source the file may not carry.
+	Lines, Refused int
+	// Sources is whose events were ingested from it, sorted.
+	Sources []string
 }
 
 // SourceTally is what one source contributed to a Report.
@@ -299,6 +317,7 @@ func (r *Report) merge(o Report) {
 	r.ForeignSource += o.ForeignSource
 	r.UnknownStream += o.UnknownStream
 	r.Incomplete = append(r.Incomplete, o.Incomplete...)
+	r.Files = append(r.Files, o.Files...)
 	if room := maxForeignPairs - len(r.Foreign); room > 0 {
 		if len(o.Foreign) < room {
 			room = len(o.Foreign)
@@ -548,6 +567,15 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	if sc.Err() != nil {
 		rep.Incomplete = append(rep.Incomplete, file)
 	}
+	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource}
+	if pol != nil {
+		tally.Producer, tally.Declared = pol.Producer(stem)
+	}
+	for source := range rep.Sources {
+		tally.Sources = append(tally.Sources, source)
+	}
+	sort.Strings(tally.Sources)
+	rep.Files = append(rep.Files, tally)
 	for _, f := range foreign {
 		rep.Foreign = append(rep.Foreign, *f)
 	}

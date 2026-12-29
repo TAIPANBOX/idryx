@@ -447,37 +447,43 @@ func TestPgManyInstancesMigrateAtOnce(t *testing.T) {
 	}
 }
 
-// TestPgSourceLoadsKeepsTheLatestLoadOfEach: what was loaded and when is the
-// only way a reader of the database can tell "this source found nothing" from
-// "nobody has loaded this source".
+// TestPgSourceLoadsKeepsTheLatestLoadOfEach: what was loaded, when, and how much
+// of it was refused is the only way a reader of the database can tell "this
+// source found nothing" from "nobody has loaded this source" and from "most of
+// it could not be read".
 func TestPgSourceLoadsKeepsTheLatestLoadOfEach(t *testing.T) {
 	s := openStore(t, emptySchema(t))
 	ctx := context.Background()
+	record := func(malformed map[string]int) map[string]SourceLoad {
+		t.Helper()
+		if err := s.RecordLoad(ctx, malformed); err != nil {
+			t.Fatalf("record: %v", err)
+		}
+		loads, err := s.SourceLoads(ctx)
+		if err != nil {
+			t.Fatalf("read: %v", err)
+		}
+		return loads
+	}
 	var now time.Time
 	if err := s.db.QueryRow(`SELECT now()`).Scan(&now); err != nil {
 		t.Fatal(err)
 	}
 
-	if err := s.RecordLoad(ctx, "agents", "mcp"); err != nil {
-		t.Fatalf("record: %v", err)
-	}
-	first, err := s.SourceLoads(ctx)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if len(first) != 2 || first["agents"].Before(now) || first["mcp"].Before(now) {
+	first := record(map[string]int{"agents": 99, "mcp": 3})
+	if len(first) != 2 || first["agents"].At.Before(now) || first["mcp"].At.Before(now) {
 		t.Fatalf("SourceLoads = %v, want agents and mcp at or after %v", first, now)
 	}
+	if first["agents"].Malformed != 99 || first["mcp"].Malformed != 3 {
+		t.Errorf("SourceLoads = %v, want 99 refused records of agents and 3 of mcp", first)
+	}
 
-	if err := s.RecordLoad(ctx, "agents"); err != nil {
-		t.Fatalf("record again: %v", err)
-	}
-	second, err := s.SourceLoads(ctx)
-	if err != nil {
-		t.Fatalf("read: %v", err)
-	}
-	if len(second) != 2 || !second["agents"].After(first["agents"]) || !second["mcp"].Equal(first["mcp"]) {
+	second := record(map[string]int{"agents": 0})
+	if len(second) != 2 || !second["agents"].At.After(first["agents"].At) || second["mcp"] != first["mcp"] {
 		t.Errorf("after loading agents again: %v, was %v; only agents may move, and forward", second, first)
+	}
+	if n := second["agents"].Malformed; n != 0 {
+		t.Errorf("the latest load of agents refused nothing, and %d is recorded: that is an earlier load's number", n)
 	}
 
 	// A clock that stepped back must not make a source look older than it is.
@@ -485,18 +491,267 @@ func TestPgSourceLoadsKeepsTheLatestLoadOfEach(t *testing.T) {
 	if _, err := s.db.Exec(`UPDATE source_loads SET last_loaded = $1 WHERE source = 'mcp'`, future); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.RecordLoad(ctx, "mcp"); err != nil {
-		t.Fatal(err)
+	if third := record(map[string]int{"mcp": 0}); !third["mcp"].At.Equal(future.Truncate(time.Microsecond)) {
+		t.Errorf("mcp moved back from %v to %v", future, third["mcp"].At)
 	}
-	third, err := s.SourceLoads(ctx)
+
+	if err := s.RecordLoad(ctx, map[string]int{"": 0}); err == nil || !strings.Contains(err.Error(), "source") {
+		t.Errorf("RecordLoad with an empty name returned %v, want a refusal: a row nobody can match is not a record", err)
+	}
+}
+
+// waitsForALock returns once a session named app waits for a lock in Postgres,
+// and fails if done is closed first: whatever was to be blocked went past.
+func waitsForALock(t *testing.T, db *sql.DB, app string, done <-chan struct{}) {
+	t.Helper()
+	for start := time.Now(); time.Since(start) < 30*time.Second; time.Sleep(5 * time.Millisecond) {
+		var n int
+		if err := db.QueryRow(`SELECT count(*) FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`, app).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n > 0 {
+			return
+		}
+		select {
+		case <-done:
+			t.Fatalf("%s finished without waiting for the lock another session holds", app)
+		default:
+		}
+	}
+	t.Fatalf("%s neither waited for the lock nor finished", app)
+}
+
+// named returns dsn with its sessions named app.
+func named(t *testing.T, dsn, app string) string {
+	t.Helper()
+	u, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !third["mcp"].Equal(future.Truncate(time.Microsecond)) {
-		t.Errorf("mcp moved back from %v to %v", future, third["mcp"])
+	q := u.Query()
+	q.Set("application_name", app)
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// TestPgAnInstanceWaitsForAnothersMigration is the lock itself, with no race in
+// it: while another session holds the migration lock an instance may not touch
+// the schema, and once it is released the instance starts.
+func TestPgAnInstanceWaitsForAnothersMigration(t *testing.T) {
+	dsn := emptySchema(t)
+	db := openRaw(t, dsn)
+	other, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := other.Exec(`SELECT pg_advisory_xact_lock($1)`, migrationLock); err != nil {
+		t.Fatal(err)
 	}
 
-	if err := s.RecordLoad(ctx, ""); err == nil || !strings.Contains(err.Error(), "source") {
-		t.Errorf("RecordLoad with an empty name returned %v, want a refusal: a row nobody can match is not a record", err)
+	app := fmt.Sprintf("idryx_wait_%d", time.Now().UnixNano())
+	done := make(chan struct{})
+	var opened error
+	go func() {
+		defer close(done)
+		s, err := OpenPg(context.Background(), named(t, dsn, app))
+		if err != nil {
+			opened = err
+			return
+		}
+		opened = s.Close()
+	}()
+	waitsForALock(t, db, app, done)
+	var tables int
+	if err := db.QueryRow(`SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()`).Scan(&tables); err != nil {
+		t.Fatal(err)
 	}
+	if tables != 0 {
+		t.Errorf("%d tables exist while another instance holds the migration lock", tables)
+	}
+	if err := other.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if opened != nil {
+		t.Errorf("the instance did not start once the lock was free: %v", opened)
+	}
+}
+
+// TestPgSnapshotIsOneMoment: a load that commits while a snapshot is being read
+// is in it whole or not at all. Read statement by statement, a snapshot that had
+// already read event_sources returned the new event for one of its two
+// producers, which neither store ever held.
+func TestPgSnapshotIsOneMoment(t *testing.T) {
+	dsn := emptySchema(t)
+	loader := openStore(t, dsn)
+	app := fmt.Sprintf("idryx_snapshot_%d", time.Now().UnixNano())
+	reader := openStore(t, named(t, dsn, app))
+
+	load, err := loader.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer load.Rollback() //nolint:errcheck // no-op after Commit
+	if _, err := load.Exec(`LOCK TABLE events IN ACCESS EXCLUSIVE MODE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load.Exec(`INSERT INTO identities (id) VALUES ('agent://x/bot')`); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{"tokenfuse", "wardryx"} {
+		if err := insertEvent(context.Background(), load, oldEvent(model.EventDLPBlock, source)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	done := make(chan struct{})
+	var got *Store
+	var failed error
+	go func() {
+		defer close(done)
+		got, failed = reader.Snapshot(context.Background())
+	}()
+	waitsForALock(t, loader.db, app, done)
+	if err := load.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if failed != nil {
+		t.Fatalf("snapshot: %v", failed)
+	}
+	if ids := comparable(got); len(ids) != 0 {
+		t.Errorf("a snapshot begun before the load holds a part of it: %+v", ids)
+	}
+	wantSources(t, "a snapshot after the load", loader, map[string][]string{"dlp_block": {"tokenfuse", "wardryx"}})
+}
+
+// reports are what four connectors say about one agent: only the inventory can
+// name its grants, only the passport its models, and two of the four its chain.
+func reports() map[string]model.Identity {
+	id := "agent://x/bot"
+	return map[string]model.Identity{
+		"agents": {ID: id, Type: model.IdentityAgent, Source: "agents", Owner: "platform", OnBehalfOf: []string{"agent://x/lead"},
+			Permissions: []model.Permission{{Name: "shell_exec", Admin: true}, {Name: "plan", Actions: []string{"a:B"}}, {Name: "ci"}}},
+		"tokenfuse": {ID: id, Type: model.IdentityAgent, Source: "tokenfuse"},
+		"wardryx":   {ID: id, Type: model.IdentityAgent, Source: "wardryx", OnBehalfOf: []string{"user://ann", "agent://x/lead"}},
+		"passport": {ID: id, Type: model.IdentityAgent, Source: "passport", Runtime: "langgraph",
+			DeclaredModels: []model.DeclaredModel{{Provider: "anthropic"}, {Provider: "openai"}}},
+	}
+}
+
+// TestPgSourcesLoadedInTurnMergeAsInMemory loads the four in every order, one
+// load each, as "idryx load" does. A load used to replace the grants, the chain
+// and the declared models with its own, so a bus load after the inventory
+// erased every grant of the agent.
+func TestPgSourcesLoadedInTurnMergeAsInMemory(t *testing.T) {
+	var orders [][]string
+	var walk func(done, rest []string)
+	walk = func(done, rest []string) {
+		if len(rest) == 0 {
+			orders = append(orders, done)
+		}
+		for i := range rest {
+			left := append(append([]string{}, rest[:i]...), rest[i+1:]...)
+			walk(append(append([]string{}, done...), rest[i]), left)
+		}
+	}
+	walk(nil, []string{"agents", "tokenfuse", "wardryx", "passport"})
+	if len(orders) != 24 {
+		t.Fatalf("%d orders, want 24", len(orders))
+	}
+	for _, order := range orders {
+		t.Run(strings.Join(order, "-"), func(t *testing.T) {
+			s, mem := testDB(t), New(nil)
+			for _, source := range order {
+				mem.AddIdentity(reports()[source])
+				if err := s.IngestIdentities(context.Background(), []model.Identity{reports()[source]}); err != nil {
+					t.Fatalf("load %s: %v", source, err)
+				}
+			}
+			// Not through comparable: the order of the grants counts too, since
+			// it is the order they are printed in.
+			got, err := s.Snapshot(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got.Identities(), mem.Identities()) {
+				t.Errorf("Postgres  %+v\nin memory %+v", *got.Identities()[0], *mem.Identities()[0])
+			}
+		})
+	}
+}
+
+// TestPgOneLoadMergesTheIdentityItNamesTwice: one load can describe an identity
+// more than once (a claimed subject in two files of a glob, a role listed
+// twice), and the in-memory store merges those too.
+func TestPgOneLoadMergesTheIdentityItNamesTwice(t *testing.T) {
+	s, mem := testDB(t), New(nil)
+	twice := []model.Identity{
+		{ID: "a", Source: "aws_iam", OnBehalfOf: []string{"root"}, Permissions: []model.Permission{{Name: "p", Admin: true, Actions: []string{"iam:PassRole"}}, {Name: "q"}}},
+		{ID: "a", Source: "aws_iam", Permissions: []model.Permission{{Name: "p", Used: true, ARN: "arn:p"}}},
+	}
+	for _, id := range twice {
+		mem.AddIdentity(id)
+	}
+	if err := s.IngestIdentities(context.Background(), twice); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := snapshotIdentities(t, s), comparable(mem); !reflect.DeepEqual(got, want) {
+		t.Errorf("Postgres  %+v\nin memory %+v", got, want)
+	}
+}
+
+// TestPgAReloadTakesBackOnlyWhatItsSourceSaid: a source loaded again replaces
+// what it said before, so a grant, a principal or a model it no longer names
+// goes away, and nothing another source said does.
+func TestPgAReloadTakesBackOnlyWhatItsSourceSaid(t *testing.T) {
+	load := func(s *PgStore, id model.Identity) {
+		t.Helper()
+		if err := s.IngestIdentities(context.Background(), []model.Identity{id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	bare := func(source string) model.Identity {
+		id := reports()[source]
+		id.Permissions, id.OnBehalfOf, id.DeclaredModels = nil, nil, nil
+		return id
+	}
+	has := func(when string, s *PgStore, grants, principals, models int) {
+		t.Helper()
+		id := snapshotIdentities(t, s)[0]
+		if len(id.Permissions) != grants || len(id.OnBehalfOf) != principals || len(id.DeclaredModels) != models {
+			t.Errorf("%s: %d grants, %d principals and %d models, want %d, %d and %d", when,
+				len(id.Permissions), len(id.OnBehalfOf), len(id.DeclaredModels), grants, principals, models)
+		}
+	}
+
+	s := testDB(t)
+	load(s, reports()["agents"])
+	load(s, reports()["passport"])
+	has("both loaded", s, 3, 1, 2)
+	fewer := reports()["agents"]
+	fewer.Permissions = fewer.Permissions[:1]
+	load(s, fewer)
+	has("an inventory with one grant left", s, 1, 1, 2)
+	load(s, bare("agents"))
+	has("an inventory with no grant and no principal left", s, 0, 0, 2)
+	load(s, bare("passport"))
+	has("a passport with no model left", s, 0, 0, 0)
+
+	s = testDB(t)
+	load(s, reports()["agents"])
+	load(s, reports()["wardryx"])
+	load(s, bare("agents"))
+	has("an inventory with no principal, after a bus that named two", s, 0, 2, 0)
+
+	// A row written before the chain had an owner is taken back by the one
+	// source that can say an agent acts for nobody.
+	if _, err := s.db.Exec(`UPDATE on_behalf_of SET source = ''`); err != nil {
+		t.Fatal(err)
+	}
+	load(s, bare("tokenfuse"))
+	has("an old chain, after a bus that named none", s, 0, 2, 0)
+	load(s, bare("agents"))
+	has("an old chain, after an inventory that named none", s, 0, 0, 0)
 }

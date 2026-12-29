@@ -51,7 +51,7 @@ say so; the container the job uses is the way to settle it locally.
 **`./scripts/postgres-parity-mutants.sh` (invariant 21) is not on it either**,
 because it needs a Postgres: set `DATABASE_URL` and run it after
 `make test-integration`. It refuses to start without one. CI runs both in the
-`integration` job.
+`integration` job, with the script's own cases from `gates-have-teeth.sh`.
 
 **This list was three commands short until 2026-08-08, and the omission cost
 two red CI runs in one day.** It named `gofmt`, `go vet`, `go test` and
@@ -811,27 +811,50 @@ an absent invariant.
     event per producer. Do not widen the key instead: release 1.4.2 deletes, at
     start, events equal on the twelve columns it knows. The schema is applied
     under an advisory lock, because `CREATE TABLE IF NOT EXISTS` fails when two
-    sessions race it. `source_loads` names what was read to its end, not
-    what was asked for: a bus file the scanner stopped in is named in
-    `Report.Incomplete` and keeps its whole load out, and a document of another
-    kind is not an empty source. Absence there means nobody can say the source
-    was read.
+    sessions race it. Snapshot reads every table in one REPEATABLE READ
+    transaction, so a load is in it whole or not at all.
+
+    **Sources are loaded one at a time and merge as they do in memory.** A list
+    a source did not report is left as another source reported it; a source
+    loaded again replaces what it said itself, so a removed grant goes away. An
+    empty list means "none" only from a source that lists them: grants from the
+    inventories in `takesBackGrants`, the chain from `agents` (and only a chain
+    it named, `on_behalf_of.source`), models from the passport. A new connector
+    that reports grants goes into `takesBackGrants`; left out, its removed grants
+    stay, which is visible.
+
+    **`source_loads` names what was read to its end, not what was asked for, and
+    how much of it was refused.** `@decided 2026-12-29`: a partly accepted source
+    is recorded, with `malformed` = the records its latest load refused (for the
+    bus, malformed lines plus lines claiming a source the file may not carry), so
+    a reader must look at the number before it takes silence for an answer. It is
+    written after the data is committed. An empty journal is recorded for its own
+    stream, whatever name picked the loader. A file cut mid last line counts that
+    line as malformed. A bus file the scanner stopped in is named in
+    `Report.Incomplete`, keeps its whole load out and makes `idryx load` exit
+    non-zero. A document of another kind, and a file whose every record was
+    refused, is not an empty source. Absence means nobody can say the source was
+    read.
 
     **Named limits, not defects.** An event with no producer and the same event
     with one are a single row, since an old row cannot be told from a source
-    that has none. Times are UTC to the microsecond in both stores. Identities
-    are a separate rule: `IngestIdentities` replaces the permissions, the
-    delegation chain and the declared models of an identity it is given again,
-    so a removed grant goes away, while the in-memory store merges them. Two
-    loads that describe one identity therefore converge differently (VALIDATION.md).
+    that has none. Times are UTC to the microsecond in both stores. Two files of
+    one inventory source that name the same identity merge in memory, and over
+    `--db` the later one replaces the earlier, because that is what loading a
+    source again means. `privileged` and `shadow` are never taken back by a load.
     *(test: `TestPgSnapshotKeepsEverythingADetectorReads`,
     `TestPgKeepsEventsThatDifferInOneField`,
     `TestPgUpgradeFrom142KeepsRowsAndInventsNoSource`,
-    `TestPgRollbackTo142AndForwardAgain`, `TestPgManyInstancesMigrateAtOnce`
+    `TestPgRollbackTo142AndForwardAgain`, `TestPgManyInstancesMigrateAtOnce`,
+    `TestPgAnInstanceWaitsForAnothersMigration`, `TestPgSnapshotIsOneMoment`,
+    `TestPgSourcesLoadedInTurnMergeAsInMemory`,
+    `TestPgAReloadTakesBackOnlyWhatItsSourceSaid`,
+    `TestPgSourceLoadsKeepsTheLatestLoadOfEach`
     (`internal/graph`), `TestEveryDetectorAnswersTheSameOverPostgres` and
     `TestLoadRecordsWhichSourcesItRead` (`cmd/idryx`), in CI's `integration` job;
     without a database, `TestModelFieldsAllHaveAPersistenceDecision`; gate:
-    `scripts/postgres-parity-mutants.sh`, 27 named mutants, in the same job;
+    `scripts/postgres-parity-mutants.sh`, 54 named mutants, in the same job, with
+    four cases in `gates-have-teeth.sh`;
     scenarios: `features/one-graph-from-files-or-postgres.feature`)*
 
 ## Decisions that have no gate yet

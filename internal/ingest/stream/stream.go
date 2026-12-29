@@ -183,6 +183,24 @@ func (p Policy) AllowedFor(stem string) []string {
 	return out
 }
 
+// Producer names the one source a stream speaks for when it says nothing: its
+// own stem if the stream may carry that, else the only source it may carry.
+// The name is empty for a stream that may carry several and none of them by its
+// own name, because its silence cannot be laid to any one of them. declared is
+// false for a stream nothing declares.
+func (p Policy) Producer(stem string) (source string, declared bool) {
+	set, declared := p.allowed[stem]
+	if set[stem] {
+		return stem, true
+	}
+	if len(set) == 1 {
+		for s := range set {
+			source = s
+		}
+	}
+	return source, declared
+}
+
 // Stem is the stream name of a file: its base name without the `.ndjson`
 // suffix, or without whatever other extension it has.
 func Stem(path string) string {

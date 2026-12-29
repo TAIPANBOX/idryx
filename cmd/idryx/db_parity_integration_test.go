@@ -94,12 +94,38 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 	// The same type at the same instant from two producers: two observations.
 	tokenfuse := busFile(t, dir, "tokenfuse", []string{"dlp_block", "budget_exhausted"}, hours...)
 	wardryx := busFile(t, dir, "wardryx", []string{"dlp_block"}, hours...)
+	// One agent described by several sources: its grants by the inventory, its
+	// declared models by its passport, its behaviour by the bus and by egress.
+	own := t.TempDir()
+	write := func(name, body string) string {
+		path := filepath.Join(own, name)
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	planner := "agent://acme.example/planner"
+	agents := "agents:" + write("agents.json", `{"agents":[
+		{"id":"`+planner+`","runtime":"langgraph","owner":"platform","onBehalfOf":"agent://acme.example/lead","tools":["plan","read","post","search","fetch","shell_exec"]},
+		{"id":"agent://acme.example/lead","runtime":"langgraph","owner":"platform","tools":["deploy","approve"]}]}`)
+	flows := "egress:" + write("flows.json", `{"flows":[{"time":"2026-05-29T11:00:00Z","identity":"`+planner+`","destination":"api.openai.com:443","bytes":1}]}`)
+	passports := filepath.Dir(write("passports/planner.json", `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"`+planner+`","owner":"platform","runtime":"langgraph",
+		"attestation":{"method":"none"},"models":[{"provider":"anthropic"}]}`))
+	bus := "tokenfuse:" + tokenfuse
 
 	for _, c := range []struct {
 		name  string
 		loads []string
 		must  string
 	}{
+		{"an inventory, then the bus", []string{agents, bus}, "over_privileged_nhi"},
+		{"the bus, then an inventory", []string{bus, agents}, "over_privileged_nhi"},
+		{"an inventory, then two of the bus", []string{agents, bus, "wardryx:" + wardryx}, "runaway_agent"},
+		{"an inventory, the bus and egress", []string{agents, bus, flows}, "undeclared_llm"},
+		{"egress, the bus and an inventory", []string{flows, bus, agents}, "undeclared_llm"},
 		{"an agent that goes round its web plane", []string{"scopyx:" + scopyx, "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
 		{"two producers at one instant", []string{"tokenfuse:" + tokenfuse, "wardryx:" + wardryx}, "data_exfiltration"},
 		{"one glob over the bus", []string{"tokenfuse:" + filepath.Join(dir, "*.ndjson"), "egress:../../testdata/ebpf_claimed.json"}, "unrouted_egress"},
@@ -121,11 +147,15 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 					t.Fatal(err)
 				}
 				source, path, _ := strings.Cut(l, ":")
-				if err := run([]string{"load", "--db", dsn, "--source", source, path}); err != nil {
+				args := []string{"load", "--db", dsn, "--source", source}
+				if len(loads) == 1 { // with the first, so every later load comes after them
+					args = append(args, "--passports", passports)
+				}
+				if err := run(append(args, path)); err != nil {
 					t.Fatalf("load %s: %v", l, err)
 				}
 			}
-			mem, err := buildGraph("", "", "", "", "", "", "", loads)
+			mem, err := buildGraph("", "", "", "", "", "", passports, loads)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -160,8 +190,9 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 }
 
 // TestLoadRecordsWhichSourcesItRead: source_loads has to say what was read, not
-// what was asked for. A name recorded for a source nothing was read from makes
-// "nobody looked" read as "nothing was found".
+// what was asked for, and how much of it was refused. A name recorded for a
+// source nothing was read from makes "nobody looked" read as "nothing was
+// found", and so does one good record among ninety-nine nobody could parse.
 func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 	dir := t.TempDir()
 	busFile(t, dir, "tokenfuse", []string{"dlp_block"}, time.Hour)
@@ -195,34 +226,93 @@ func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 	}
 	noDocs := filepath.Join(dir, "no-passports-*.json")
 
+	// folder writes files into a directory of its own: name, body, name, body...
+	folder := func(files ...string) string {
+		d := t.TempDir()
+		for i := 0; i < len(files); i += 2 {
+			if err := os.WriteFile(filepath.Join(d, files[i]), []byte(files[i+1]), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d
+	}
+	line := func(source, typ string) string {
+		return `{"schema":"taipanbox.dev/agent-event/v0.2","ts":"2026-12-29T09:00:00Z","source":"` + source + `","type":"` + typ + `","agent_id":"agent://acme.example/planner","severity":"high"}` + "\n"
+	}
+	ours := line("tokenfuse", "dlp_block")
+	glob := func(files ...string) string { return filepath.Join(folder(files...), "*.ndjson") }
+	pass := func(id, owner string) string {
+		return `{"schema":"taipanbox.dev/agent-passport/v0.1","id":"` + id + `","owner":"` + owner + `","attestation":{"method":"none"}}`
+	}
+	const nul = `\u0000` // valid JSON, and a character Postgres refuses to store
+
+	type loaded = map[string]int // source: how many of its records were refused
 	for _, c := range []struct {
 		name string
 		args []string
-		want []string
+		want loaded
+		fail string // what the error of the command says; "" for a load that must succeed
 	}{
-		{"an event source", []string{"--source", "okta", "../../testdata/events.json"}, []string{"okta"}},
-		{"the default source", []string{"../../testdata/events.json"}, []string{"okta"}},
-		{"an inventory source", []string{"--source", "mcp", "../../testdata/mcp.json"}, []string{"mcp"}},
-		{"a bus glob names every producer it read", []string{"--source", "tokenfuse", filepath.Join(dir, "[tw]*.ndjson")}, []string{"tokenfuse", "wardryx"}},
-		{"a bus file of another producer", []string{"--source", "tokenfuse", filepath.Join(dir, "wardryx.ndjson")}, []string{"wardryx"}},
-		{"an empty journal was read and said nothing", []string{"--source", "scopyx", empty}, []string{"scopyx"}},
-		{"a journal with no readable line was not read", []string{"--source", "mockryx", garbage}, nil},
-		{"a journal cut short at its first line was not read", []string{"--source", "scopyx", cutAtOnce}, nil},
-		{"a journal cut short after a good line was not read", []string{"--source", "wardryx", cutLater}, nil},
-		{"one journal of a glob cut short vouches for none", []string{"--source", "tokenfuse", filepath.Join(cutDir, "*.ndjson")}, nil},
-		{"a log with no readable record was not read", []string{"--source", "okta", badTimes}, nil},
-		{"an export that lists nothing was read", []string{"--source", "egress", write("no-flows.json", `{"flows":[]}`)}, []string{"egress"}},
-		{"an empty list was read", []string{"--source", "okta", write("no-okta.json", `[]`)}, []string{"okta"}},
-		{"a document of another kind was not read", []string{"--source", "egress", "../../testdata/agents.json"}, nil},
-		{"an inventory of another kind was not read", []string{"--source", "aws_iam", "../../testdata/mcp.json"}, nil},
-		{"a null document was not read", []string{"--source", "okta", write("null.json", `null`)}, nil},
-		{"passports are a source of their own", []string{"--source", "agents", "--passports", "../../testdata/passports", "../../testdata/agents.json"}, []string{"agents", "passport"}},
-		{"a passport glob that matched nothing", []string{"--source", "agents", "--passports", noDocs, "../../testdata/agents.json"}, []string{"agents"}},
+		{"an event source", []string{"--source", "okta", "../../testdata/events.json"}, loaded{"okta": 0}, ""},
+		{"the default source", []string{"../../testdata/events.json"}, loaded{"okta": 0}, ""},
+		{"an inventory source", []string{"--source", "mcp", "../../testdata/mcp.json"}, loaded{"mcp": 0}, ""},
+		{"a bus glob names every producer it read", []string{"--source", "tokenfuse", filepath.Join(dir, "[tw]*.ndjson")}, loaded{"tokenfuse": 0, "wardryx": 0}, ""},
+		{"a bus file of another producer", []string{"--source", "tokenfuse", filepath.Join(dir, "wardryx.ndjson")}, loaded{"wardryx": 0}, ""},
+
+		{"an empty journal was read and said nothing", []string{"--source", "scopyx", empty}, loaded{"scopyx": 0}, ""},
+		{"an empty journal speaks for its own stream", []string{"--source", "tokenfuse", empty}, loaded{"scopyx": 0}, ""},
+		{"an empty journal beside a filled one", []string{"--source", "tokenfuse", glob("scopyx.ndjson", "", "tokenfuse.ndjson", ours)}, loaded{"scopyx": 0, "tokenfuse": 0}, ""},
+		{"a glob of empty journals", []string{"--source", "tokenfuse", glob("scopyx.ndjson", "", "wardryx.ndjson", "\n\n")}, loaded{"scopyx": 0, "wardryx": 0}, ""},
+		{"an empty journal of a second gateway is its producer's", []string{"--source", "wardryx", glob("tokenfuse-openai.ndjson", "")}, loaded{"tokenfuse": 0}, ""},
+		{"an empty journal of no declared stream is the source named", []string{"--source", "scopyx", glob("events.ndjson", "")}, loaded{"scopyx": 0}, ""},
+		{"an undeclared empty file vouches for nobody beside a real journal", []string{"--source", "scopyx", glob("events.ndjson", "", "tokenfuse.ndjson", ours)}, loaded{"tokenfuse": 0}, ""},
+
+		{"a journal with no readable line was not read", []string{"--source", "mockryx", garbage}, nil, ""},
+		{"a journal cut short at its first line was not read", []string{"--source", "scopyx", cutAtOnce}, nil, "not read to the end"},
+		{"a journal cut short after a good line was not read", []string{"--source", "wardryx", cutLater}, nil, "not read to the end"},
+		{"one journal of a glob cut short vouches for none", []string{"--source", "tokenfuse", filepath.Join(cutDir, "*.ndjson")}, nil, "not read to the end"},
+		{"passports beside a journal cut short are still read", []string{"--source", "wardryx", "--passports", "../../testdata/passports", cutLater}, loaded{"passport": 0}, "not read to the end"},
+		{"a log with no readable record was not read", []string{"--source", "okta", badTimes}, nil, ""},
+
+		{"one good line and 99 bad", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+strings.Repeat("not an event\n", 99))}, loaded{"tokenfuse": 99}, ""},
+		{"a journal that ends in half a line", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+ours[:60])}, loaded{"tokenfuse": 1}, ""},
+		{"a line that claims another producer is refused", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+line("wardryx", "dlp_block"))}, loaded{"tokenfuse": 1}, ""},
+		{"each producer has its own count", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours+"bad\n", "tokenfuse-mcp.ndjson", ours+"bad\nbad\n", "wardryx.ndjson", line("wardryx", "dlp_block"))}, loaded{"tokenfuse": 3, "wardryx": 0}, ""},
+		{"a second journal nobody could read counts against its producer", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", ours, "tokenfuse-mcp.ndjson", "bad\n")}, loaded{"tokenfuse": 1}, ""},
+		{"okta, one of three unreadable", []string{"--source", "okta", write("okta-part.json", `[{"published":"2026-12-29T09:00:00Z","actor":{"alternateId":"a@x.com"}},{"published":"x"},{"published":"2026-12-29T09:01:00Z","actor":{"alternateId":"a@x.com"}}]`)}, loaded{"okta": 1}, ""},
+		{"entra, one of two unreadable", []string{"--source", "entra", write("entra-part.json", `{"value":[{"createdDateTime":"2026-12-29T09:00:00Z","userPrincipalName":"a@x.com"},{"createdDateTime":"x"}]}`)}, loaded{"entra": 1}, ""},
+		{"cloudtrail, one of two unreadable", []string{"--source", "cloudtrail", write("ct-part.json", `{"Records":[{"eventTime":"2026-12-29T09:00:00Z","userIdentity":{"arn":"arn:x"}},{"eventTime":"x"}]}`)}, loaded{"cloudtrail": 1}, ""},
+		{"egress, one of two unreadable", []string{"--source", "egress", write("egress-part.json", `{"flows":[{"time":"2026-12-29T09:00:00Z","identity":"a","destination":"b:443"},{"time":"x"}]}`)}, loaded{"egress": 1}, ""},
+		{"an inventory with one date nobody could read", []string{"--source", "agents", write("agents-part.json", `{"agents":[{"id":"agent:a","created":"x"},{"id":"agent:b"}]}`)}, loaded{"agents": 1}, ""},
+
+		{"an export that lists nothing was read", []string{"--source", "egress", write("no-flows.json", `{"flows":[]}`)}, loaded{"egress": 0}, ""},
+		{"an export that spells its key another way was read", []string{"--source", "egress", write("no-flows-key.json", `{"Flows":[]}`)}, loaded{"egress": 0}, ""},
+		{"an empty list was read", []string{"--source", "okta", write("no-okta.json", `[]`)}, loaded{"okta": 0}, ""},
+		{"a document of another kind was not read", []string{"--source", "egress", "../../testdata/agents.json"}, nil, ""},
+		{"an inventory of another kind was not read", []string{"--source", "aws_iam", "../../testdata/mcp.json"}, nil, ""},
+		{"a null document was not read", []string{"--source", "okta", write("null.json", `null`)}, nil, ""},
+
+		{"passports are a source of their own", []string{"--source", "agents", "--passports", "../../testdata/passports", "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 0}, ""},
+		{"a passport glob that matched nothing", []string{"--source", "agents", "--passports", noDocs, "../../testdata/agents.json"}, loaded{"agents": 0}, "no such file"},
+		{"a passport directory with nothing in it was read", []string{"--source", "agents", "--passports", folder(), "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 0}, ""},
+		{"passports nobody could read were not", []string{"--source", "agents", "--passports", folder("a.json", "{}", "b.json", "x"), "../../testdata/agents.json"}, loaded{"agents": 0}, ""},
+		{"one passport of three read", []string{"--source", "agents", "--passports", folder("a.json", "{}", "b.json", "x", "c.json", pass("agent://acme.example/planner", "platform")), "../../testdata/agents.json"}, loaded{"agents": 0, "passport": 2}, ""},
+
+		// The data did not arrive, so the load may not be recorded. In the bus
+		// case the identities are stored and the events are what fails.
+		{"a bus load Postgres refused", []string{"--source", "tokenfuse", glob("tokenfuse.ndjson", line("tokenfuse", "x"+nul))}, nil, "insert event"},
+		{"a log Postgres refused", []string{"--source", "okta", write("okta-nul.json", `[{"published":"2026-12-29T09:00:00Z","actor":{"alternateId":"a`+nul+`"}}]`)}, nil, "upsert identity"},
+		{"an inventory Postgres refused", []string{"--source", "agents", write("agents-nul.json", `{"agents":[{"id":"agent:a`+nul+`"}]}`)}, nil, "upsert identity"},
+		{"passports Postgres refused", []string{"--source", "agents", "--passports", folder("a.json", pass("agent://acme.example/planner", "p"+nul)), "../../testdata/agents.json"}, loaded{"agents": 0}, "upsert identity"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dsn := emptyDSN(t)
-			if err := run(append([]string{"load", "--db", dsn}, c.args...)); err != nil {
-				t.Logf("load: %v", err)
+			err := run(append([]string{"load", "--db", dsn}, c.args...))
+			if c.fail == "" && err != nil {
+				t.Errorf("load failed: %v", err)
+			}
+			if c.fail != "" && (err == nil || !strings.Contains(err.Error(), c.fail)) {
+				t.Errorf("load returned %v, want an error that says %q", err, c.fail)
 			}
 			store, err := graph.OpenPg(context.Background(), dsn)
 			if err != nil {
@@ -233,16 +323,15 @@ func TestLoadRecordsWhichSourcesItRead(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var got []string
-			for source, at := range loads {
-				if time.Since(at).Abs() > time.Hour {
-					t.Errorf("%s is recorded as loaded at %v", source, at)
+			got := loaded{}
+			for source, load := range loads {
+				if time.Since(load.At).Abs() > time.Hour {
+					t.Errorf("%s is recorded as loaded at %v", source, load.At)
 				}
-				got = append(got, source)
+				got[source] = load.Malformed
 			}
-			sort.Strings(got)
-			if !reflect.DeepEqual(got, c.want) {
-				t.Errorf("recorded %q, want %q", got, c.want)
+			if len(got) != len(c.want) || (len(got) > 0 && !reflect.DeepEqual(got, c.want)) {
+				t.Errorf("recorded %v, want %v", got, c.want)
 			}
 		})
 	}

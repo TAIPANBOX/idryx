@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-524-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-525-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -825,7 +825,8 @@ detectors run unchanged. The schema (`internal/graph/schema.sql`)
 additionally carries a producer-assigned `events.severity` column
 (`model.Event.Severity`, used by `tokenfuse`), the producer of each event
 (`events.source`, with `event_sources` for an event two producers reported), the
-time each source was last loaded (`source_loads`), the Passport-derived
+time each source was last loaded and how many of its records that load refused
+(`source_loads`), the Passport-derived
 `identities.parent`/`identities.attestation` columns, the MCP
 `identities.shadow` flag, an ordered `declared_models` join table for the
 Passport's declared LLM providers (SPEC §4.5), an ordered `permission_actions`
@@ -834,9 +835,12 @@ join table for the cloud actions each grant allows, and an ordered
 all applied as additive `IF NOT EXISTS` migrations, so an existing database
 upgrades in place, and several instances may start on it at once. Events loaded
 before 1.4.3 have no recorded producer and read as unknown; load the same files
-again to fill it in, which adds no second copy. A load that describes an identity
-again replaces its permissions, delegation chain and declared models, where
-`--load` over files merges them. "Detectors run unchanged over either backend" is
+again to fill it in, which adds no second copy. Load the sources one after
+another in any order: what one says of an identity is kept when the next one does
+not mention it, and a source loaded again replaces what it said before. Event
+times come back in UTC. `idryx load` exits non-zero when a bus file was not read
+to its end; what came before the line that stopped it is stored, and the load is
+not recorded. "Detectors run unchanged over either backend" is
 only true while every field the detectors read survives the round trip, so CI
 runs every detector over both and compares the findings, and two tests hold the
 columns with no database at all: one fails when a column is written

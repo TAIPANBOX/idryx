@@ -63,6 +63,11 @@ CREATE TABLE IF NOT EXISTS on_behalf_of (
     PRIMARY KEY (identity_id, position)
 );
 
+-- Which source named the chain, so that an inventory loaded again without one
+-- takes back the chain it named and never one the bus reported. Empty for a
+-- chain written before this column existed.
+ALTER TABLE on_behalf_of ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT '';
+
 -- Backfill: a legacy single-hop on_behalf_of value is exactly a chain of
 -- length one, i.e. position 0. Guarded on the old column still existing so
 -- re-running this script is a no-op (matching the additive IF NOT EXISTS
@@ -165,10 +170,13 @@ CREATE TABLE IF NOT EXISTS event_sources (
 -- When each source was last loaded by "idryx load". A graph with no event from a
 -- source looks the same whether the source was read and had nothing to say or
 -- nobody ever loaded it; this is what tells the two apart. Empty after an
--- upgrade, because the loads before it were not recorded.
+-- upgrade, because the loads before it were not recorded. malformed is how many
+-- of the source's records that load refused: a source of which one record in a
+-- hundred was readable was read, and says little.
 CREATE TABLE IF NOT EXISTS source_loads (
     source      TEXT PRIMARY KEY,
-    last_loaded TIMESTAMPTZ NOT NULL
+    last_loaded TIMESTAMPTZ NOT NULL,
+    malformed   INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS permissions (

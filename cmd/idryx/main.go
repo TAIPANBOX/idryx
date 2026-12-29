@@ -1279,15 +1279,21 @@ func runLoad(args []string) error {
 			return err
 		}
 		read := busSourcesRead(*source, rep)
-		if err := store.RecordLoad(context.Background(), read...); err != nil {
+		if err := store.RecordLoad(context.Background(), read); err != nil {
 			return err
 		}
 		if len(read) == 0 {
-			fmt.Fprintf(os.Stderr, "idryx: %s: the input was not read through, so no source is recorded as loaded\n", *source)
+			fmt.Fprintf(os.Stderr, "idryx: %s: no source is recorded as loaded: this input was not read to its end, or nothing in it says whose it is\n", *source)
 		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities and %d events from %s into postgres\n", len(ids), len(events), *source)
 		reportTokenFuse(*source, fs.Arg(0), rep)
-		return ingestPassportsPg(store, *passports)
+		if err := ingestPassportsPg(store, *passports); err != nil {
+			return err
+		}
+		if n := len(rep.Incomplete); n > 0 {
+			return fmt.Errorf("%s: %d file(s) not read to the end: what came before is in the database, and the load is not recorded", *source, n)
+		}
+		return nil
 	}
 
 	data, err := os.ReadFile(fs.Arg(0))
@@ -1309,7 +1315,7 @@ func runLoad(args []string) error {
 		if err := store.IngestIdentities(context.Background(), ids); err != nil {
 			return err
 		}
-		if err := recordFileLoad(store, *source, len(ids), data); err != nil {
+		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "idryx: ingested %d identities into postgres\n", len(ids))
@@ -1325,7 +1331,7 @@ func runLoad(args []string) error {
 	if err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {
 		return err
 	}
-	if err := recordFileLoad(store, *source, len(events), data); err != nil {
+	if err := recordFileLoad(store, *source, len(events), rep, data); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
@@ -1337,41 +1343,58 @@ func runLoad(args []string) error {
 // same one internal/ingest/passport puts on the identities it reads.
 const passportSource = "passport"
 
-// busSourcesRead names the sources a bus load read, for source_loads: every
-// producer an event was ingested from, whatever name picked the loader. The
-// named source counts on its own only when there was no line at all, which is a
-// journal that was read and had nothing to say. Lines that were all malformed
-// or refused are not that, and neither is a file that spoke only for another
-// producer; recording the named source there would vouch for a plane nobody
-// read. A file that was not read to its end vouches for nothing either, and
-// since whose events the lost lines were is unknown, it stops the whole load
-// from being recorded.
-func busSourcesRead(named string, rep tokenfuse.Report) []string {
+// busSourcesRead names the sources a bus load read, for source_loads, each with
+// how many lines were refused in the files it was read from. A source is there
+// because an event was ingested from it, whatever name picked the loader, or
+// because its own journal was read and had no line in it.
+//
+// named is the source the operator asked for. It counts on its own only when
+// every file was an empty one of a stream nothing declares, since then nothing
+// else says whose silence that was. A file whose every line was refused vouches
+// for nobody, and its lines count against its producer if another file does.
+//
+// A file that was not read to its end vouches for nothing either, and since
+// whose events the lost lines were is unknown, it stops the whole load from
+// being recorded.
+func busSourcesRead(named string, rep tokenfuse.Report) map[string]int {
+	out := map[string]int{}
 	if len(rep.Incomplete) > 0 {
-		return nil
+		return out
 	}
-	if rep.Lines == 0 {
-		return []string{named}
+	nameless := true
+	for _, f := range rep.Files {
+		for _, source := range f.Sources {
+			out[source] += f.Refused
+		}
+		if f.Lines == 0 && f.Producer != "" {
+			out[f.Producer] += 0
+		}
+		if f.Lines > 0 || f.Declared {
+			nameless = false
+		}
 	}
-	out := make([]string, 0, len(rep.Sources))
-	for source := range rep.Sources {
-		out = append(out, source)
+	if nameless {
+		out[named] = 0
 	}
-	sort.Strings(out)
+	for _, f := range rep.Files {
+		if _, read := out[f.Producer]; read && len(f.Sources) == 0 {
+			out[f.Producer] += f.Refused
+		}
+	}
 	return out
 }
 
-// recordFileLoad records a single-file source as loaded. A file nothing was read
-// from counts only if it is that source's own document and says its list is
-// empty: every parser here takes a document of another kind as one with no
-// records, without an error, and a file whose every record was malformed is not
-// a source with nothing to say.
-func recordFileLoad(store *graph.PgStore, source string, read int, data []byte) error {
+// recordFileLoad records a single-file source as loaded, with how many of its
+// records were refused. A file nothing was read from counts only if it is that
+// source's own document and says its list is empty: every parser here takes a
+// document of another kind as one with no records, without an error, and a file
+// whose every record was malformed is not a source with nothing to say.
+func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Report, data []byte) error {
 	if read == 0 && !ingest.ListsNoRecords(source, data) {
 		fmt.Fprintf(os.Stderr, "idryx: %s: nothing was read, and the file is not an empty %s document, so the source is not recorded as loaded\n", source, source)
 		return nil
 	}
-	return store.RecordLoad(context.Background(), source)
+	return store.RecordLoad(context.Background(), map[string]int{source: rep.Malformed})
 }
 
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
@@ -1388,8 +1411,10 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	if err := store.IngestIdentities(context.Background(), ids); err != nil {
 		return err
 	}
-	if len(ids) > 0 {
-		if err := store.RecordLoad(context.Background(), passportSource); err != nil {
+	// A directory with no passport in it was read; one whose every passport was
+	// refused was not.
+	if len(ids) > 0 || rep.Files == 0 {
+		if err := store.RecordLoad(context.Background(), map[string]int{passportSource: rep.Malformed}); err != nil {
 			return err
 		}
 	}

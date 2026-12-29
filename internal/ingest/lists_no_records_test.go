@@ -28,6 +28,14 @@ func TestAnEmptyDocumentIsToldFromADocumentOfAnotherKind(t *testing.T) {
 	if ListsNoRecords("aws_iam", []byte(`{"UserDetailList":[],"RoleDetailList":[{}]}`)) {
 		t.Error("aws_iam: a document with one role in it is taken as empty")
 	}
+	// encoding/json, and so every parser here, matches a key whatever its case.
+	for doc, want := range map[string]bool{
+		`{"Flows":[]}`: true, `{"FLOWS":[],"flows":[]}`: true, `{"FLOWS":[{}],"flows":[]}`: false, `{"Flow":[]}`: false,
+	} {
+		if got := ListsNoRecords("egress", []byte(doc)); got != want {
+			t.Errorf("egress: %s taken as empty = %v, want %v", doc, got, want)
+		}
+	}
 	if ListsNoRecords("nobody", []byte(`[]`)) {
 		t.Error("a source with no known document is taken as read")
 	}

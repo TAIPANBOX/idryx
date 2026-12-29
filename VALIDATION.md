@@ -307,7 +307,8 @@ with the built binary: `load --source agents` of an agent with six tools, then `
 tokenfuse` of one `budget_exhausted` event for the same agent. Over the files the graph gives 4
 alerts, `over_privileged_nhi` among them, and `runaway_agent` says "blast radius 6 permission(s)".
 Over `--db` it gives 3, without `over_privileged_nhi`, and "blast radius 0 permission(s)": the bus
-load describes the agent with no permissions, and that replaced the six.
+load describes the agent with no permissions, and that replaced the six. Fixed the same day: see
+"The Postgres graph lost who said it" below.
 
 **What this did not establish.** No Postgres was involved: `internal/graph/pgstore_integration_test.go`
 sits behind the `integration` build tag and needs a live database, so the claim that the Postgres
@@ -644,11 +645,31 @@ instants to the microsecond.
 
 The upgrade is run from the schema 1.4.2 shipped (`internal/graph/testdata/schema-1.4.2.sql`), and so
 is the way back: that schema and that release's INSERT, over an upgraded database, lose no event and
-no producer. `scripts/postgres-parity-mutants.sh` puts 27 faults back one at a time, and each is
-caught.
+no producer. `scripts/postgres-parity-mutants.sh` puts 54 faults back one at a time, and each is
+caught (@measured Postgres 18.3, 2026-12-29).
+
+**Sources loaded one after another.** `idryx load` takes one source per run, and each run replaced an
+agent's grants, delegation chain and declared models with its own, which for a bus or a passport are
+none. @measured on the unfixed tree by the same detector comparison, an inventory and a passport and
+then the bus and egress: `over_privileged_nhi` and `undeclared_llm` answered only from the files, and
+`runaway_agent` was critical with "blast radius 8 permission(s)" from the files and high with 0 over
+`--db`. A load now takes back only what its own source can list. Four sources of one agent, loaded in
+each of the 24 orders, give the identity the in-memory graph holds
+(`TestPgSourcesLoadedInTurnMergeAsInMemory`).
+
+**The migration lock is tested without a race.** The test that starts six instances at once was red
+20 times of 20 on Postgres 18.3 with the lock removed, all of them on the empty database: starting
+from the 1.4.2 schema it was red 0 times of 20. That is a rate, on one version. So a second test holds
+the lock itself and requires an opening instance to wait for it: also 20 of 20, and by construction.
+
+**What `source_loads` can be trusted with.** An empty journal was recorded under the name on the
+command line, so `load --source tokenfuse bus/scopyx.ndjson` vouched for tokenfuse. One good line
+among 99 bad ones was recorded like a clean load. Both are closed, the second by the `malformed`
+count. Each of the four places that record a load has a case in which Postgres refuses the data (a
+NUL in a name) and nothing may be recorded.
 
 A line over 4 MiB ends the scan of a bus file, and no count in the report showed it: a journal cut at
 its first line read as an empty one, and what followed the line was lost without a word. The file is
 now named on stderr as not read to the end, in every subcommand, and `idryx load` records no source as
-loaded from a load that contains one. A JSON document of another kind, which every connector parses as
+loaded from a load that contains one, and exits non-zero. A JSON document of another kind, which every connector parses as
 "no records", is not recorded either.

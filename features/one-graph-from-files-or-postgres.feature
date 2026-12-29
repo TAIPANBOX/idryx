@@ -36,8 +36,32 @@ Feature: A graph kept in Postgres gives the same answers as the files it was loa
     Then every one of them starts and no row is lost
   # @test:TestPgManyInstancesMigrateAtOnce
 
-  Scenario: the database says which sources were read and when
-    Given loads of one source, of several producers in one glob, of an empty journal, of a file with no readable line, of a journal cut short and of a document of another kind
+  Scenario: an instance waits while another one migrates
+    Given an instance that is applying the schema
+    When a second one starts
+    Then it touches nothing until the first is done, and then starts
+  # @test:TestPgAnInstanceWaitsForAnothersMigration
+
+  Scenario: sources that describe one agent can be loaded one after another
+    Given an inventory that lists an agent's grants, a passport that declares its models and two bus producers
+    When they are loaded one at a time, in any order
+    Then the agent is the same as when all of them are read from files
+  # @test:TestPgSourcesLoadedInTurnMergeAsInMemory
+
+  Scenario: a source loaded again takes back only what it said itself
+    Given an agent described by an inventory, a passport and the bus
+    When one of them is loaded again and no longer names a grant, a principal or a model it named
+    Then that is gone, and what the other sources said is still there
+  # @test:TestPgAReloadTakesBackOnlyWhatItsSourceSaid
+
+  Scenario: a graph read during a load is not half of it
+    Given a load that commits while the graph is being read
+    When the graph is returned
+    Then it holds the whole load or none of it
+  # @test:TestPgSnapshotIsOneMoment
+
+  Scenario: the database says which sources were read, when, and how much of each was refused
+    Given loads of one source, of several producers in one glob, of an empty journal under another name, of one good line among ninety-nine bad, of a journal cut short, of a document of another kind and of data the database refused
     When the recorded loads are read
-    Then every source that was read is there with its time, and a source that was not read, or not read to its end, is not
+    Then every source that was read is there with its time and its number of refused records, and a source that was not read, not read to its end or not stored is not
   # @test:TestLoadRecordsWhichSourcesItRead

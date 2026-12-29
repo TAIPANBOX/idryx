@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	_ "embed"
+	"errors"
 	"fmt"
 
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -152,13 +153,60 @@ func insertEvent(ctx context.Context, tx *sql.Tx, e model.Event) error {
 	return err
 }
 
+// takesBackGrants names the sources whose record of an identity lists its
+// grants. Only from one of them does an empty list mean "no grants"; from any
+// other it means the source does not know. A source missing here keeps a removed
+// grant until one that is here is loaded, which is visible. The other mistake,
+// letting a source that does not know erase them, is silent.
+var takesBackGrants = map[string]bool{
+	"agents": true, "mcp": true, "aws_iam": true, "gcp_iam": true, "azure": true,
+}
+
+const (
+	// chainInventory is the one source whose record can say an identity acts
+	// for nobody. A bus event with no chain says only that this event had none.
+	chainInventory = "agents"
+	// modelsSource is the one source that declares models.
+	modelsSource = "passport"
+)
+
+// takesBackChain reports whether id, which names no principal, takes back the
+// stored chain: only the inventory can say so, and only of a chain it named
+// itself or one stored before the chain had an owner.
+func takesBackChain(ctx context.Context, tx *sql.Tx, id *model.Identity) (bool, error) {
+	if id.Source != chainInventory {
+		return false, nil
+	}
+	var owner string
+	err := tx.QueryRowContext(ctx,
+		`SELECT source FROM on_behalf_of WHERE identity_id = $1 ORDER BY position LIMIT 1`, id.ID).Scan(&owner)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return owner == chainInventory || owner == "", err
+}
+
 // IngestIdentities writes fully-described identities and their permissions to the database.
+//
+// Sources are loaded one at a time, and the result has to be the graph the
+// in-memory Store holds after reading them all. So a list a source did not
+// report is left as another source reported it. A source loaded again replaces
+// what it reported before, which is how a removed grant goes away.
+//
 // To handle the recursive self-reference the delegation chain can create (an
 // agent's principal is often another agent row in the same batch), we
 // insert/upsert the base identity fields first, then write each identity's
 // on_behalf_of chain in a second pass. This avoids ordering issues if a
 // principal referenced by ID isn't inserted yet.
-func (s *PgStore) IngestIdentities(ctx context.Context, identities []model.Identity) error {
+func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identity) error {
+	// One load may describe an identity more than once. The in-memory Store has
+	// the rules for that, so it applies them here too.
+	batch := New(nil)
+	for _, id := range reported {
+		batch.AddIdentity(id)
+	}
+	identities := batch.Identities()
+
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -194,8 +242,10 @@ func (s *PgStore) IngestIdentities(ctx context.Context, identities []model.Ident
 		}
 
 		// Delete existing permissions and insert the new ones.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE identity_id = $1", id.ID); err != nil {
-			return fmt.Errorf("clear permissions for %q: %w", id.ID, err)
+		if len(id.Permissions) > 0 || takesBackGrants[id.Source] {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM permissions WHERE identity_id = $1", id.ID); err != nil {
+				return fmt.Errorf("clear permissions for %q: %w", id.ID, err)
+			}
 		}
 		for _, p := range id.Permissions {
 			if _, err := tx.ExecContext(ctx,
@@ -229,13 +279,21 @@ func (s *PgStore) IngestIdentities(ctx context.Context, identities []model.Ident
 	// are present. Replace-in-place (delete then insert) keeps re-ingestion
 	// idempotent, same as the permissions handling above.
 	for _, id := range identities {
-		if _, err := tx.ExecContext(ctx, "DELETE FROM on_behalf_of WHERE identity_id = $1", id.ID); err != nil {
-			return fmt.Errorf("clear on_behalf_of for %q: %w", id.ID, err)
+		replace := len(id.OnBehalfOf) > 0
+		if !replace {
+			if replace, err = takesBackChain(ctx, tx, id); err != nil {
+				return fmt.Errorf("read on_behalf_of for %q: %w", id.ID, err)
+			}
+		}
+		if replace {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM on_behalf_of WHERE identity_id = $1", id.ID); err != nil {
+				return fmt.Errorf("clear on_behalf_of for %q: %w", id.ID, err)
+			}
 		}
 		for i, principal := range id.OnBehalfOf {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO on_behalf_of (identity_id, position, principal) VALUES ($1, $2, $3)`,
-				id.ID, i, principal); err != nil {
+				`INSERT INTO on_behalf_of (identity_id, position, principal, source) VALUES ($1, $2, $3, $4)`,
+				id.ID, i, principal, id.Source); err != nil {
 				return fmt.Errorf("insert on_behalf_of[%d] for %q: %w", i, id.ID, err)
 			}
 		}
@@ -243,8 +301,10 @@ func (s *PgStore) IngestIdentities(ctx context.Context, identities []model.Ident
 		// The Passport's declared models (SPEC §4.5), same replace-in-place
 		// treatment and same reason: a re-ingest must refresh the
 		// declaration, never append a second copy of it.
-		if _, err := tx.ExecContext(ctx, "DELETE FROM declared_models WHERE identity_id = $1", id.ID); err != nil {
-			return fmt.Errorf("clear declared_models for %q: %w", id.ID, err)
+		if len(id.DeclaredModels) > 0 || id.Source == modelsSource {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM declared_models WHERE identity_id = $1", id.ID); err != nil {
+				return fmt.Errorf("clear declared_models for %q: %w", id.ID, err)
+			}
 		}
 		for i, m := range id.DeclaredModels {
 			if _, err := tx.ExecContext(ctx,
@@ -260,9 +320,19 @@ func (s *PgStore) IngestIdentities(ctx context.Context, identities []model.Ident
 
 // Snapshot reads the whole graph into an in-memory Store. The Store sorts events
 // chronologically and implements Reader, so detectors consume it unchanged.
+//
+// Every table is read in one transaction that sees one moment of the database.
+// An event and its further producers are in two tables, and a load committed
+// between the two statements would otherwise return the event without them.
 func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // nothing was written
+
 	priv := map[string]bool{}
-	idRows, err := s.db.QueryContext(ctx, `SELECT id, privileged FROM identities`)
+	idRows, err := tx.QueryContext(ctx, `SELECT id, privileged FROM identities`)
 	if err != nil {
 		return nil, err
 	}
@@ -285,7 +355,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 
 	// Retrieve all full identities (including NHIs and agents; delegation
 	// chains are loaded separately below)
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := tx.QueryContext(ctx,
 		`SELECT id, type, source, owner, created, last_used, runtime, privileged, parent, attestation, shadow
 		 FROM identities`)
 	if err != nil {
@@ -314,7 +384,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 
 	// Retrieve every identity's delegation chain (agent-passport SPEC §5:
 	// ordered root-first) and attach it in position order.
-	oboRows, err := s.db.QueryContext(ctx,
+	oboRows, err := tx.QueryContext(ctx,
 		`SELECT identity_id, principal FROM on_behalf_of ORDER BY identity_id, position`)
 	if err != nil {
 		return nil, err
@@ -337,7 +407,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	// declaration order. Without this the undeclared_llm detector saw an
 	// empty declaration on every agent over --db and skipped all of them,
 	// which reads exactly like an estate with no drift.
-	dmRows, err := s.db.QueryContext(ctx,
+	dmRows, err := tx.QueryContext(ctx,
 		`SELECT identity_id, provider, model, endpoint FROM declared_models ORDER BY identity_id, position`)
 	if err != nil {
 		return nil, err
@@ -362,7 +432,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	// slice, and appending to it moves the elements, so there is nothing
 	// stable to attach to afterwards.
 	actionsByPerm := map[string]map[string][]string{}
-	actRows, err := s.db.QueryContext(ctx,
+	actRows, err := tx.QueryContext(ctx,
 		`SELECT identity_id, permission_name, action FROM permission_actions ORDER BY identity_id, permission_name, position`)
 	if err != nil {
 		return nil, err
@@ -383,8 +453,8 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	}
 
 	// Retrieve all permissions and attach them to their identities in the store
-	permRows, err := s.db.QueryContext(ctx,
-		`SELECT identity_id, name, admin, used, arn FROM permissions`)
+	permRows, err := tx.QueryContext(ctx,
+		`SELECT identity_id, name, admin, used, arn FROM permissions ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +476,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 
 	// Further producers of an event that events.source already names one for.
 	alsoFrom := map[int64][]string{}
-	srcRows, err := s.db.QueryContext(ctx,
+	srcRows, err := tx.QueryContext(ctx,
 		`SELECT event_id, source FROM event_sources ORDER BY event_id, source`)
 	if err != nil {
 		return nil, err
@@ -425,7 +495,7 @@ func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
 	}
 
 	// Retrieve all events and attach them, one per producer
-	evRows, err := s.db.QueryContext(ctx,
+	evRows, err := tx.QueryContext(ctx,
 		`SELECT id, identity_id, ts, type, outcome, ip, city, country, lat, lon, device, resource, severity, source
 		 FROM events `+eventsOrderBy)
 	if err != nil {
