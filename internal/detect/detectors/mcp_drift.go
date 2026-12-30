@@ -46,7 +46,7 @@ func (d *MCPDrift) Detect(g graph.Reader) []model.Alert {
 			if e.Type != model.EventMCPDrift {
 				continue
 			}
-			if now().Sub(e.Time) > mcpDriftWindow {
+			if !within(mcpDriftWindow, e.Time) {
 				continue
 			}
 			count++

@@ -117,7 +117,7 @@ func (d *RunawayAgent) Detect(g graph.Reader) []model.Alert {
 			if !spendEventTypes[e.Type] {
 				continue
 			}
-			if now().Sub(e.Time) > spendWindow {
+			if !within(spendWindow, e.Time) {
 				continue
 			}
 			counts[e.Type]++

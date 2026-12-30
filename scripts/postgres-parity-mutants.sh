@@ -207,7 +207,7 @@ M = [
  ("M49", "grants come back in another order", PG,
   "FROM permissions ORDER BY id", "FROM permissions ORDER BY name", GRAPH, TURN),
  ("M50", "a snapshot is read statement by statement", PG,
-  "&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}", "nil", GRAPH, MOMENT),
+  "&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}", "(*sql.TxOptions)(nil)", GRAPH, MOMENT),
 
  ("M51", "a load with a file cut short exits as if it were whole", MAIN,
   "if n := len(rep.Incomplete); n > 0 {", "if n := len(rep.Incomplete); n < 0 {", CLI, RECORDS),

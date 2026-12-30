@@ -52,7 +52,7 @@ func (d *TaintedAgent) Detect(g graph.Reader) []model.Alert {
 			if e.Type != model.EventTaintBlock {
 				continue
 			}
-			if now().Sub(e.Time) > taintBlockWindow {
+			if !within(taintBlockWindow, e.Time) {
 				continue
 			}
 			count++

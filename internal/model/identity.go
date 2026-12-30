@@ -501,4 +501,15 @@ type Alert struct {
 	// is seen: the moment its detector would stop making it. Zero is a finding
 	// that lasts as long as what the graph holds. No sink and no report shows it.
 	Until time.Time
+
+	// Gap marks a finding that says its detector could not judge the identity: a
+	// source it needs has no word on it. Whoever sums findings up counts such an
+	// identity as not observed there. No sink and no report shows it.
+	Gap bool
 }
+
+// MaxAhead is how far ahead of the clock a record may be dated. One further ahead
+// was written by a clock that is wrong: it is counted as refused, shows nobody as
+// seen, and no detector with a window counts it, since it would stay in the window
+// until its date had come and gone.
+const MaxAhead = time.Hour

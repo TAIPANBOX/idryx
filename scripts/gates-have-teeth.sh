@@ -322,6 +322,16 @@ run_case "detectors-complete: a class for a detector that is not there" fail \
 	"$(py 'edit("internal/risk/classes.go", "\"beaconing\":", "\"beacons\":")')" \
 	"and no detector has that name"
 
+run_case "detectors-complete: a plane no level waits for and no list names" fail \
+	'./scripts/detectors-complete.sh' \
+	"$(py 'edit("internal/risk/planes.go", "var unwaited = []Plane{SignIn}", "var unwaited = []Plane{}")')" \
+	"the plane SignIn, which no level waits for"
+
+run_case "detectors-complete: a plane with no source" fail \
+	'./scripts/detectors-complete.sh' \
+	"$(py 'edit("internal/risk/planes.go", "	MCP:           {\"mcp\"},\n", "")')" \
+	"the plane MCP has no source"
+
 run_case "diagrams: a stale headline count" fail \
 	'./scripts/diagrams-match-detectors.sh' \
 	"$(py 'import re

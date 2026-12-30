@@ -6,6 +6,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // JSON writes the report as one document.
@@ -25,7 +26,14 @@ func Human(w io.Writer, r Report) {
 			line += " (" + strings.Join(p.Why, "; ") + ")"
 		}
 		fmt.Fprintln(w, line)
-		if len(p.Silent) > 0 && p.State != Declared {
+		if len(p.Streams) > 0 {
+			read := make([]string, len(p.Streams))
+			for i, st := range p.Streams {
+				read[i] = streamLine(st, r.ComputedAt)
+			}
+			fmt.Fprintf(w, "    from: %s\n", strings.Join(read, ", "))
+		}
+		if len(p.Silent) > 0 {
 			fmt.Fprintf(w, "    could not answer in full: %s\n", strings.Join(p.Silent, ", "))
 		}
 	}
@@ -49,7 +57,11 @@ func Human(w io.Writer, r Report) {
 			fmt.Fprintf(w, "  compound: %s\n", strings.Join(row.Compound, " + "))
 		}
 		reasons(row.Notes, "note: ")
-		reasons(row.Claimed, "about a claim of this name: ")
+		claims := row.Claimed
+		if row.Level == Unknown {
+			claims = claims[len(row.Reasons):] // the first are its reasons, printed above
+		}
+		reasons(claims, "about a claim of this name: ")
 		if len(row.NotRead) > 0 {
 			fmt.Fprintf(w, "  not read: %s\n", planeList(row.NotRead))
 		}
@@ -63,11 +75,55 @@ func Human(w io.Writer, r Report) {
 		fmt.Fprintf(w, "  context: blast radius %d, delegation depth %d, attestation %s, privileged %t\n",
 			c.BlastRadius, c.DelegationDepth, printable(c.Attestation), c.Privileged)
 	}
+	if len(r.NoLevel) > 0 {
+		fmt.Fprint(w, "\nsubjects with findings and no level\n")
+	}
+	for _, s := range r.NoLevel {
+		found := make([]string, len(s.Findings))
+		for i, f := range s.Findings {
+			found[i] = f.Detector + ":" + f.Severity
+		}
+		fmt.Fprintf(w, "  %s  %s\n", printable(s.Subject), strings.Join(found, ", "))
+	}
 }
 
-// printable keeps a name written by somebody else on its own line.
+// streamLine names a journal, with how old its newest record is.
+func streamLine(s Stream, at string) string {
+	var said []string
+	if s.Quiet {
+		said = append(said, "declared quiet")
+	}
+	computed, err := time.Parse(time.RFC3339, at)
+	newest, none := time.Parse(time.RFC3339, s.Newest)
+	if err != nil || none != nil {
+		said = append(said, "no record")
+	} else {
+		said = append(said, fmt.Sprintf("newest record %s ago", age(computed.Sub(newest))))
+	}
+	return fmt.Sprintf("%s (%s)", printable(s.File), strings.Join(said, ", "))
+}
+
+// age is a length of time in the two units that matter.
+func age(d time.Duration) string {
+	minutes := max(int(d/time.Minute), 0)
+	days, hours, minutes := minutes/1440, minutes/60%24, minutes%60
+	big, small, units := days, hours, "dh"
+	if days == 0 {
+		big, small, units = hours, minutes, "hm"
+	}
+	switch {
+	case big == 0:
+		return fmt.Sprintf("%dm", minutes)
+	case small == 0:
+		return fmt.Sprintf("%d%c", big, units[0])
+	}
+	return fmt.Sprintf("%d%c%d%c", big, units[0], small, units[1])
+}
+
+// printable keeps a name written by somebody else on its own line, and tells it
+// from the words around it.
 func printable(s string) string {
-	if strings.ContainsFunc(s, func(r rune) bool { return r < ' ' || r > '~' }) {
+	if s == "" || strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' }) {
 		return strconv.QuoteToASCII(s)
 	}
 	return s

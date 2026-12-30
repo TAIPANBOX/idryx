@@ -3,12 +3,14 @@ package risk
 // Class says what kind of fact a detector reports.
 type Class string
 
-// The four classes.
+// The four classes, and the word for none.
 const (
 	Behaviour Class = "behaviour" // the agent did something
 	Reach     Class = "reach"     // what it can get at
 	Binding   Class = "binding"   // whether its name is tied to anything
 	Supply    Class = "supply"    // what it is built of changed or is unsanctioned
+	// Unclassified is a detector missing below. The compound rule does not count it.
+	Unclassified Class = "unclassified"
 )
 
 // Detector is what a level knows of one detector.

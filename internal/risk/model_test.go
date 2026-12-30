@@ -1,7 +1,6 @@
 package risk
 
 import (
-	"fmt"
 	"math/rand"
 	"slices"
 	"strings"
@@ -13,8 +12,9 @@ import (
 
 // The reference model: a level decided a second time, by rules written out here
 // on their own, from the words of the registered contract. It shares nothing
-// with the package but the input. Its class and source tables are copies typed
-// by hand, so that a detector moved to another class is a difference.
+// with the package but the input. Its class table is a copy typed by hand, so
+// that a detector moved to another class is a difference, and what each journal
+// carries is typed from its producer and not from the package.
 
 var refClass = map[string]string{}
 
@@ -31,18 +31,99 @@ func init() {
 	}
 }
 
-var refSources = map[string][]string{
-	"registry":       {"agents", "passport"},
-	"permissions":    {"agents", "aws_iam", "gcp_iam", "azure"},
+// refJournals is what each journal can hold, by its file or else its source: the
+// event types of the producers, and "sign_in" for the identity logs. A flow is an
+// egress event of the flow log. refNeeds is the type each detector of an event
+// plane reads. A detector is answered only if a file that carries its type was
+// loaded: that rule is the model's own, and no table of planes stands behind it.
+var refJournals = map[string]string{
+	"tokenfuse.ndjson":        "breaker_tripped dlp_block taint_block",
+	"tokenfuse-openai.ndjson": "breaker_tripped dlp_block taint_block",
+	"tokenfuse-mcp.ndjson":    "mcp_drift tool_call",
+	"tokenfuse-cloud.ndjson":  "spend_spike sustained_loop budget_exhausted fanout_explosion",
+	"scopyx.ndjson":           "web_fetch web_blocked",
+	"host-1.json":             "egress",
+	"host-2.json":             "egress",
+}
+
+var refNeeds = map[string][]string{
+	"spend_firewall": {"dlp_block", "taint_block"},
+	"egress":         {"egress"},
+}
+
+var refInventories = map[string][]string{
+	"registry":    {"agents", "passport"},
+	"permissions": {"agents", "aws_iam", "gcp_iam", "azure"},
+	"mcp":         {"mcp"},
+}
+
+var refEventSources = map[string][]string{
 	"spend_firewall": {"tokenfuse"},
 	"egress":         {"egress", "scopyx"},
-	"mcp":            {"mcp"},
+}
+
+// refGap says whether a plane leaves the agent without an answer.
+func refGap(in Input, id *model.Identity, plane string) bool {
+	const hour = time.Hour
+	files, held, described := 0, "", false
+	for _, l := range in.Loads {
+		inventory := slices.Contains(refInventories[plane], l.Source)
+		if !inventory && !slices.Contains(refEventSources[plane], l.Source) {
+			continue
+		}
+		files++
+		if l.Age > 48*hour || l.Age < 0 || l.Refused > 0 {
+			return true
+		}
+		if inventory {
+			if l.Records == 0 {
+				return true
+			}
+			described = described || slices.Contains(l.Identities, id.ID)
+			continue
+		}
+		if l.Records == 0 || in.At.Sub(l.Newest) > 48*hour {
+			if !slices.Contains(in.Quiet, l.File) {
+				return true
+			}
+			continue
+		}
+		held += " " + refJournals[l.File]
+	}
+	if files == 0 {
+		return true
+	}
+	for _, kind := range refNeeds[plane] {
+		if !slices.Contains(strings.Fields(held), kind) {
+			return true
+		}
+	}
+	for _, a := range in.Alerts {
+		if a.Gap && a.IdentityID == id.ID && plane == "egress" {
+			return true
+		}
+	}
+	switch plane {
+	case "registry", "permissions":
+		return !described
+	case "mcp":
+		return false
+	}
+	return !slices.ContainsFunc(id.Events, func(e model.Event) bool {
+		if e.Time.Before(in.At.Add(-30*24*hour)) || e.Time.After(in.At.Add(hour)) {
+			return false
+		}
+		return plane == "spend_firewall" && e.Source == "tokenfuse" || plane == "egress" && e.Source == "" && e.Type == "egress"
+	})
 }
 
 func refLevel(in Input, id *model.Identity) (level string, atLeast bool, compound bool) {
 	worst := model.SeverityNone
-	behaviour, other := false, false
+	behaviour, other, claimed := false, false, false
 	for _, a := range in.Alerts {
+		if a.IdentityID == "claimed:"+id.ID && a.Severity >= model.SeverityMedium && (a.Until.IsZero() || !a.Until.Before(in.At)) {
+			claimed = true
+		}
 		if a.IdentityID != id.ID || (!a.Until.IsZero() && a.Until.Before(in.At)) {
 			continue
 		}
@@ -56,56 +137,9 @@ func refLevel(in Input, id *model.Identity) (level string, atLeast bool, compoun
 		}
 	}
 
-	out := map[string]bool{}
-	for _, p := range in.DeclaredOut {
-		out[string(p)] = true
-	}
 	gap := false
-	for plane, sources := range refSources {
-		if out[plane] {
-			continue
-		}
-		loaded, bad := 0, false
-		described := false
-		for _, s := range sources {
-			var fresh, records, refused, rows int
-			for _, l := range in.Loads {
-				if l.Source != s {
-					continue
-				}
-				rows++
-				if l.Age <= 48*time.Hour {
-					fresh++
-					records += l.Records
-					refused += l.Refused
-					described = described || slices.Contains(l.Identities, id.ID)
-				}
-			}
-			if rows == 0 {
-				continue
-			}
-			loaded++
-			bad = bad || fresh == 0 || records == 0 || refused > 0
-		}
-		if loaded == 0 || bad {
-			gap = true
-			continue
-		}
-		observed := false
-		switch plane {
-		case "registry", "permissions":
-			observed = described
-		case "mcp":
-			observed = true
-		default:
-			for _, e := range id.Events {
-				ofPlane := plane == "spend_firewall" && e.Source == "tokenfuse" ||
-					plane == "egress" && (e.Source == "scopyx" || e.Source == "" && e.Type == model.EventEgress)
-				age := in.At.Sub(e.Time)
-				observed = observed || ofPlane && age <= 30*24*time.Hour && age >= -time.Hour
-			}
-		}
-		gap = gap || !observed
+	for _, plane := range []string{"registry", "permissions", "spend_firewall", "egress", "mcp"} {
+		gap = gap || !slices.Contains(in.DeclaredOut, Plane(plane)) && refGap(in, id, plane)
 	}
 
 	switch {
@@ -117,7 +151,7 @@ func refLevel(in Input, id *model.Identity) (level string, atLeast bool, compoun
 		level = "high"
 	case worst == model.SeverityMedium:
 		level = "elevated"
-	case gap:
+	case gap || claimed:
 		return "unknown", false, false
 	default:
 		return "baseline", false, false
@@ -144,28 +178,46 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 			in.DeclaredOut = append(in.DeclaredOut, Plane(plane))
 		}
 	}
-	for _, s := range []string{"agents", "passport", "aws_iam", "gcp_iam", "azure", "tokenfuse", "egress", "scopyx", "mcp"} {
-		needed := s == "agents" || s == "tokenfuse" || s == "egress" || s == "mcp"
-		if needed && rarely(12) || !needed && !chance(15) {
+	for _, f := range []struct {
+		source  string
+		files   []string
+		percent int // of the draws that load it
+	}{
+		{"agents", []string{"a.json", "b.json"}, 90}, {"mcp", []string{"m.json", "n.json"}, 90},
+		{"passport", []string{"p"}, 15}, {"aws_iam", []string{"i.json"}, 15}, {"gcp_iam", []string{"g.json"}, 10}, {"azure", []string{"z.json"}, 10},
+		{"tokenfuse", []string{"tokenfuse.ndjson", "tokenfuse-openai.ndjson"}, 90}, {"tokenfuse", []string{"tokenfuse-mcp.ndjson", "tokenfuse-cloud.ndjson"}, 25},
+		{"egress", []string{"host-1.json", "host-2.json"}, 90}, {"scopyx", []string{"scopyx.ndjson"}, 25},
+	} {
+		if needed := f.percent == 90; needed && rarely(12) || !needed && !chance(f.percent) {
 			continue
 		}
-		for n := 0; n <= r.Intn(2); n++ {
-			l := Load{Source: s, File: fmt.Sprintf("%s-%d", s, n), Records: 1 + r.Intn(3)}
+		first := r.Intn(len(f.files))
+		for _, file := range f.files[first : first+1+r.Intn(len(f.files)-first)] {
+			l := Load{Source: f.source, File: file, Records: 1 + r.Intn(3)}
+			if refJournals[file] != "" {
+				l.Newest = t0.Add(-time.Duration(r.Intn(49)) * time.Hour)
+			}
 			switch {
 			case rarely(8):
-				l.Records = 0
+				l.Records, l.Newest = 0, time.Time{}
 			case rarely(8):
 				l.Age = time.Duration(49+r.Intn(50)) * time.Hour
 			case rarely(6):
 				l.Refused = 1
+			case rarely(4):
+				l.Age = -time.Hour
+			case refJournals[file] != "" && rarely(10):
+				l.Newest = t0.Add(-time.Duration(49+r.Intn(500)) * time.Hour)
 			case chance(20):
 				l.Age = 48 * time.Hour
 			}
-			if s != "tokenfuse" && s != "egress" && s != "scopyx" && l.Records > 0 {
+			if refJournals[file] == "" && l.Records > 0 {
 				l.Identities = []string{"agent://acme.example/other"}
 				if !rarely(15) {
 					l.Identities = append(l.Identities, id.ID)
 				}
+			} else if refJournals[file] != "" && chance(15) {
+				in.Quiet = append(in.Quiet, file)
 			}
 			in.Loads = append(in.Loads, l)
 		}
@@ -186,9 +238,8 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 	event("tokenfuse", model.EventTaintBlock)
 	if chance(30) {
 		event("scopyx", model.EventWebFetch)
-	} else {
-		event("", model.EventEgress)
 	}
+	event("", model.EventEgress)
 
 	names := make([]string, 0, len(refClass))
 	for n := range refClass {
@@ -205,7 +256,13 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 		if chance(20) {
 			a.Until = t0.Add(time.Duration(r.Intn(5)-1) * time.Hour)
 		}
+		if chance(20) {
+			a.IdentityID = "claimed:" + id.ID
+		}
 		in.Alerts = append(in.Alerts, a)
+	}
+	if chance(5) {
+		in.Alerts = append(in.Alerts, model.Alert{Detector: "unrouted_egress", IdentityID: id.ID, Severity: model.SeverityInfo, Gap: true})
 	}
 	return in, id
 }
@@ -226,10 +283,13 @@ func TestTheLevelAgreesWithTheReferenceModel(t *testing.T) {
 				t.FailNow()
 			}
 		}
-		if row.Level == Unknown && len(row.NotRead)+len(row.NotObserved) == 0 || row.Level != Unknown && row.Level != Baseline && len(row.Reasons) == 0 {
+		if row.Level == Unknown && len(row.NotRead)+len(row.NotObserved)+len(row.Reasons) == 0 || row.Level != Unknown && row.Level != Baseline && len(row.Reasons) == 0 {
 			t.Fatalf("scenario %d: a level with nothing to explain it: %+v", n, row)
 		}
 		outcomes[want]++
+		if want == "unknown" && len(row.NotRead)+len(row.NotObserved) == 0 {
+			outcomes["unknown for a claim alone"]++
+		}
 		if atLeast {
 			outcomes["at_least "+want]++
 		}
@@ -238,7 +298,7 @@ func TestTheLevelAgreesWithTheReferenceModel(t *testing.T) {
 		}
 	}
 	for outcome, least := range map[string]int{
-		"critical": 2000, "high": 2000, "elevated": 1000, "unknown": 2000, "baseline": 1500,
+		"critical": 2000, "high": 2000, "elevated": 1000, "unknown": 2000, "baseline": 1500, "unknown for a claim alone": 150,
 		"at_least critical": 800, "at_least high": 800, "at_least elevated": 400, "compound": 300,
 	} {
 		if outcomes[outcome] < least {

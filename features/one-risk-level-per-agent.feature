@@ -46,11 +46,47 @@ Feature: every agent has one risk level, and it says what it stands on
     Then they are printed as declared out and make no agent unknown
   # @test:TestADeclaredOutPlaneIsPrintedAndDoesNotMakeUnknown
 
-  Scenario: a claim of an agent's name moves no level
-    Given a finding about a claimed subject
+  Scenario: a claim of an agent's name raises no level
+    Given a critical finding about a claimed subject
     When levels are computed
-    Then the claim has no level, and the finding is shown beside the agent it names
-  # @test:TestAClaimedSubjectHasNoLevelAndMovesNone
+    Then the claim has no level, and the agent it names is no higher for it
+  # @test:TestAClaimedSubjectHasNoLevelAndRaisesNone
+
+  Scenario: a claim of an agent's name takes baseline away
+    Given an agent with no finding and a medium finding about a claim of its name
+    When its level is computed
+    Then it is unknown, and the reason says the finding is about a claim
+  # @test:TestAFindingAboutAClaimTakesBaselineAway
+
+  Scenario: a subject with findings and no level is listed
+    Given findings about a claim and about an MCP server
+    When idryx risk runs
+    Then both are listed with detectors and severities, and no level
+  # @test:TestASubjectWithFindingsAndNoLevelIsNamed
+
+  Scenario: a file that reads short leaves no baseline
+    Given a file of any source that is empty, or that holds a record that was refused
+    When idryx risk runs
+    Then its plane is not read, the file is named, and no agent is baseline
+  # @test:TestAFileThatReadsShortLeavesNoBaseline
+
+  Scenario: a journal declared quiet may be empty
+    Given an empty journal beside a sound one and --quiet with its name
+    When the levels are computed
+    Then the plane is read and the journal is printed as declared quiet
+  # @test:TestAJournalDeclaredQuietMayBeEmptyOrOld
+
+  Scenario: a detector whose journal was not read is named
+    Given a plane read from one stream of several
+    When the levels are computed
+    Then the detectors that read the other streams are named as unable to answer
+  # @test:TestADetectorWhoseJournalWasNotReadIsNamedOnAReadPlane
+
+  Scenario: a record from ahead raises nothing
+    Given an event dated a year ahead
+    When idryx risk runs
+    Then no windowed detector counts it and its plane is not read
+  # @test:TestARecordFromAheadRaisesNothing
 
   Scenario: the same graph gives the same bytes
     Given one estate loaded in two hundred orders
@@ -69,3 +105,9 @@ Feature: every agent has one risk level, and it says what it stands on
     When idryx risk runs with --db
     Then that agent is not observed, though the graph still holds what was said of it
   # @test:TestRiskOverPostgresGoesByTheLatestLoadOfEachFile
+
+  Scenario: a load that ends half way vouches for nothing
+    Given an estate loaded into Postgres and a second load that stops before its end
+    When idryx risk runs with --db
+    Then the plane of that file is not read until the file is loaded again
+  # @test:TestALoadThatEndsHalfWayVouchesForNothing

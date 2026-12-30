@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // loadRiskEstate loads the files of an estate, one source at a time.
@@ -99,6 +100,46 @@ func TestRiskOverPostgresGoesByTheLatestLoadOfEachFile(t *testing.T) {
 	}
 	want("the torn file gone", "calm baseline ")
 
+	// The latest load of an inventory is the inventory: an export under a new name
+	// leaves the old one nobody to vouch for.
+	dated := filepath.Join(filepath.Dir(e.agents), "agents-2.json")
+	write(dated, `{"agents":[{"id":"`+td+`other","owner":"team","runtime":"k8s"}]}`)
+	loadOne(t, dsn, "agents", dated)
+	want("an export under a new name lists another", "calm unknown not_observed:permissions")
+	loadOne(t, dsn, "agents", e.agents)
+	want("the first name again", "calm baseline ")
+
+	// A journal of the same name in another directory takes the place of a whole
+	// one, and one of another name is another stream, which is waited for.
+	write(other, string(mustRead(t, e.bus)))
+	loadOne(t, dsn, "tokenfuse", other)
+	if _, err := db.Exec(`UPDATE coverage_loads SET last_loaded = last_loaded - interval '49 hours' WHERE file = $1`, other); err != nil {
+		t.Fatal(err)
+	}
+	loadOne(t, dsn, "tokenfuse", e.bus)
+	want("yesterday's directory", "calm baseline ")
+	stream := filepath.Join(filepath.Dir(e.bus), "tokenfuse-openai.ndjson")
+	write(stream, string(mustRead(t, e.bus)))
+	loadOne(t, dsn, "tokenfuse", stream)
+	want("two streams", "calm baseline ")
+	if _, err := db.Exec(`UPDATE coverage_loads SET last_loaded = last_loaded - interval '49 hours' WHERE file = $1`, stream); err != nil {
+		t.Fatal(err)
+	}
+	loadOne(t, dsn, "tokenfuse", e.bus)
+	want("one stream of two is no longer loaded", "calm unknown not_read:spend_firewall")
+	if _, err := db.Exec(`DELETE FROM coverage_loads WHERE file = $1`, stream); err != nil {
+		t.Fatal(err)
+	}
+
+	// Loaded this minute, and written three days ago.
+	fresh := mustRead(t, e.bus)
+	redate(e.bus, 72*time.Hour)
+	loadOne(t, dsn, "tokenfuse", e.bus)
+	want("a journal that stopped", "calm unknown not_read:spend_firewall")
+	write(e.bus, string(fresh))
+	loadOne(t, dsn, "tokenfuse", e.bus)
+	want("a journal that goes on", "calm baseline ")
+
 	if _, err := db.Exec(`UPDATE coverage_loads SET last_loaded = last_loaded - interval '49 hours' WHERE source = 'egress'`); err != nil {
 		t.Fatal(err)
 	}
@@ -111,6 +152,75 @@ func TestRiskOverPostgresGoesByTheLatestLoadOfEachFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	want("no record of any load", "calm unknown not_read:registry not_read:permissions not_read:spend_firewall not_read:egress not_read:mcp")
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return body
+}
+
+// A load that ends anywhere between its first write and its last leaves its file
+// not read: the row of the load before would vouch for a graph that is not the one
+// it was written for.
+func TestALoadThatEndsHalfWayVouchesForNothing(t *testing.T) {
+	dsn := emptyDSN(t)
+	e := writeEstate(t, nil)
+	loadRiskEstate(t, dsn, e)
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec(`CREATE FUNCTION ends() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'the load ends here'; END $$`)
+	calm := func() string {
+		for _, row := range levels(t, riskOut(t, []string{"--db", dsn, "--format", "json"})) {
+			if strings.HasPrefix(row, "calm ") {
+				return row
+			}
+		}
+		return ""
+	}
+	for _, c := range []struct {
+		source, path string
+		extra        []string
+		want         string
+	}{
+		{"tokenfuse", e.bus, nil, "calm unknown not_read:spend_firewall"},
+		{"egress", e.egress, nil, "calm unknown not_read:egress"},
+		{"agents", e.agents, nil, "calm unknown not_read:registry not_read:permissions"},
+		{"mcp", e.mcp, []string{"--passports", e.passports}, "calm unknown not_read:registry"},
+	} {
+		// Before the data is in, and after it is in and before the load is on record.
+		for _, table := range []string{"identities", "source_loads"} {
+			row := "TRUE"
+			if c.source == "mcp" { // the inventory passes and its Passports do not
+				row = map[string]string{"identities": "NEW.id LIKE '" + td + "%'", "source_loads": "NEW.source = 'passport'"}[table]
+			}
+			exec(`CREATE TRIGGER ends BEFORE INSERT OR UPDATE ON ` + table + ` FOR EACH ROW WHEN (` + row + `) EXECUTE FUNCTION ends()`)
+			args := append([]string{"load", "--db", dsn, "--source", c.source}, c.extra...)
+			if err := run(append(args, c.path)); err == nil || !strings.Contains(err.Error(), "the load ends here") {
+				t.Errorf("%s stopped at %s: %v", c.source, table, err)
+			}
+			exec(`DROP TRIGGER ends ON ` + table)
+			if got := calm(); got != c.want {
+				t.Errorf("%s stopped at %s: %q, want %q", c.source, table, got, c.want)
+			}
+			loadOne(t, dsn, c.source, c.path, c.extra...)
+			if got := calm(); got != "calm baseline " {
+				t.Errorf("%s loaded again: %q, want calm baseline", c.source, got)
+			}
+		}
+	}
 }
 
 // Passports read by the run itself count beside what the database records.

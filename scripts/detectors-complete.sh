@@ -28,6 +28,12 @@
 #      compound rule would not count it, and a plane it is silent without would
 #      not be named beside it (AGENTS.md invariants 26 and 27).
 #
+#   4. Every plane in that table is one a level waits for (`required` in
+#      internal/risk/planes.go) or is named in `unwaited` beside it, and has a
+#      source in planeSources. A detector on a plane that is in neither list
+#      would be silent with nothing saying so. That a detector stands on the
+#      RIGHT plane is held by the lists typed in internal/risk/risk_test.go.
+#
 # All are true right now. That is the point: this is a ratchet against a
 # regression, not a repair.
 #
@@ -119,6 +125,27 @@ while IFS= read -r t; do
 	fi
 done <<<"$tabled"
 
+# Every plane of the table is waited for or listed, and has a source.
+PLANES=internal/risk/planes.go
+known=$(grep -oE '^var (required|unwaited) = \[\]Plane\{[^}]*\}' "$PLANES" 2>/dev/null |
+	sed 's/.*{//; s/}//' | tr ',' '\n' | tr -d ' ' | sort -u)
+sourced=$(sed -n '/^var planeSources = /,/^}/p' "$PLANES" 2>/dev/null |
+	grep -oE '^[[:space:]]*[A-Za-z]+:[[:space:]]*\{"' | tr -d ' \t:{"' | sort -u)
+used=$(grep -oE '\[\]Plane\{[A-Za-z, ]+\}' "$TABLE" 2>/dev/null |
+	sed 's/.*{//; s/}//' | tr ',' '\n' | tr -d ' ' | sort -u)
+if [ -z "$known" ] || [ -z "$sourced" ] || [ -z "$used" ]; then
+	note "the planes could not be read from $PLANES and $TABLE, so no plane was checked"
+fi
+while IFS= read -r p; do
+	[ -n "$p" ] || continue
+	if ! grep -qx "$p" <<<"$known"; then
+		note "a detector stands on the plane $p, which no level waits for and unwaited does not name"
+	fi
+	if ! grep -qx "$p" <<<"$sourced"; then
+		note "the plane $p has no source in planeSources, so nothing can read it"
+	fi
+done <<<"$(printf '%s\n%s\n' "$used" "$known" | sort -u)"
+
 if [ "$problems" -ne 0 ]; then
 	echo
 	echo "A detector nobody registers is dead code that reads as coverage."
@@ -127,4 +154,4 @@ if [ "$problems" -ne 0 ]; then
 fi
 
 n=$(wc -l <<<"$defined" | tr -d ' ')
-echo "OK: $n detectors, every one registered, with a test file, a class and a source plane."
+echo "OK: $n detectors, every one registered, with a test file, a class and a source plane a level waits for or lists."

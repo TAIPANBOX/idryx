@@ -394,20 +394,14 @@ func buildGraphCovering(ctx context.Context, read *coverage, source, privileged,
 			return nil, err
 		}
 		defer store.Close()
-		// What was loaded is read before the graph. A load records it after its
-		// data is committed, so it never vouches for more than the graph holds.
-		if read != nil {
-			recorded, err := store.Coverage(ctx)
-			if err != nil {
-				return nil, fmt.Errorf("read what was loaded: %w", err)
-			}
-			for _, l := range recorded {
-				read.add(risk.Load{Source: l.Source, File: l.File, Age: l.Age, Records: l.Records, Refused: l.Refused, Identities: l.Identities})
-			}
-		}
-		snap, err := store.Snapshot(ctx)
+		// What was loaded and the graph are read at one moment, so the record
+		// never vouches for a graph a load has changed since.
+		snap, recorded, err := store.SnapshotWithCoverage(ctx)
 		if err != nil {
 			return nil, err
+		}
+		for _, l := range recorded {
+			read.add(risk.Load{Source: l.Source, File: l.File, Age: l.Age, Records: l.Records, Refused: l.Refused, Newest: l.Newest, Identities: l.Identities})
 		}
 		// The graph arrives already populated, so the operator's privileged
 		// set has to be folded in here. Without this, --privileged was
@@ -549,14 +543,15 @@ func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 		if err != nil {
 			return fmt.Errorf("read cloudtrail file: %w", err)
 		}
-		ids, err := ingest.AWSSIAMWithUsage(data, ctData)
+		ids, rep, err := ingest.AWSSIAMWithUsage(data, ctData)
 		if err != nil {
 			return fmt.Errorf("parse aws_iam+cloudtrail: %w", err)
 		}
 		for _, id := range ids {
 			g.AddIdentity(id)
 		}
-		read.add(described(spec.Source, spec.Path, ids, 0))
+		read.add(described(spec.Source, spec.Path, ids, rep.Malformed))
+		reportIngest(spec.Source, spec.Path, rep)
 		return nil
 	}
 
@@ -566,14 +561,15 @@ func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 		if err != nil {
 			return fmt.Errorf("read gcp audit file: %w", err)
 		}
-		ids, err := ingest.GCPIAMWithUsage(data, auditData)
+		ids, rep, err := ingest.GCPIAMWithUsage(data, auditData)
 		if err != nil {
 			return fmt.Errorf("parse gcp_iam+audit: %w", err)
 		}
 		for _, id := range ids {
 			g.AddIdentity(id)
 		}
-		read.add(described(spec.Source, spec.Path, ids, 0))
+		read.add(described(spec.Source, spec.Path, ids, rep.Malformed))
+		reportIngest(spec.Source, spec.Path, rep)
 		return nil
 	}
 
@@ -595,7 +591,9 @@ func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 	for _, e := range events {
 		g.AddEvent(e)
 	}
-	read.add(risk.Load{Source: spec.Source, File: fileKey(spec.Path), Records: len(events), Refused: rep.Malformed})
+	if read != nil {
+		read.add(journal(spec.Source, spec.Path, events, rep.Malformed, read.at))
+	}
 	reportIngest(spec.Source, spec.Path, rep)
 	return nil
 }
@@ -1340,6 +1338,11 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
+		covered, err := beginCoverage(store, busLoads(*source, rep)...)
+		if err != nil {
+			return err
+		}
+		defer covered.Close()
 		// A bus file may take back nothing, whatever its lines call themselves.
 		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{}); err != nil {
 			return err
@@ -1351,7 +1354,7 @@ func runLoad(args []string) error {
 		if err := store.RecordLoad(context.Background(), read); err != nil {
 			return err
 		}
-		if err := recordCoverage(store, busLoads(*source, rep)...); err != nil {
+		if err := covered.Finish(context.Background()); err != nil {
 			return err
 		}
 		if err := reportStaleChains(store); err != nil {
@@ -1387,13 +1390,18 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
+		covered, err := beginCoverage(store, described(*source, fs.Arg(0), ids, rep.Malformed))
+		if err != nil {
+			return err
+		}
+		defer covered.Close()
 		if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Grants: true, Chain: *source == "agents"}); err != nil {
 			return err
 		}
 		if err := recordFileLoad(store, *source, len(ids), rep, data); err != nil {
 			return err
 		}
-		if err := recordCoverage(store, described(*source, fs.Arg(0), ids, rep.Malformed)); err != nil {
+		if err := covered.Finish(context.Background()); err != nil {
 			return err
 		}
 		if err := reportStaleChains(store); err != nil {
@@ -1409,13 +1417,18 @@ func runLoad(args []string) error {
 		return fmt.Errorf("parse %s log: %w", *source, err)
 	}
 
+	covered, err := beginCoverage(store, journal(*source, fs.Arg(0), events, rep.Malformed, time.Now()))
+	if err != nil {
+		return err
+	}
+	defer covered.Close()
 	if err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {
 		return err
 	}
 	if err := recordFileLoad(store, *source, len(events), rep, data); err != nil {
 		return err
 	}
-	if err := recordCoverage(store, risk.Load{Source: *source, File: fileKey(fs.Arg(0)), Records: len(events), Refused: rep.Malformed}); err != nil {
+	if err := covered.Finish(context.Background()); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d events into postgres\n", len(events))
@@ -1528,15 +1541,20 @@ func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Re
 	return store.RecordLoad(context.Background(), map[string]int{source: rep.Malformed})
 }
 
-// recordCoverage records, for `idryx risk --db`, what each file of this load
-// gave. A file that gave nothing is recorded too: it is what keeps its plane from
-// passing for read.
-func recordCoverage(store *graph.PgStore, loads ...risk.Load) error {
+// beginCoverage opens the record, for `idryx risk --db`, of what the files of this
+// load give. It is called before their data is written, and the files count as not
+// read until it is finished: a load that ends in between leaves no old word
+// standing for a graph it has changed. A file that gave nothing is recorded too,
+// which is what keeps its plane from passing for read.
+func beginCoverage(store *graph.PgStore, loads ...risk.Load) (*graph.CoverageWrite, error) {
 	recorded := make([]graph.CoverageLoad, len(loads))
 	for i, l := range loads {
-		recorded[i] = graph.CoverageLoad{Source: l.Source, File: l.File, Records: l.Records, Refused: l.Refused, Identities: l.Identities}
+		recorded[i] = graph.CoverageLoad{
+			Source: l.Source, File: l.File, Journal: risk.Journal(l.Source),
+			Records: l.Records, Refused: l.Refused, Newest: l.Newest, Identities: l.Identities,
+		}
 	}
-	return store.RecordCoverage(context.Background(), recorded)
+	return store.BeginCoverage(context.Background(), recorded)
 }
 
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
@@ -1550,10 +1568,12 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	if err != nil {
 		return fmt.Errorf("load passports: %w", err)
 	}
-	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {
+	covered, err := beginCoverage(store, described(passportSource, dirOrGlob, ids, rep.Malformed))
+	if err != nil {
 		return err
 	}
-	if err := recordCoverage(store, described(passportSource, dirOrGlob, ids, rep.Malformed)); err != nil {
+	defer covered.Close()
+	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {
 		return err
 	}
 	// A directory with no passport in it was read; one whose every passport was
@@ -1562,6 +1582,9 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 		if err := store.RecordLoad(context.Background(), map[string]int{passportSource: rep.Malformed}); err != nil {
 			return err
 		}
+	}
+	if err := covered.Finish(context.Background()); err != nil {
+		return err
 	}
 	fmt.Fprintf(os.Stderr, "idryx: ingested %d identities from passports into postgres\n", len(ids))
 	reportPassports(dirOrGlob, rep)
@@ -1584,28 +1607,25 @@ func parseSeverity(s string) (model.Severity, bool) {
 }
 
 // parseInventory handles inventory sources (NHI identities, not events). The
-// bool reports whether source was an inventory source at all. Only "agents"
-// produces a nonzero ingest.Report today (aws_iam/gcp_iam/azure/mcp have no
-// malformed-record concept of their own); the other four always return the
-// zero Report, which reportIngest treats as a no-op, so this is a uniform
-// return shape with no behavior change for them.
+// bool reports whether source was an inventory source at all. Each of the five
+// counts what it could not read, so a plane made of it does not pass for read.
 func parseInventory(source string, data []byte) ([]model.Identity, bool, ingest.Report, error) {
 	switch source {
 	case "aws_iam":
-		ids, err := ingest.AWSIAM(data)
-		return ids, true, ingest.Report{}, wrapParse(source, err)
+		ids, rep, err := ingest.AWSIAM(data)
+		return ids, true, rep, wrapParse(source, err)
 	case "gcp_iam":
-		ids, err := ingest.GCPIAM(data)
-		return ids, true, ingest.Report{}, wrapParse(source, err)
+		ids, rep, err := ingest.GCPIAM(data)
+		return ids, true, rep, wrapParse(source, err)
 	case "azure":
-		ids, err := ingest.Azure(data)
-		return ids, true, ingest.Report{}, wrapParse(source, err)
+		ids, rep, err := ingest.Azure(data)
+		return ids, true, rep, wrapParse(source, err)
 	case "agents":
 		ids, rep, err := ingest.Agents(data)
 		return ids, true, rep, wrapParse(source, err)
 	case "mcp":
-		ids, err := ingest.MCP(data)
-		return ids, true, ingest.Report{}, wrapParse(source, err)
+		ids, rep, err := ingest.MCP(data)
+		return ids, true, rep, wrapParse(source, err)
 	default:
 		return nil, false, ingest.Report{}, nil
 	}

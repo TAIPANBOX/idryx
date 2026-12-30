@@ -1299,23 +1299,37 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    `elevated`, `unknown` and `baseline`, and no data is `unknown`. The floor is
    the worst severity of the agent's findings (medium reads `elevated`). One
    rule, one step: at `high`, a high finding of class `behaviour` together with
-   a high finding of another class is `critical`. A plane is read only where a
-   source of it was loaded and every loaded one is fresh (48 hours), gave a
-   record and refused none; the event planes must also hold an event of the
-   agent from the last 30 days, and the inventory planes must describe it. Over
-   `--db` the record is what `idryx load` wrote for each file
-   (`coverage_loads`), so both stores answer alike. A `claimed:` subject has no
-   level and moves none. `internal/risk` reads the graph for who the agents
-   are, what saw them and the context shown; it judges no fact a detector
+   a high finding of another class is `critical`.
+   *What is read* (@decided 2026-12-30): a plane is read only where a source
+   that carries its events was loaded (`egress` needs a flow and
+   `spend_firewall` a gateway's journal), and every loaded FILE is fresh (48
+   hours, by its load and, for a journal, by its newest record), gave a record
+   and refused none. A record more than an hour ahead counts as refused and
+   feeds no windowed detector. A journal known to be quiet is declared
+   (`--quiet`) and printed. The event planes must also hold an event of the
+   agent from the last 30 days, the inventory planes must describe it, and a
+   finding marked `Alert.Gap` says it was not observed. A detector whose own
+   journal was not read is named on a plane that is.
+   *Claims* (@decided 2026-12-30): a finding about a `claimed:` subject raises
+   no level, and at medium or above takes `baseline` away. A subject with
+   findings and no level is listed.
+   *Over `--db`* (@decided 2026-12-30): `idryx load` marks its files as not read
+   before the data and records them after it, one load of a source at a time;
+   the record and the graph are read in one transaction; the latest load of an
+   inventory replaces its source's other files, and a journal replaces only a
+   whole file of its own name. `internal/risk` reads the graph for who the
+   agents are, what saw them and the context shown; it judges no fact a detector
    judges. The reference model in `internal/risk/model_test.go` decides every
    scenario a second time by rules of its own. *(test: `internal/risk`,
-   `cmd/idryx/risk_test.go`, `scripts/risk-mutants.sh`; gate:
-   `scripts/detectors-complete.sh` holds that every detector has a class and a
-   plane)*
+   `cmd/idryx/risk_test.go`, `cmd/idryx/risk_db_integration_test.go`,
+   `internal/graph/loadrecord_integration_test.go`, `scripts/risk-mutants.sh`;
+   gate: `scripts/detectors-complete.sh` holds that every detector has a class
+   and a plane, and that every plane is waited for or listed as not)*
 
 27. **A level never stands without its reasons** (@decided 2026-12-29). Every
    level above `baseline` comes with the detector and severity of each finding
-   behind it, or with the planes that were not read or did not see the agent.
+   behind it, with the planes that were not read or did not see the agent, or
+   with the finding about a claim of its name (`claimed:<detector>:<severity>`).
    There is no weighted score. Reasons carry detector names, severities and
    plane names, never a finding's summary and never a person's id, and stand in
    one order: the same graph gives the same bytes. *(test:

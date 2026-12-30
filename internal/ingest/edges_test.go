@@ -16,23 +16,23 @@ func TestEveryConnectorRefusesInputThatIsNotJSON(t *testing.T) {
 	valid := []byte(`{}`)
 	checks := map[string]func() error{
 		"agents":          func() error { _, _, err := Agents(bad); return err },
-		"aws_iam":         func() error { _, err := AWSIAM(bad); return err },
-		"azure":           func() error { _, err := Azure(bad); return err },
+		"aws_iam":         func() error { _, _, err := AWSIAM(bad); return err },
+		"azure":           func() error { _, _, err := Azure(bad); return err },
 		"cloudtrail":      func() error { _, _, err := CloudTrail(bad); return err },
 		"ct usage":        func() error { _, err := CloudTrailUsage(bad); return err },
 		"egress":          func() error { _, _, err := Egress(bad); return err },
 		"entra":           func() error { _, _, err := Entra(bad); return err },
-		"gcp_iam":         func() error { _, err := GCPIAM(bad); return err },
+		"gcp_iam":         func() error { _, _, err := GCPIAM(bad); return err },
 		"gcp audit":       func() error { _, err := GCPAuditUsage(bad); return err },
-		"mcp":             func() error { _, err := MCP(bad); return err },
+		"mcp":             func() error { _, _, err := MCP(bad); return err },
 		"okta":            func() error { _, _, err := Okta(bad); return err },
-		"aws+ct, bad iam": func() error { _, err := AWSSIAMWithUsage(bad, valid); return err },
-		"aws+ct, bad ct":  func() error { _, err := AWSSIAMWithUsage(valid, bad); return err },
+		"aws+ct, bad iam": func() error { _, _, err := AWSSIAMWithUsage(bad, valid); return err },
+		"aws+ct, bad ct":  func() error { _, _, err := AWSSIAMWithUsage(valid, bad); return err },
 		"gcp+audit, bad iam": func() error {
-			_, err := GCPIAMWithUsage(bad, []byte(`[]`))
+			_, _, err := GCPIAMWithUsage(bad, []byte(`[]`))
 			return err
 		},
-		"gcp+audit, bad audit": func() error { _, err := GCPIAMWithUsage(valid, bad); return err },
+		"gcp+audit, bad audit": func() error { _, _, err := GCPIAMWithUsage(valid, bad); return err },
 	}
 	for name, check := range checks {
 		if err := check(); err == nil {
@@ -186,11 +186,11 @@ func TestAgentsMarksOnlyObservedToolsAsUsed(t *testing.T) {
 }
 
 func TestParseAWSTimeTreatsAnUnreadableTimeAsUnknown(t *testing.T) {
-	if got := parseAWSTime("2026-01-02T03:04:05Z"); got.IsZero() {
+	if got := parseAWSTime("2026-01-02T03:04:05Z", &Report{}); got.IsZero() {
 		t.Error("an RFC3339 time read as unknown")
 	}
 	for _, s := range []string{"", "yesterday", "2026-01-02 03:04:05"} {
-		if got := parseAWSTime(s); !got.IsZero() {
+		if got := parseAWSTime(s, &Report{}); !got.IsZero() {
 			t.Errorf("parseAWSTime(%q) = %s, want the zero time", s, got)
 		}
 	}
@@ -209,7 +209,7 @@ func TestManagedPolicyIndexReadsOnlyTheDefaultVersion(t *testing.T) {
 			{Document: readDoc, VersionID: "v2"},
 		}},
 		{PolicyName: "broken", Arn: "arn:broken", PolicyVersionList: []awsPolicyVersion{{Document: json.RawMessage(`"%zz{"`), IsDefaultVersion: true}}},
-	})
+	}, &Report{})
 	if len(idx) != 1 {
 		t.Fatalf("index holds %d policies, want only arn:p: %v", len(idx), idx)
 	}

@@ -60,6 +60,8 @@ type Input struct {
 	Loads []Load
 	// DeclaredOut are the planes the operator said it does not run.
 	DeclaredOut []Plane
+	// Quiet are the file names of the journals the operator said may be quiet.
+	Quiet []string
 	// At is the moment the levels hold for.
 	At time.Time
 }
@@ -96,7 +98,8 @@ type Row struct {
 	// Notes are findings below medium: they move no level.
 	Notes []Reason `json:"notes"`
 	// Claimed are findings about the claim of this agent's name. A claim is not
-	// the agent, so they move no level either.
+	// the agent, so they raise no level. One at medium or above takes baseline
+	// away: somebody using the name is not "no rule fired".
 	Claimed []Reason `json:"claimed"`
 	Context Context  `json:"context"`
 }
@@ -108,18 +111,38 @@ type Report struct {
 	Planes      []PlaneReport `json:"planes"`
 	DeclaredOut []Plane       `json:"declared_out"`
 	Agents      []Row         `json:"agents"`
+	// NoLevel are the other subjects of this run's findings: a claim, a person, a
+	// server, a name on no inventory. They have no level, and are not left out.
+	NoLevel []Subject `json:"no_level"`
 }
+
+// Subject is one that has findings and no level.
+type Subject struct {
+	Subject  string    `json:"subject"`
+	Findings []Finding `json:"findings"`
+}
+
+// Finding is one detector at one severity, about a subject with no level.
+type Finding struct {
+	Detector string `json:"detector"`
+	Severity string `json:"severity"`
+}
+
+// ClaimedReason stands before the detector of a reason that is about a claim of
+// the agent's name: claimed:<detector>:<severity> in the registered contract.
+const ClaimedReason = "claimed:"
 
 // Assess gives every established agent of the graph its level. A claimed:
 // subject is what a process said of itself: it has findings and no level.
 func Assess(in Input) Report {
-	sources := bySource(in.Loads)
+	read := newEvidence(in)
 	r := Report{
 		Schema:      Schema,
 		ComputedAt:  in.At.UTC().Format(time.RFC3339),
-		Planes:      planeReports(sources, in.DeclaredOut),
+		Planes:      read.planes(in.DeclaredOut),
 		DeclaredOut: append([]Plane{}, in.DeclaredOut...),
 		Agents:      []Row{},
+		NoLevel:     []Subject{},
 	}
 	found := map[string][]model.Alert{}
 	for _, a := range in.Alerts {
@@ -136,15 +159,17 @@ func Assess(in Input) Report {
 		row := Row{Agent: id.ID, DeclaredOut: r.DeclaredOut, NotRead: []Plane{}, NotObserved: []Plane{}, Compound: []string{}}
 		for _, p := range r.Planes {
 			switch {
-			case p.State == Declared:
+			case p.State == Declared || slices.Contains(unwaited, p.Plane):
 			case p.State != Read:
 				row.NotRead = append(row.NotRead, p.Plane)
-			case !observed(p.Plane, id, sources, in.At):
+			case !read.observed(p.Plane, id) || unjudged(p.Plane, found[id.ID]):
 				row.NotObserved = append(row.NotObserved, p.Plane)
 			}
 		}
-		level(&row, found[id.ID])
-		row.Claimed, _ = split(found[ebpfcapture.ClaimedPrefix+id.ID])
+		claimed := ebpfcapture.ClaimedPrefix + id.ID
+		level(&row, found[id.ID], found[claimed])
+		delete(found, id.ID)
+		delete(found, claimed)
 		reach := delegations.From(id.ID)
 		depth, _ := reach.Depth()
 		attestation := id.Attestation
@@ -164,16 +189,48 @@ func Assess(in Input) Report {
 		}
 		return a.Agent < b.Agent
 	})
+	r.NoLevel = withNoLevel(r.NoLevel, found)
 	return r
 }
 
-// level applies the rule, in its three steps, to the findings about one agent.
-func level(row *Row, alerts []model.Alert) {
+// unjudged reports whether a detector of the plane said it could not judge.
+func unjudged(p Plane, alerts []model.Alert) bool {
+	return slices.ContainsFunc(alerts, func(a model.Alert) bool {
+		return a.Gap && slices.Contains(Detectors[a.Detector].Planes, p)
+	})
+}
+
+// withNoLevel lists the subjects no row was made for, the worst first and then by
+// name.
+func withNoLevel(out []Subject, found map[string][]model.Alert) []Subject {
+	worst := map[string]model.Severity{}
+	for id, alerts := range found {
+		s := Subject{Subject: id}
+		reasons, notes := split(alerts)
+		for _, x := range append(reasons, notes...) {
+			s.Findings = append(s.Findings, Finding{x.Detector, x.Severity})
+		}
+		for _, a := range alerts {
+			worst[id] = max(worst[id], a.Severity)
+		}
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b Subject) int {
+		return cmp.Or(cmp.Compare(worst[b.Subject], worst[a.Subject]), cmp.Compare(a.Subject, b.Subject))
+	})
+	return out
+}
+
+// level applies the rule, in its four steps, to the findings about one agent and
+// about the claim of its name.
+func level(row *Row, alerts, claims []model.Alert) {
 	worst := model.SeverityNone
 	for _, a := range alerts {
 		worst = max(worst, a.Severity)
 	}
 	row.Reasons, row.Notes = split(alerts)
+	about, below := split(claims)
+	row.Claimed = append(about, below...)
 
 	// 1. The floor is the worst finding.
 	row.Level = Baseline
@@ -193,6 +250,7 @@ func level(row *Row, alerts []model.Alert) {
 		for _, reason := range row.Reasons {
 			switch {
 			case reason.Severity != model.SeverityHigh.String():
+			case reason.Class == Unclassified:
 			case reason.Class == Behaviour:
 				did = append(did, reason.Detector)
 			default:
@@ -205,15 +263,17 @@ func level(row *Row, alerts []model.Alert) {
 		}
 	}
 
-	// 3. Coverage.
-	if len(row.NotRead)+len(row.NotObserved) == 0 {
-		return
-	}
-	switch row.Level {
-	case Baseline:
+	// 3. Coverage: with a gap there is no baseline, and a level above it is a
+	// lower bound.
+	gap := len(row.NotRead)+len(row.NotObserved) > 0
+	row.AtLeast = gap && row.Level != Baseline
+	// 4. A claim raises nothing, and takes baseline away.
+	if row.Level == Baseline && (gap || len(about) > 0) {
 		row.Level = Unknown
-	default:
-		row.AtLeast = true
+		for _, reason := range about {
+			reason.Detector = ClaimedReason + reason.Detector
+			row.Reasons = append(row.Reasons, reason)
+		}
 	}
 }
 
@@ -241,7 +301,8 @@ func split(alerts []model.Alert) (reasons, notes []Reason) {
 	})
 	reasons, notes = []Reason{}, []Reason{}
 	for _, k := range keys {
-		reason := Reason{Detector: k.detector, Severity: k.severity.String(), Class: Detectors[k.detector].Class, Until: "record", Findings: count[k]}
+		class := cmp.Or(Detectors[k.detector].Class, Unclassified)
+		reason := Reason{Detector: k.detector, Severity: k.severity.String(), Class: class, Until: "record", Findings: count[k]}
 		if !lasting[k] {
 			reason.Until = until[k].UTC().Format(time.RFC3339)
 		}

@@ -34,15 +34,20 @@ type gcpBinding struct {
 // GCPIAM parses the gcp_iam inventory into service-account identities. The
 // member prefix "serviceAccount:" links a binding to an account; roles ending
 // in owner/admin/editor are treated as admin-equivalent.
-func GCPIAM(data []byte) ([]model.Identity, error) {
+func GCPIAM(data []byte) ([]model.Identity, Report, error) {
 	var in gcpInventory
 	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
+	var rep Report
 
 	// Index roles granted to each service-account email.
 	rolesByEmail := map[string][]string{}
 	for _, b := range in.Policy.Bindings {
+		if b.Role == "" { // its members hold something nobody can name
+			rep.Malformed++
+			continue
+		}
 		for _, m := range b.Members {
 			email, ok := strings.CutPrefix(m, "serviceAccount:")
 			if !ok {
@@ -54,6 +59,11 @@ func GCPIAM(data []byte) ([]model.Identity, error) {
 
 	out := make([]model.Identity, 0, len(in.ServiceAccounts))
 	for _, sa := range in.ServiceAccounts {
+		rep.Records++
+		if sa.Email == "" {
+			rep.Malformed++
+			continue
+		}
 		id := model.Identity{
 			ID:     "gcp:" + sa.Email,
 			Type:   model.IdentityServiceAccount,
@@ -70,7 +80,7 @@ func GCPIAM(data []byte) ([]model.Identity, error) {
 		id.Privileged = id.HasAdmin()
 		out = append(out, id)
 	}
-	return out, nil
+	return out, rep, nil
 }
 
 // gcpAuditEntry is the subset of a GCP Cloud Audit Log entry idryx reads. The
@@ -130,14 +140,14 @@ func GCPAuditUsage(data []byte) (map[string]map[string]bool, error) {
 // Audit Log usage. A role is marked Used when the service account was observed
 // calling the GCP service that role governs, enabling the least-privilege
 // detector to flag never-exercised roles on GCP as it does on AWS.
-func GCPIAMWithUsage(iamData, auditData []byte) ([]model.Identity, error) {
-	ids, err := GCPIAM(iamData)
+func GCPIAMWithUsage(iamData, auditData []byte) ([]model.Identity, Report, error) {
+	ids, rep, err := GCPIAM(iamData)
 	if err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
 	usage, err := GCPAuditUsage(auditData)
 	if err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
 	for i := range ids {
 		usedSvcs := usage[ids[i].ID]
@@ -152,7 +162,7 @@ func GCPIAMWithUsage(iamData, auditData []byte) ([]model.Identity, error) {
 			}
 		}
 	}
-	return ids, nil
+	return ids, rep, nil
 }
 
 // servicesFromRole infers the GCP service prefixes a role governs. Primitive

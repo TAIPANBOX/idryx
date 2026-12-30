@@ -7,6 +7,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -250,13 +251,152 @@ func TestAFileThatReadsShortLeavesNoBaseline(t *testing.T) {
 			p := filepath.Join(filepath.Dir(e.agents), "tokenfuse-mcp.ndjson")
 			os.WriteFile(p, nil, 0o600)
 			return []string{"--load", "tokenfuse:" + p}
+		}, "calm unknown not_read:spend_firewall"},
+		"the main journal cut to nothing beside another": {func(e estate) []string {
+			p := filepath.Join(filepath.Dir(e.bus), "tokenfuse-openai.ndjson")
+			body, _ := os.ReadFile(e.bus)
+			os.WriteFile(p, body, 0o600)
+			os.WriteFile(e.bus, nil, 0o600)
+			return []string{"--load", "tokenfuse:" + p}
+		}, "calm unknown not_read:spend_firewall"},
+		"a second journal declared quiet": {func(e estate) []string {
+			p := filepath.Join(filepath.Dir(e.agents), "tokenfuse-mcp.ndjson")
+			os.WriteFile(p, nil, 0o600)
+			return []string{"--load", "tokenfuse:" + p, "--quiet", "tokenfuse-mcp.ndjson"}
 		}, "calm baseline "},
+		"a second agent inventory of nothing": {func(e estate) []string {
+			p := filepath.Join(filepath.Dir(e.agents), "empty.json")
+			os.WriteFile(p, []byte(`{"agents":[]}`), 0o600)
+			return []string{"--load", "agents:" + p}
+		}, "calm unknown not_read:registry not_read:permissions"},
+		"an agent record with no id": {func(e estate) []string {
+			body, _ := os.ReadFile(e.agents)
+			os.WriteFile(e.agents, bytes.Replace(body, []byte(`{"agents":[`), []byte(`{"agents":[{"owner":"x"},`), 1), 0o600)
+			return nil
+		}, "calm unknown not_read:registry not_read:permissions"},
+		"a Passport that does not parse": {func(e estate) []string {
+			os.WriteFile(filepath.Join(e.passports, "broken.json"), []byte(`{broken`), 0o600)
+			return nil
+		}, "calm unknown not_read:registry"},
+		"a policy that does not decode": {func(e estate) []string {
+			os.WriteFile(e.iam, []byte(brokenPolicy), 0o600)
+			return nil
+		}, "calm unknown not_read:permissions"},
+		"a policy that does not decode, with CloudTrail": {func(e estate) []string {
+			os.WriteFile(e.iam, []byte(brokenPolicy), 0o600)
+			p := filepath.Join(filepath.Dir(e.iam), "cloudtrail.json")
+			os.WriteFile(p, []byte(`{"Records":[]}`), 0o600)
+			return []string{"--cloudtrail", p}
+		}, "calm unknown not_read:permissions"},
+		"an inventory of nothing, with a Cloud Audit Log": {func(e estate) []string {
+			p, log := filepath.Join(filepath.Dir(e.iam), "gcp.json"), filepath.Join(filepath.Dir(e.iam), "audit.json")
+			os.WriteFile(p, []byte(`{}`), 0o600)
+			os.WriteFile(log, []byte(`[]`), 0o600)
+			return []string{"--load", "gcp_iam:" + p, "--gcp-audit", log}
+		}, "calm unknown not_read:permissions"},
+		"a flow from ahead": {func(e estate) []string {
+			body, _ := os.ReadFile(e.egress)
+			flow := fmt.Sprintf(`{"flows":[{"identity":"x","destination":"h","time":%q},`, riskNow.Add(2*time.Hour).Format(time.RFC3339))
+			os.WriteFile(e.egress, bytes.Replace(body, []byte(`{"flows":[`), []byte(flow), 1), 0o600)
+			return nil
+		}, "calm unknown not_read:egress"},
+		"a journal that stopped three days ago": {func(e estate) []string {
+			redate(e.bus, 72*time.Hour)
+			return nil
+		}, "calm unknown not_read:spend_firewall"},
+		"scopyx's journal and no flow log": {func(e estate) []string {
+			os.WriteFile(e.egress, nil, 0o600)
+			p := filepath.Join(filepath.Dir(e.bus), "scopyx.ndjson")
+			body, _ := os.ReadFile(e.bus)
+			os.WriteFile(p, []byte(strings.NewReplacer(`"tokenfuse"`, `"scopyx"`, "tool_call", "web_fetch").Replace(string(body))), 0o600)
+			return []string{"--source", "scopyx", "--load", "scopyx:" + p}
+		}, "calm unknown not_read:egress"},
 	} {
 		e := writeEstate(t, nil)
 		extra := c.change(e)
-		if got := calm(riskOut(t, e.args(nil, append(extra, "--format", "json")...))); got != c.want {
+		args := e.args(nil, append(extra, "--format", "json")...)
+		if name == "scopyx's journal and no flow log" {
+			i := slices.Index(args, "egress:"+e.egress)
+			args = slices.Delete(args, i-1, i+1)
+		}
+		if got := calm(riskOut(t, args)); got != c.want {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+const brokenPolicy = `{"UserDetailList":[{"UserName":"boss","Arn":"arn:aws:iam::1:user/boss","UserPolicyList":[{"PolicyName":"p","PolicyDocument":"{broken"}]}]}`
+
+// redate puts every line of a journal at one age.
+func redate(path string, ago time.Duration) {
+	body, _ := os.ReadFile(path)
+	at := riskNow.Add(-ago).Format(time.RFC3339)
+	os.WriteFile(path, regexp.MustCompile(`"ts":"[^"]*"`).ReplaceAll(body, []byte(`"ts":"`+at+`"`)), 0o600)
+}
+
+// A record dated far ahead raises nothing for as long as it is ahead, and is a
+// refused one of its journal.
+func TestARecordFromAheadRaisesNothing(t *testing.T) {
+	e := writeEstate(t, nil)
+	redate(e.bus, -365*24*time.Hour)
+	for _, row := range levels(t, riskOut(t, e.args(nil, "--format", "json"))) {
+		if strings.HasPrefix(row, "tainted ") && row != "tainted high excessive_agency:high not_read:spend_firewall" {
+			t.Errorf("%q: a taint_block a year ahead counts", row)
+		}
+	}
+	if out := string(riskOut(t, e.args(nil))); !strings.Contains(out, "tokenfuse.ndjson (tokenfuse) refused 3 record(s)") {
+		t.Errorf("the records from ahead are not counted as refused:\n%s", out)
+	}
+}
+
+// Somebody else's traffic under calm's name, as the sensor records it: calm is not
+// baseline, and a claim of nobody's name is named with no level.
+func TestAClaimInTheFlowLogTakesBaselineAwayAndIsNamed(t *testing.T) {
+	e := writeEstate(t, nil)
+	body, _ := os.ReadFile(e.egress)
+	flows := `{"flows":[`
+	for _, who := range []string{"calm", "ghost"} {
+		flows += fmt.Sprintf(`{"identity":"claimed:%s%s","destination":"api.openai.com:443","time":%q},`, td, who, riskNow.Add(-time.Hour).Format(time.RFC3339))
+	}
+	os.WriteFile(e.egress, bytes.Replace(body, []byte(`{"flows":[`), []byte(flows), 1), 0o600)
+	var r risk.Report
+	if err := json.Unmarshal(riskOut(t, e.args(nil, "--format", "json")), &r); err != nil {
+		t.Fatal(err)
+	}
+	if got := levels(t, riskOut(t, e.args(nil, "--format", "json")))[0]; got != "calm unknown claimed:claimed_agent_unattested:medium claimed:shadow_ai:medium" {
+		t.Errorf("%q, want calm unknown for the claim", got)
+	}
+	if !slices.ContainsFunc(r.NoLevel, func(s risk.Subject) bool { return s.Subject == "claimed:"+td+"ghost" }) {
+		t.Errorf("no_level = %+v, want the ghost named", r.NoLevel)
+	}
+}
+
+// The moment a level holds for is taken before anything is read, so no finding
+// made after it is past its window.
+func TestTheMomentIsTakenBeforeAnythingIsRead(t *testing.T) {
+	e := writeEstate(t, nil)
+	body, _ := os.ReadFile(e.agents)
+	os.Remove(e.agents)
+	now := func() time.Time {
+		os.WriteFile(e.agents, body, 0o600)
+		return riskNow
+	}
+	if err := writeRisk(&bytes.Buffer{}, e.args(nil), now); err != nil {
+		t.Errorf("the inventory was read before the moment was taken: %v", err)
+	}
+}
+
+func TestRiskHelpIsNoError(t *testing.T) {
+	if err := run([]string{"risk", "--help"}); err != nil {
+		t.Errorf("risk --help: %v", err)
+	}
+}
+
+func TestRiskRefusesAQuietJournalItDidNotRead(t *testing.T) {
+	e := writeEstate(t, nil)
+	err := writeRisk(&bytes.Buffer{}, e.args(nil, "--quiet", "tokenfuse-mcp.ndjson"), time.Now)
+	if err == nil || !strings.Contains(err.Error(), "--quiet") {
+		t.Errorf("a journal nothing read: %v", err)
 	}
 }
 
@@ -331,5 +471,19 @@ func TestBusLoadsOfAnEmptyAndAnUnreadFile(t *testing.T) {
 	})
 	if len(got) != 1 || got[0].Records != 3 || got[0].Refused != 1 {
 		t.Errorf("a file not read to its end = %+v", got)
+	}
+	// Whose lines a file refused is not always among those it kept.
+	at := riskNow.Add(-time.Hour)
+	got = busLoads("tokenfuse", tokenfuse.Report{Files: []tokenfuse.FileTally{
+		{File: "d/tokenfuse.ndjson", Producer: "tokenfuse", Lines: 5, Refused: 2, Ahead: 1, Sources: []string{"wardryx"}, Newest: map[string]time.Time{"wardryx": at}},
+		{File: "d/new.ndjson"},
+	}})
+	want := []risk.Load{
+		{Source: "wardryx", File: fileKey("d/tokenfuse.ndjson"), Records: 2, Refused: 3, Newest: at},
+		{Source: "tokenfuse", File: fileKey("d/tokenfuse.ndjson"), Refused: 3},
+		{Source: "tokenfuse", File: fileKey("d/new.ndjson")},
+	}
+	if !slices.EqualFunc(got, want, func(a, b risk.Load) bool { return fmt.Sprint(a) == fmt.Sprint(b) }) {
+		t.Errorf("loads = %+v\nwant %+v", got, want)
 	}
 }

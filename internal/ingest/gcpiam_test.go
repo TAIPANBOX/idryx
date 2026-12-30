@@ -21,7 +21,7 @@ func TestGCPIAM(t *testing.T) {
 	  }
 	}`)
 
-	ids, err := GCPIAM(data)
+	ids, _, err := GCPIAM(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestGCPIAMWithUsage(t *testing.T) {
 	  {"protoPayload":{"serviceName":"logging.googleapis.com","methodName":"google.logging.v2.LoggingServiceV2.ListLogEntries","authenticationInfo":{"principalEmail":"reader@proj.iam.gserviceaccount.com"}}}
 	]}`)
 
-	ids, err := GCPIAMWithUsage(iam, audit)
+	ids, _, err := GCPIAMWithUsage(iam, audit)
 	if err != nil {
 		t.Fatal(err)
 	}

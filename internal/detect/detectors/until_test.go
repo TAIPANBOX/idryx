@@ -42,3 +42,34 @@ func TestWindowedFindingsSayWhenTheyEnd(t *testing.T) {
 		}
 	}
 }
+
+// A record dated further ahead than model.MaxAhead was written by a clock that is
+// wrong, and would hold its agent for as long as it is ahead. None of the windowed
+// detectors counts it.
+func TestWindowedDetectorsDoNotCountARecordFromAhead(t *testing.T) {
+	withFixedNow(t)
+	at := fixedNow()
+	for _, c := range []struct {
+		detector interface {
+			Detect(graph.Reader) []model.Alert
+		}
+		kind model.EventType
+		n    int // events a finding needs
+	}{
+		{NewRunawayAgent(), model.EventSpendSpike, 1},
+		{NewTaintedAgent(), model.EventTaintBlock, 1},
+		{NewMCPDrift(), model.EventMCPDrift, 1},
+		{NewDataExfiltration(), model.EventDLPBlock, 3},
+	} {
+		for ahead, want := range map[time.Duration]int{model.MaxAhead: 1, model.MaxAhead + 10*time.Second: 0, 365 * 24 * time.Hour: 0} {
+			g := graph.New(nil)
+			g.AddIdentity(model.Identity{ID: "agent://acme/a", Type: model.IdentityAgent, Source: "agents"})
+			for i := range c.n {
+				g.AddEvent(model.Event{IdentityID: "agent://acme/a", Time: at.Add(ahead - time.Duration(i)*time.Second), Type: c.kind, Source: "tokenfuse"})
+			}
+			if got := len(c.detector.Detect(g)); got != want {
+				t.Errorf("%s, %v ahead: %d findings, want %d", c.kind, ahead, got, want)
+			}
+		}
+	}
+}

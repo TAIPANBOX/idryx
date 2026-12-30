@@ -21,7 +21,7 @@ func TestAzure(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := Azure(data)
+	ids, _, err := Azure(data)
 	if err != nil {
 		t.Fatal(err)
 	}

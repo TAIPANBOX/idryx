@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-636-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-654-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -633,26 +633,53 @@ make serve     # then open http://localhost:8080
 | `critical` | a critical finding, or a high finding of the class `behaviour` together with a high finding of another class |
 | `high` | the worst finding is high |
 | `elevated` | the worst finding is medium |
-| `unknown` | no reason found, and not every needed plane was read or saw this agent |
-| `baseline` | no rule fired, and every needed plane was read and saw this agent. It does not say the agent is safe |
+| `unknown` | no reason found, and not every needed plane was read or saw this agent, or a finding at medium or above stands about a claim of its name |
+| `baseline` | no rule fired on the agent or on a claim of its name, and every needed plane was read and saw this agent. It does not say the agent is safe |
 
-A level judges nothing of its own: it is made of the findings of the detectors and of what was read. Low and info findings are shown as notes. A finding about a `claimed:` subject is shown beside the agent it names and moves no level, since a claim is what a process said of itself. Every detector has a class (`behaviour`, `reach`, `binding`, `supply`) and the planes it is silent without (`internal/risk/classes.go`).
+A level judges nothing of its own: it is made of the findings of the detectors and of what was read. Low and info findings are shown as notes. Every detector has a class (`behaviour`, `reach`, `binding`, `supply`) and the planes it is silent without (`internal/risk/classes.go`).
 
-**Planes.** Five kinds of evidence:
+A finding about a `claimed:` subject never raises the level of the agent it names, since anybody could otherwise push another agent up by using its name. At medium or above it does take `baseline` away: the agent is `unknown`, with the reason `claimed:<detector>:<severity>`. A subject that has findings and no level (a claim, an MCP server, a service account) is listed at the end, in `no_level`, with detectors and severities only.
+
+**Planes.** Five kinds of evidence a level waits for:
 
 | Plane | Sources | An agent is seen by it when |
 |---|---|---|
 | `registry` | `agents`, `--passports` | an inventory or a Passport describes it |
 | `permissions` | `agents`, `aws_iam`, `gcp_iam`, `azure` | one of them describes it |
-| `spend_firewall` | the `tokenfuse` journals | an event of TokenFuse names it, not older than 30 days |
-| `egress` | `egress` (also what `ebpf-capture` writes), the `scopyx` journal | a flow or a fetch of its own, not older than 30 days |
+| `spend_firewall` | the `tokenfuse` journals, one of a gateway among them | an event of TokenFuse names it, not older than 30 days |
+| `egress` | `egress` (also what `ebpf-capture` writes), with the `scopyx` journal beside it | a flow of its own, not older than 30 days |
 | `mcp` | `mcp` | the plane has no word on single agents |
 
-A plane is `read` only when a source of it was loaded and every one that was loaded is fresh, gave at least one record and refused none. So an empty export, a file of another kind, a torn line in a journal or a second source that has gone quiet makes it `not_read`, and a load older than 48 hours makes it `stale`. Where the level is `elevated` or higher and a plane is missing, the level is a lower bound and says `at_least`. The sign-in logs (`okta`, `entra`, `cloudtrail`) are read by the detectors and no agent level waits for them.
+`sign_in` (`okta`, `entra`, `cloudtrail`) is printed as a sixth row with its own state, `not_waited_for` when none was loaded, and no level waits for it. An agent the sensor never saw while its egress was recorded (`unrouted_egress` at info) counts as not observed in `egress`.
 
-**Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them.
+**When a plane is read.** A source of it was loaded, and every FILE that was loaded for it
 
-**Over `--db`**, `idryx load` records what each file gave and whom each inventory described, and the latest load of a file speaks for it. A file is known by its absolute path. A database filled by an earlier release has no such record, so load every source again. A source you stopped loading stays `stale` and keeps its plane from being read; `DELETE FROM coverage_loads WHERE source = 'azure';` takes it out. In files mode a file is as fresh as the run, so how old an export is stays yours to keep.
+- gave at least one record and refused none (records dated more than an hour ahead of this clock count as refused, and no detector with a window counts them);
+- was loaded in the last 48 hours, which is about `--db`: in files mode a file is as fresh as the run;
+- for a journal, holds a record from the last 48 hours. The output prints how old the newest one is.
+
+Anything else makes the plane `not_read` or `stale`, with the file named. Where the level is `elevated` or higher and a plane is missing, the level is a lower bound and says `at_least`.
+
+**Which journals.** A plane prints the journals it was read from, since one source can be several streams. A detector whose own journal was not among them is named under a plane that is read: `mcp_drift` needs `tokenfuse-mcp.ndjson`, `runaway_agent` needs `tokenfuse-cloud.ndjson` and `unrouted_egress` needs the `scopyx` journal. Neither of the first two alone, nor the `scopyx` journal alone, makes its plane read.
+
+**A journal known to be quiet.** `--quiet tokenfuse-mcp.ndjson` says that this journal may be empty or hold nothing new. It takes the file name, prints the file as declared quiet, still counts what the file refused, and needs another journal of the plane that is sound.
+
+**Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`; `all` for the five) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them with the detectors that could not answer.
+A plane that is read and has nothing to say is not told from one that broke, so an estate with no MCP server declares `mcp` out: its valid and empty inventory is `not_read`.
+The network sensor names a process and not an agent (`claimed:`), so an estate whose only flows are the sensor's declares `egress` out, or loads a flow log that carries agent ids.
+
+**What an inventory has to carry.** An AWS export with no `Policies` section gives the names of the managed policies and not their actions, and it is read as a whole one: export with `get-account-authorization-details`. An inventory record with no id, or with a policy that does not decode, is refused and counted, and stderr says how many.
+
+**Over `--db`**, `idryx load` records what each file gave and whom each inventory described. A file is known by its absolute path.
+
+- A load marks its file as not read before it writes anything and records what it gave after the data is in. So a load that ends half way leaves the plane `not_read` until the file is loaded again.
+- The latest load of an inventory is that inventory: it replaces every other file of its source, so a dated export does not leave yesterday's to vouch for an agent it no longer lists. An estate with two AWS accounts gives one file for both.
+- A journal replaces a file of the same name in another directory if that one was read whole. A journal of another name is another stream and stays beside it.
+- A stream you stopped loading stays `stale` and keeps its plane from being read. So does a short one you replaced. `DELETE FROM coverage_loads WHERE file = '/var/log/idryx/tokenfuse-openai.ndjson';` takes it out.
+- A database filled by an earlier release has no such record, so load every source again. Events stored before idryx kept the source of an event have none, and one of type `egress` among them is taken for the flow log's; they leave the evidence once they are 30 days old.
+- One database is one environment: a level goes by everything the database holds.
+
+**Reading the reasons.** Each has the time its finding ends (`until`), or stands until the record changes. A severity can fall before that: a detector that grades by how many events are in its window grades lower as they leave it. An agent known by two ids is two rows, since nothing in the graph says they are one; give it one id in the sources.
 
 ### Running detect on an interval
 

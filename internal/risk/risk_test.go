@@ -23,10 +23,15 @@ func seen(id string) (*model.Identity, []Load) {
 	}}
 	return i, []Load{
 		{Source: "agents", File: "agents.json", Records: 1, Identities: []string{id}},
-		{Source: "tokenfuse", File: "tokenfuse.ndjson", Records: 1},
-		{Source: "egress", File: "egress.json", Records: 1},
+		{Source: "tokenfuse", File: "/data/tokenfuse.ndjson", Records: 1, Newest: t0.Add(-time.Hour)},
+		{Source: "egress", File: "/data/egress.json", Records: 1, Newest: t0.Add(-time.Hour)},
 		{Source: "mcp", File: "mcp.json", Records: 1, Identities: []string{"mcp:x@y"}},
 	}
+}
+
+// journal is a sound one, with a record an hour old.
+func journal(source, file string) Load {
+	return Load{Source: source, File: file, Records: 1, Newest: t0.Add(-time.Hour)}
 }
 
 func alert(detector string, sev model.Severity) model.Alert {
@@ -110,6 +115,50 @@ func TestAPlaneLessThanReadIsUnknownNeverBaseline(t *testing.T) {
 		"a second source of a plane gave no record": {func(_ *model.Identity, l []Load) []Load {
 			return append(l, Load{Source: "scopyx", File: "scopyx.ndjson"})
 		}, []Plane{Egress}, nil},
+		"a journal of refusals and no flow": {func(i *model.Identity, l []Load) []Load {
+			i.Events[1] = model.Event{IdentityID: i.ID, Time: t0.Add(-time.Hour), Type: model.EventWebFetch, Source: "scopyx"}
+			l[2] = journal("scopyx", "scopyx.ndjson")
+			return l
+		}, []Plane{Egress}, nil},
+		"a fetch is not a flow": {func(i *model.Identity, l []Load) []Load {
+			i.Events[1] = model.Event{IdentityID: i.ID, Time: t0.Add(-time.Hour), Type: model.EventWebFetch, Source: "scopyx"}
+			return append(l, journal("scopyx", "scopyx.ndjson"))
+		}, nil, []Plane{Egress}},
+		"the broker's journal and not the gateway's": {func(_ *model.Identity, l []Load) []Load {
+			l[1] = journal("tokenfuse", "tokenfuse-mcp.ndjson")
+			return l
+		}, []Plane{SpendFirewall}, nil},
+		"the control plane's journal and not the gateway's": {func(_ *model.Identity, l []Load) []Load {
+			l[1] = journal("tokenfuse", "tokenfuse-cloud.ndjson")
+			return l
+		}, []Plane{SpendFirewall}, nil},
+		"an empty file beside a full one": {func(_ *model.Identity, l []Load) []Load {
+			return append(l, Load{Source: "tokenfuse", File: "tokenfuse-openai.ndjson"})
+		}, []Plane{SpendFirewall}, nil},
+		"an empty inventory beside a full one": {func(_ *model.Identity, l []Load) []Load {
+			return append(l, Load{Source: "agents", File: "empty.json"})
+		}, []Plane{Registry, Permissions}, nil},
+		"an old file beside a fresh one": {func(_ *model.Identity, l []Load) []Load {
+			old := journal("tokenfuse", "tokenfuse-openai.ndjson")
+			old.Age = StaleAfter + time.Second
+			return append(l, old)
+		}, []Plane{SpendFirewall}, nil},
+		"a load stamped ahead of the clock": {func(_ *model.Identity, l []Load) []Load {
+			l[1].Age = -time.Second
+			return l
+		}, []Plane{SpendFirewall}, nil},
+		"the newest record is old": {func(_ *model.Identity, l []Load) []Load {
+			l[1].Newest = t0.Add(-StaleAfter - time.Second)
+			return l
+		}, []Plane{SpendFirewall}, nil},
+		"nothing says how old the records are": {func(_ *model.Identity, l []Load) []Load {
+			l[2].Newest = time.Time{}
+			return l
+		}, []Plane{Egress}, nil},
+		"its spend events are an hour and a second ahead": {func(i *model.Identity, l []Load) []Load {
+			i.Events[0].Time = t0.Add(time.Hour + time.Second)
+			return l
+		}, nil, []Plane{SpendFirewall}},
 		"the journal holds nothing of this agent": {func(i *model.Identity, l []Load) []Load {
 			i.Events = i.Events[1:]
 			return l
@@ -142,15 +191,55 @@ func TestAPlaneLessThanReadIsUnknownNeverBaseline(t *testing.T) {
 	}
 }
 
-func TestSeveralFilesOfOneSourceAreOneRead(t *testing.T) {
+func TestAJournalDeclaredQuietMayBeEmptyOrOld(t *testing.T) {
+	old := journal("tokenfuse", "/data/tokenfuse-mcp.ndjson")
+	old.Newest = t0.Add(-100 * time.Hour)
+	for name, second := range map[string]Load{"empty": {Source: "tokenfuse", File: "/data/tokenfuse-mcp.ndjson"}, "old": old} {
+		i, loads := seen(who)
+		loads = append(loads, second)
+		in := Input{Identities: []*model.Identity{i}, Loads: loads, At: t0}
+		r := Assess(in)
+		if r.Agents[0].Level != Unknown || !strings.Contains(strings.Join(r.Planes[2].Why, ";"), "tokenfuse-mcp.ndjson") {
+			t.Errorf("%s: %s, why %q; want unknown and the file named", name, r.Agents[0].Level, r.Planes[2].Why)
+		}
+		var err error
+		if in.Quiet, err = ParseQuiet(" tokenfuse-mcp.ndjson ,", loads); err != nil {
+			t.Fatal(err)
+		}
+		if r = Assess(in); r.Agents[0].Level != Baseline {
+			t.Errorf("%s: %+v, want baseline: the journal is declared quiet", name, r.Planes[2])
+		}
+		var b bytes.Buffer
+		Human(&b, r)
+		if len(r.Planes[2].Streams) != 2 || !r.Planes[2].Streams[0].Quiet || !strings.Contains(b.String(), "tokenfuse-mcp.ndjson (declared quiet, ") {
+			t.Errorf("%s: the quiet journal is not named: %+v\n%s", name, r.Planes[2].Streams, b.String())
+		}
+		// Refused lines are no quiet, and a load of days ago says nothing.
+		for what, change := range map[string]func(*Load){"refused": func(l *Load) { l.Refused = 1 }, "stale": func(l *Load) { l.Age = 72 * time.Hour }} {
+			in.Loads = slices.Clone(loads)
+			change(&in.Loads[4])
+			if row := Assess(in).Agents[0]; row.Level != Unknown {
+				t.Errorf("%s, %s: %s, want unknown", name, what, row.Level)
+			}
+		}
+	}
+
+	// It excuses one journal beside another, and never the last one.
 	i, loads := seen(who)
-	// A quiet file beside a busy one, and a file nobody loaded for a week
-	// beside a fresh one, take nothing from the source.
-	loads = append(loads,
-		Load{Source: "tokenfuse", File: "tokenfuse-cloud.ndjson"},
-		Load{Source: "tokenfuse", File: "old.ndjson", Age: 240 * time.Hour, Records: 2})
-	if row := assess(t, []*model.Identity{i}, loads); row.Level != Baseline {
-		t.Errorf("row = %+v, want baseline", row)
+	loads[1].Records, loads[1].Newest = 0, time.Time{}
+	in := Input{Identities: []*model.Identity{i}, Loads: loads, At: t0, Quiet: []string{"tokenfuse.ndjson"}}
+	if row := Assess(in).Agents[0]; row.Level != Unknown {
+		t.Errorf("the only journal is quiet: %s, want unknown", row.Level)
+	}
+	// An inventory is not a journal, and a name nothing was read under is a
+	// journal that is missing.
+	for _, bad := range []string{"agents.json", "tokenfuse-mpc.ndjson", ","} {
+		if _, err := ParseQuiet(bad, loads); err == nil {
+			t.Errorf("ParseQuiet(%q): want an error", bad)
+		}
+	}
+	if q, err := ParseQuiet("", loads); err != nil || q != nil {
+		t.Errorf("ParseQuiet of nothing = %v, %v", q, err)
 	}
 }
 
@@ -273,17 +362,125 @@ func TestADeclaredOutPlaneIsPrintedAndDoesNotMakeUnknown(t *testing.T) {
 	}
 }
 
-func TestAClaimedSubjectHasNoLevelAndMovesNone(t *testing.T) {
-	i, loads := seen(who)
+func about(subject, detector string, sev model.Severity) model.Alert {
+	a := alert(detector, sev)
+	a.IdentityID = subject
+	return a
+}
+
+func TestAClaimedSubjectHasNoLevelAndRaisesNone(t *testing.T) {
 	claim := &model.Identity{ID: "claimed:" + who, Type: model.IdentityAgent}
-	a := alert("claimed_agent_drift", model.SeverityHigh)
-	a.IdentityID = claim.ID
-	r := Assess(Input{Identities: []*model.Identity{i, claim}, Loads: loads, Alerts: []model.Alert{a}, At: t0})
-	if len(r.Agents) != 1 || r.Agents[0].Level != Baseline {
-		t.Fatalf("agents = %+v, want the established one alone, at baseline", r.Agents)
+	for _, c := range []struct {
+		own  []model.Alert
+		want Level
+	}{
+		{[]model.Alert{alert("shadow_ai", model.SeverityMedium)}, Elevated},
+		{[]model.Alert{alert("tainted_agent", model.SeverityHigh)}, High},
+	} {
+		i, loads := seen(who)
+		alerts := append(c.own, about(claim.ID, "claimed_agent_unknown", model.SeverityCritical))
+		r := Assess(Input{Identities: []*model.Identity{i, claim}, Loads: loads, Alerts: alerts, At: t0})
+		if len(r.Agents) != 1 {
+			t.Fatalf("agents = %+v, want the established one alone", r.Agents)
+		}
+		row := r.Agents[0]
+		if row.Level != c.want || row.AtLeast || !slices.Equal(reasons(row.Reasons), reasons([]Reason{{Detector: c.own[0].Detector, Severity: c.own[0].Severity.String()}})) {
+			t.Errorf("%s at_least=%v %v, want %s on its own finding alone", row.Level, row.AtLeast, reasons(row.Reasons), c.want)
+		}
+		if got := reasons(row.Claimed); !slices.Equal(got, []string{"claimed_agent_unknown:critical"}) {
+			t.Errorf("claimed = %v, want the finding about the claim shown", got)
+		}
 	}
-	if got := reasons(r.Agents[0].Claimed); !slices.Equal(got, []string{"claimed_agent_drift:high"}) {
-		t.Errorf("claimed = %v, want the finding about the claim shown", got)
+}
+
+// Somebody using the agent's name in a way a detector reports is not "no rule
+// fired": the row is unknown, with the finding about the claim as its reason.
+func TestAFindingAboutAClaimTakesBaselineAway(t *testing.T) {
+	claimed := "claimed:" + who
+	for _, c := range []struct {
+		alerts  []model.Alert
+		unread  bool
+		want    Level
+		reasons []string
+	}{
+		{[]model.Alert{about(claimed, "unrouted_egress", model.SeverityHigh), about(claimed, "shadow_ai", model.SeverityMedium)}, false, Unknown,
+			[]string{"claimed:unrouted_egress:high", "claimed:shadow_ai:medium"}},
+		{[]model.Alert{about(claimed, "claimed_agent_unattested", model.SeverityMedium)}, true, Unknown, []string{"claimed:claimed_agent_unattested:medium"}},
+		{[]model.Alert{about(claimed, "unrouted_egress", model.SeverityInfo), about(claimed, "beaconing", model.SeverityLow)}, false, Baseline, nil},
+		{[]model.Alert{about("claimed:agent://acme.example/other", "unrouted_egress", model.SeverityHigh)}, false, Baseline, nil},
+	} {
+		i, loads := seen(who)
+		if c.unread {
+			loads = loads[:3]
+		}
+		row := assess(t, []*model.Identity{i}, loads, c.alerts...)
+		if row.Level != c.want || row.AtLeast || !slices.Equal(reasons(row.Reasons), c.reasons) {
+			t.Errorf("%v: %s at_least=%v %v, want %s %v", c.alerts, row.Level, row.AtLeast, reasons(row.Reasons), c.want, c.reasons)
+		}
+	}
+}
+
+// A subject with findings and no row is named, with detectors and severities.
+func TestASubjectWithFindingsAndNoLevelIsNamed(t *testing.T) {
+	i, loads := seen(who)
+	r := Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0, Alerts: []model.Alert{
+		alert("beaconing", model.SeverityLow),
+		about("claimed:"+who, "shadow_ai", model.SeverityMedium),
+		about("z\nBASELINE", "shadow_ai", model.SeverityMedium), about("z\nBASELINE", "shadow_ai", model.SeverityMedium),
+		about("claimed:agent://acme.example/ghost", "shadow_ai", model.SeverityMedium),
+		about("claimed:agent://acme.example/ghost", "claimed_agent_unknown", model.SeverityCritical),
+		about("mcp:x@y", "shadow_mcp", model.SeverityInfo),
+	}})
+	want := []Subject{
+		{"claimed:agent://acme.example/ghost", []Finding{{"claimed_agent_unknown", "critical"}, {"shadow_ai", "medium"}}},
+		{"z\nBASELINE", []Finding{{"shadow_ai", "medium"}}},
+		{"mcp:x@y", []Finding{{"shadow_mcp", "info"}}},
+	}
+	if !slices.EqualFunc(r.NoLevel, want, func(a, b Subject) bool { return a.Subject == b.Subject && slices.Equal(a.Findings, b.Findings) }) {
+		t.Errorf("no_level = %+v, want %+v", r.NoLevel, want)
+	}
+	var b bytes.Buffer
+	Human(&b, r)
+	section := "\nsubjects with findings and no level\n" +
+		"  claimed:agent://acme.example/ghost  claimed_agent_unknown:critical, shadow_ai:medium\n" +
+		"  \"z\\nBASELINE\"  shadow_ai:medium\n  mcp:x@y  shadow_mcp:info\n"
+	if !strings.HasSuffix(b.String(), section) {
+		t.Errorf("the human output does not end with\n%s\nit is\n%s", section, b.String())
+	}
+	if r = Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0}); r.NoLevel == nil || len(r.NoLevel) != 0 {
+		t.Errorf("no_level = %#v with no finding, want an empty list", r.NoLevel)
+	}
+}
+
+// A finding that its detector could not judge the agent is a gap in its planes.
+func TestAFindingOfAGapIsNotObserved(t *testing.T) {
+	gap := alert("unrouted_egress", model.SeverityInfo)
+	gap.Gap = true
+	i, loads := seen(who)
+	in := Input{Identities: []*model.Identity{i}, Loads: loads, Alerts: []model.Alert{gap}, At: t0}
+	if row := Assess(in).Agents[0]; row.Level != Unknown || !slices.Equal(row.NotObserved, []Plane{Egress}) || len(row.Notes) != 1 {
+		t.Errorf("row = %+v, want unknown, egress not observed, and the note", row)
+	}
+	in.Alerts = append(in.Alerts, alert("tainted_agent", model.SeverityHigh))
+	if row := Assess(in).Agents[0]; row.Level != High || !row.AtLeast {
+		t.Errorf("row = %+v, want high, at least", row)
+	}
+	in.Alerts, in.DeclaredOut = in.Alerts[:1], []Plane{Egress}
+	if row := Assess(in).Agents[0]; row.Level != Baseline {
+		t.Errorf("row = %+v, want baseline: the plane is declared out", row)
+	}
+	in.DeclaredOut, in.Loads = nil, append(slices.Clone(loads[:2]), loads[3])
+	if row := Assess(in).Agents[0]; !slices.Equal(row.NotRead, []Plane{Egress}) || len(row.NotObserved) != 0 {
+		t.Errorf("row = %+v, want egress not read, and said once", row)
+	}
+}
+
+// A detector the table does not know has no class to count in the compound rule.
+func TestADetectorWithNoClassIsUnclassified(t *testing.T) {
+	i, loads := seen(who)
+	row := assess(t, []*model.Identity{i}, loads, alert("tainted_agent", model.SeverityHigh), alert("brand_new", model.SeverityHigh))
+	if row.Level != High || row.Reasons[0].Class != "unclassified" {
+		t.Errorf("row = %+v, want high with brand_new unclassified", row)
 	}
 }
 
@@ -353,19 +550,183 @@ func TestALevelNeverStandsWithoutItsReason(t *testing.T) {
 	}
 }
 
+// The lists are typed by hand, so that a detector put on another plane, or a
+// plane nothing waits for, is a difference here.
 func TestEveryPlaneNamesTheDetectorsThatCouldNotAnswer(t *testing.T) {
-	r := Assess(Input{At: t0})
-	got := map[Plane][]string{}
-	for _, p := range r.Planes {
-		if p.State != NotRead {
-			t.Errorf("%s = %s with nothing loaded", p.Plane, p.State)
+	want := map[Plane]string{
+		Registry:      "attestation_missing bom_incomplete claimed_agent_drift claimed_agent_unattested claimed_agent_unknown undeclared_llm",
+		Permissions:   "excessive_agency least_privilege orphaned_nhi over_privileged_nhi privilege_escalation stale_nhi",
+		SpendFirewall: "data_exfiltration mcp_drift runaway_agent tainted_agent",
+		Egress:        "beaconing claimed_agent_drift claimed_agent_unattested claimed_agent_unknown shadow_ai undeclared_llm unmanaged_egress unrouted_egress",
+		MCP:           "agent_shadow_tool shadow_mcp",
+		SignIn:        "behavior_anomaly impossible_travel mfa_fatigue new_device shared_credential",
+	}
+	order := []Plane{Registry, Permissions, SpendFirewall, Egress, MCP, SignIn}
+	for _, out := range [][]Plane{nil, order[:5]} {
+		var got []Plane
+		var human bytes.Buffer
+		r := Assess(Input{At: t0, DeclaredOut: out})
+		Human(&human, r)
+		for _, p := range r.Planes {
+			got = append(got, p.Plane)
+			state := NotRead
+			if out != nil {
+				state = Declared
+			}
+			if p.Plane == SignIn {
+				state = NotWaited
+			}
+			if p.State != state {
+				t.Errorf("%s = %s with nothing loaded, want %s", p.Plane, p.State, state)
+			}
+			if silent := strings.Join(p.Silent, " "); silent != want[p.Plane] {
+				t.Errorf("silent without %s:\n%s\nwant\n%s", p.Plane, silent, want[p.Plane])
+			}
+			if line := "could not answer in full: " + strings.Join(p.Silent, ", ") + "\n"; !strings.Contains(human.String(), line) {
+				t.Errorf("%s (%s): the human output has no line %q", p.Plane, p.State, line)
+			}
 		}
-		got[p.Plane] = p.Silent
+		if !slices.Equal(got, order) {
+			t.Errorf("planes = %v, want %v", got, order)
+		}
 	}
-	if !slices.Equal(got[SpendFirewall], []string{"data_exfiltration", "mcp_drift", "runaway_agent", "tainted_agent"}) {
-		t.Errorf("silent without the spend firewall = %v", got[SpendFirewall])
+}
+
+// Every plane a detector stands on is one a level waits for, or is on this list
+// of those it does not, and each has a source that can give it.
+func TestEveryPlaneOfADetectorIsWaitedForOrListed(t *testing.T) {
+	notWaited := []Plane{"sign_in"}
+	if !slices.Equal(unwaited, notWaited) {
+		t.Errorf("unwaited = %v, want %v", unwaited, notWaited)
 	}
-	if !slices.Equal(got[MCP], []string{"agent_shadow_tool", "shadow_mcp"}) {
-		t.Errorf("silent without mcp = %v", got[MCP])
+	for name, d := range Detectors {
+		for _, p := range d.Planes {
+			if !slices.Contains(required, p) && !slices.Contains(notWaited, p) {
+				t.Errorf("%s stands on %s, which no level waits for and no list names", name, p)
+			}
+		}
+	}
+	for _, p := range slices.Concat(required, unwaited) {
+		if len(planeSources[p]) == 0 {
+			t.Errorf("%s has no source, so nothing can read it", p)
+		}
+	}
+}
+
+// A plane can be read and a detector still have had nothing to read: its events
+// come in a journal of their own.
+func TestADetectorWhoseJournalWasNotReadIsNamedOnAReadPlane(t *testing.T) {
+	i, loads := seen(who)
+	silent := func(l []Load) [2]string {
+		r := Assess(Input{Identities: []*model.Identity{i}, Loads: l, At: t0})
+		if r.Agents[0].Level != Baseline || r.Planes[2].State != Read || r.Planes[3].State != Read {
+			t.Errorf("%s with %+v, want baseline and both planes read", r.Agents[0].Level, r.Planes)
+		}
+		return [2]string{strings.Join(r.Planes[2].Silent, " "), strings.Join(r.Planes[3].Silent, " ")}
+	}
+	if got := silent(loads); got != [2]string{"mcp_drift runaway_agent", "unrouted_egress"} {
+		t.Errorf("silent = %q on the gateway's journal and the flow log alone", got)
+	}
+	loads = append(loads, journal("tokenfuse", "/data/tokenfuse-mcp.ndjson"), journal("scopyx", "/data/scopyx.ndjson"))
+	if got := silent(loads); got != [2]string{"runaway_agent", ""} {
+		t.Errorf("silent = %q with the broker's and scopyx's", got)
+	}
+	loads = append(loads, journal("tokenfuse", "/data/tokenfuse-cloud.ndjson"))
+	if got := silent(loads); got != [2]string{"", ""} {
+		t.Errorf("silent = %q with every journal", got)
+	}
+}
+
+func TestSignInIsReadOnItsOwnAndMovesNoLevel(t *testing.T) {
+	i, loads := seen(who)
+	loads = append(loads, journal("okta", "okta.json"))
+	r := Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0})
+	if p := r.Planes[5]; p.State != Read || len(p.Silent) != 0 || r.Agents[0].Level != Baseline {
+		t.Errorf("sign_in = %+v, level %s; want read, and baseline", p, r.Agents[0].Level)
+	}
+	loads[4].Refused = 1
+	r = Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0})
+	if p := r.Planes[5]; p.State != NotWaited || !slices.Equal(p.Why, []string{"okta.json (okta) refused 1 record(s)"}) || r.Agents[0].Level != Baseline {
+		t.Errorf("sign_in = %+v, level %s; want not waited for with its reason, and baseline", p, r.Agents[0].Level)
+	}
+}
+
+// An hour ahead is a clock that is a little off, and still shows the agent.
+func TestAnEventAnHourAheadStillShowsItsAgent(t *testing.T) {
+	i, loads := seen(who)
+	i.Events[0].Time = t0.Add(time.Hour)
+	if row := assess(t, []*model.Identity{i}, loads); row.Level != Baseline {
+		t.Errorf("row = %+v, want baseline", row)
+	}
+}
+
+func TestPlanesAllIsEveryPlane(t *testing.T) {
+	if out, err := ParsePlanes(" all "); err != nil || out != nil {
+		t.Errorf("ParsePlanes(all) = %v, %v, want every plane counted", out, err)
+	}
+	if _, err := ParsePlanes("all,mcp"); err == nil {
+		t.Error("ParsePlanes(all,mcp): want an error")
+	}
+}
+
+// The whole of the human output, once.
+func TestHumanOutput(t *testing.T) {
+	i, loads := seen("agent:bad\x1b[2J\nname")
+	i.Attestation = "oidc\nCRITICAL  agent:fake"
+	spaced := &model.Identity{ID: "agent:sp  BASELINE  agent:x", Type: model.IdentityAgent}
+	empty := &model.Identity{ID: "", Type: model.IdentityAgent}
+	loads[0].Age = 72 * time.Hour
+	loads[1].Newest = t0.Add(-90 * time.Minute)
+	first, second := about(i.ID, "tainted_agent", model.SeverityHigh), about(i.ID, "excessive_agency", model.SeverityHigh)
+	first.Until = t0.Add(time.Hour)
+	r := Assess(Input{Identities: []*model.Identity{i, spaced, empty}, Loads: loads, DeclaredOut: []Plane{MCP}, At: t0, Alerts: []model.Alert{
+		first, second, second, about(i.ID, "beaconing", model.SeverityLow), about("claimed:"+i.ID, "shadow_ai", model.SeverityMedium),
+		about("claimed:"+spaced.ID, "shadow_ai", model.SeverityMedium),
+	}})
+	var b bytes.Buffer
+	Human(&b, r)
+	want := `idryx risk: 3 agent(s), computed 2026-06-15T12:00:00Z
+
+evidence
+  registry        stale (agents.json (agents) was last read over 48 hours ago)
+    could not answer in full: attestation_missing, bom_incomplete, claimed_agent_drift, claimed_agent_unattested, claimed_agent_unknown, undeclared_llm
+  permissions     stale (agents.json (agents) was last read over 48 hours ago)
+    could not answer in full: excessive_agency, least_privilege, orphaned_nhi, over_privileged_nhi, privilege_escalation, stale_nhi
+  spend_firewall  read
+    from: tokenfuse.ndjson (newest record 1h30m ago)
+    could not answer in full: mcp_drift, runaway_agent
+  egress          read
+    from: egress.json (newest record 1h ago)
+    could not answer in full: unrouted_egress
+  mcp             declared_out
+    could not answer in full: agent_shadow_tool, shadow_mcp
+  sign_in         not_waited_for (no source of it was loaded)
+    could not answer in full: behavior_anomaly, impossible_travel, mfa_fatigue, new_device, shared_credential
+
+CRITICAL (at least)  "agent:bad\x1b[2J\nname"
+  excessive_agency         high     reach     until record  x2
+  tainted_agent            high     behaviour until 2026-06-15T13:00:00Z
+  compound: tainted_agent + excessive_agency
+  note: beaconing                low      behaviour until record
+  about a claim of this name: shadow_ai                medium   behaviour until record
+  not read: registry, permissions
+  declared out: mcp
+  context: blast radius 0, delegation depth 0, attestation "oidc\nCRITICAL  agent:fake", privileged false
+
+UNKNOWN  ""
+  not read: registry, permissions
+  not observed: spend_firewall, egress
+  declared out: mcp
+  context: blast radius 0, delegation depth 0, attestation none, privileged false
+
+UNKNOWN  "agent:sp  BASELINE  agent:x"
+  claimed:shadow_ai        medium   behaviour until record
+  not read: registry, permissions
+  not observed: spend_firewall, egress
+  declared out: mcp
+  context: blast radius 0, delegation depth 0, attestation none, privileged false
+`
+	if b.String() != want {
+		t.Errorf("human output:\n%s\nwant:\n%s", b.String(), want)
 	}
 }

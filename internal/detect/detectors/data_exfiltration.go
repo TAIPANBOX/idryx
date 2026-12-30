@@ -48,7 +48,7 @@ func (d *DataExfiltration) Detect(g graph.Reader) []model.Alert {
 			if e.Type != model.EventDLPBlock {
 				continue
 			}
-			if now().Sub(e.Time) > dlpBlockWindow {
+			if !within(dlpBlockWindow, e.Time) {
 				continue
 			}
 			counted = append(counted, e.Time)

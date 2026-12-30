@@ -5,7 +5,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -26,7 +28,11 @@ const riskPlanesEnv = "IDRYX_RISK_PLANES"
 
 // coverage collects what a run read, file by file. A nil one collects nothing,
 // which is what every command but risk asks for.
-type coverage struct{ loads []risk.Load }
+type coverage struct {
+	loads []risk.Load
+	// at is the run's own moment, which a record is found to be ahead of.
+	at time.Time
+}
 
 func (c *coverage) add(loads ...risk.Load) {
 	if c != nil {
@@ -53,23 +59,45 @@ func described(source, path string, ids []model.Identity, refused int) risk.Load
 	return l
 }
 
+// journal is the load of an event log. A record dated further ahead than
+// model.MaxAhead counts as refused: no detector with a window counts it, and it
+// says nothing of how new the log is.
+func journal(source, path string, events []model.Event, refused int, at time.Time) risk.Load {
+	l := risk.Load{Source: source, File: fileKey(path), Records: len(events), Refused: refused}
+	ahead := 0
+	for _, e := range events {
+		if e.Time.After(at.Add(model.MaxAhead)) {
+			ahead++
+		} else if e.Time.After(l.Newest) {
+			l.Newest = e.Time
+		}
+	}
+	l.Records, l.Refused = l.Records-ahead, l.Refused+ahead
+	if ahead > 0 {
+		fmt.Fprintf(os.Stderr, "idryx: %s %s: %d record(s) dated more than %v ahead of this clock, which no detector with a window counts\n", source, path, ahead, model.MaxAhead)
+	}
+	return l
+}
+
 // busLoads is what a load of the agent-event bus read, for each source and file.
 // Files mode and `idryx load` both go by it, so a plane reads the same in both.
 //
 // An empty journal is a load of no record. A file that was not read to its end
 // lost records nobody can count, and counts as one refused. Where nothing says
-// whose file it was, the source the operator named stands for it.
+// whose file it was, the source the operator named stands for it. A producer whose
+// own file kept none of its lines gave no record of it, whoever else's it kept.
 func busLoads(named string, rep tokenfuse.Report) []risk.Load {
 	var out []risk.Load
 	producer := map[string]string{}
 	for _, f := range rep.Files {
 		producer[f.File] = f.Producer
 		name := fileKey(f.File)
+		refused := f.Refused + f.Ahead
 		for _, source := range f.Sources {
-			out = append(out, risk.Load{Source: source, File: name, Records: f.Lines - f.Refused, Refused: f.Refused})
+			out = append(out, risk.Load{Source: source, File: name, Records: f.Lines - refused, Refused: refused, Newest: f.Newest[source]})
 		}
-		if len(f.Sources) == 0 && f.Producer != "" {
-			out = append(out, risk.Load{Source: f.Producer, File: name, Refused: f.Refused})
+		if silent := cmp.Or(f.Producer, named); !slices.Contains(f.Sources, silent) && (f.Producer != "" || len(f.Sources) == 0) {
+			out = append(out, risk.Load{Source: silent, File: name, Refused: refused})
 		}
 	}
 	for _, file := range rep.Incomplete {
@@ -100,6 +128,9 @@ func oneForEachFile(loads []risk.Load) []risk.Load {
 		out[i].Records += l.Records
 		out[i].Refused += l.Refused
 		out[i].Identities = append(out[i].Identities, l.Identities...)
+		if l.Newest.After(out[i].Newest) {
+			out[i].Newest = l.Newest
+		}
 	}
 	return out
 }
@@ -115,8 +146,9 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 		ctPath     = fs.String("cloudtrail", "", "CloudTrail log to enrich aws_iam permission usage (with --source aws_iam or --load aws_iam:<path>; an error when the run reads neither)")
 		auditPath  = fs.String("gcp-audit", "", "Cloud Audit Log to enrich gcp_iam permission usage (with --source gcp_iam or --load gcp_iam:<path>; an error when the run reads neither)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
-		planes     = fs.String("planes", "", "comma-separated planes that count: registry,permissions,spend_firewall,egress,mcp; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)")
+		planes     = fs.String("planes", "", "comma-separated planes that count: registry,permissions,spend_firewall,egress,mcp, or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)")
 	)
+	quiet := fs.String("quiet", "", "comma-separated file names of journals known to be quiet: such a journal may be empty or hold nothing new, beside another of its source (e.g. tokenfuse-mcp.ndjson)")
 	var loads loadList
 	fs.Var(&loads, "load", "source:path to stitch into one graph; repeatable (e.g. --load agents:a.json --load mcp:m.json)")
 	db := fs.String("db", "", "Postgres DSN to read the graph from instead of a file")
@@ -124,7 +156,9 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 		fmt.Fprintf(os.Stderr, "usage: idryx risk [flags] <log.json>\n\nflags:\n")
 		fs.PrintDefaults()
 	}
-	if err := fs.Parse(args); err != nil {
+	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
+		return nil
+	} else if err != nil {
 		return err
 	}
 	path, err := inputArg(fs, *db, loads)
@@ -143,20 +177,24 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 		return fmt.Errorf("%s: %w", from, err)
 	}
 
-	read := &coverage{}
+	// Taken before anything is read, so a finding the detectors still make is
+	// never past its window here.
+	read := &coverage{at: now()}
 	g, err := buildGraphCovering(context.Background(), read, *source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
 	if err != nil {
 		return err
 	}
-	// Taken before the detectors run, so a finding they still make is never past
-	// its window here.
-	at := now()
+	journals, err := risk.ParseQuiet(*quiet, read.loads)
+	if err != nil {
+		return fmt.Errorf("--quiet: %w", err)
+	}
 	report := risk.Assess(risk.Input{
 		Identities:  g.Identities(),
 		Alerts:      runDetectors(g),
 		Loads:       slices.Clone(read.loads),
 		DeclaredOut: out,
-		At:          at,
+		Quiet:       journals,
+		At:          read.at,
 	})
 	if *format == "json" {
 		return risk.JSON(w, report)
