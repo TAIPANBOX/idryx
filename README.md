@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-656-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-695-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -662,7 +662,7 @@ Anything else makes the plane `not_read` or `stale`, with the file named. Where 
 
 **Which journals.** A plane prints the journals it was read from, since one source can be several streams. A detector whose own journal was not among them is named under a plane that is read: `mcp_drift` needs `tokenfuse-mcp.ndjson`, `runaway_agent` needs `tokenfuse-cloud.ndjson` and `unrouted_egress` needs the `scopyx` journal. Neither of the first two alone, nor the `scopyx` journal alone, makes its plane read.
 
-**A journal known to be quiet.** `--quiet tokenfuse-mcp.ndjson` says that this journal may be empty or hold nothing new. It takes the file name, prints the file as declared quiet, still counts what the file refused, and needs another journal of the plane that is sound.
+**A journal known to be quiet.** `--quiet tokenfuse-mcp.ndjson` (or `IDRYX_RISK_QUIET`) says that this journal may be empty or hold nothing new. It takes the file name, prints the file as declared quiet, still counts what the file refused, and needs another journal of the plane that is sound.
 
 **Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`; `all` for the five) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them with the detectors that could not answer.
 A plane that is read and has nothing to say is not told from one that broke, so an estate with no MCP server declares `mcp` out: its valid and empty inventory is `not_read`.
@@ -682,6 +682,24 @@ The network sensor names a process and not an agent (`claimed:`), so an estate w
 - One database is one environment: a level goes by everything the database holds.
 
 **Reading the reasons.** Each has the time its finding ends (`until`), or stands until the record changes. A severity can fall before that: a detector that grades by how many events are in its window grades lower as they leave it. An agent known by two ids is two rows, since nothing in the graph says they are one; give it one id in the sources.
+
+**In `idryx serve`.** `GET /api/risk` gives the document of `idryx risk --format json`, byte for byte but for the time, on the same sources and the same settings. `serve` takes `--planes` and `--quiet`, and `IDRYX_RISK_PLANES` and `IDRYX_RISK_QUIET`, as `risk` does; a flag stands over the environment.
+
+- An unknown plane ends the start. A quiet journal that is not there yet does not, since a service makes its own at its first event: `serve` says once that it was not read.
+- The document is computed at most once a minute for one reading of the sources, and `computed_at` says when.
+- Levels go by what was read. Where `serve` keeps the last good graph because a source cannot be read, and with `--db` or `--refresh 0`, which read once, the evidence ages: after 48 hours its planes are `stale` and no agent is `baseline`.
+- `no_level` can name a person, as `/api/identities` and `/api/alerts` do. The route has no authentication, like the others: see SECURITY.md.
+
+The dashboard shows the level beside each agent and, when one is opened, its reasons, what was not read and why. `unknown` has a dashed frame of its own, and an agent whose level did not come is `level not reported`, never `baseline`. A subject with no level is shown without one, and its findings are in the alert feed.
+
+**On the event bus.** With `IDRYX_RISK_EVENTS=<dir>/idryx-risk.ndjson` and `IDRYX_TRUST_DOMAIN`, `serve` writes `agent_risk` (agent-passport SPEC 6.2). Without the setting it writes nothing.
+
+- **When.** A record is written when the level or the set of its reasons changes, up or down, with the previous level; and once more, marked `refresh`, when the last one is over a day old. The journal itself is what `serve` goes by, so a restart repeats nothing, a record that could not be written is written later, and a rotated journal is written anew.
+- **What.** Levels, detectors, severities and planes. No summary, no person, and no level for people.
+- **Who.** An agent the envelope cannot name, such as an IAM role, is counted on stderr and stands in `/api/risk` only. Nothing is written about an agent that is gone: a consumer reads a record older than 48 hours as `unknown`.
+- **One writer.** The file has this one name and `serve` holds a lock on it. A second `serve` says that another process writes it and takes over when that one ends (on Windows, keeping one process a journal is yours). `detect` refuses the file, and `serve` never writes the one `IDRYX_EVENTS` names.
+- **Faults.** A wrong name, a missing trust domain, `--db` and `--refresh 0` end the start. A journal that cannot be written does not stop `serve`: it is said on stderr when it begins and when it ends. idryx does not make the file in a directory another user owns: create it there first.
+- Read back with the bus (`--load 'tokenfuse:<dir>/*.ndjson'`), these records are counted and not ingested.
 
 ### Running detect on an interval
 
@@ -929,7 +947,7 @@ IDRYX_OTLP_ENDPOINT=http://localhost:4318 idryx detect --load tokenfuse:tokenfus
 
 **Web dashboard** (`internal/server`, `idryx serve`) - a read-only HTTP server
 with a self-contained HTML dashboard and a JSON API (`/api/alerts`,
-`/api/identities`, `/api/delegation`, `/api/remediations`, `/healthz`). Read-only by design: idryx
+`/api/identities`, `/api/risk`, `/api/delegation`, `/api/remediations`, `/healthz`). Read-only by design: idryx
 observes, it never mutates the IdP. The served graph is **live**: a long-lived
 `idryx serve` re-reads its source instead of answering from a snapshot frozen
 at boot, so a growing event file surfaces new alerts without a restart (found

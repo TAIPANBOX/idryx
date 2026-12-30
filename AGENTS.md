@@ -18,7 +18,7 @@ go test ./...                     # all packages MUST be ok
 ./scripts/ebpf-optional.sh        # invariant 4, the eBPF layer is optional
 ./scripts/diagrams-match-detectors.sh  # invariant 8, the pictures count what exists
 ./scripts/detectors-complete.sh   # every detector registered, tested, with a class and a plane
-./scripts/risk-mutants.sh         # invariants 26 and 27, each rule of the level can still fail
+./scripts/risk-mutants.sh         # invariants 26 to 29, each rule of the level can still fail
 ./scripts/compat-surface.sh       # invariant 16, the promised surface is in the code
 ./scripts/features-are-bound.sh   # invariant 17, every scenario names a test that exists
 ./scripts/usage-gaps-complete.sh  # invariant 19, the usage report's names are one list
@@ -1337,6 +1337,43 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    one order: the same graph gives the same bytes. *(test:
    `TestALevelNeverStandsWithoutItsReason`, `TestReasonsAreExactAndOrdered`,
    `TestSameGraphSameOutputByteForByte`)*
+
+28. **`/api/risk` is `idryx risk`, and the dashboard never draws a missing level
+   as `baseline`** (@decided 2026-12-29). The route gives the bytes of
+   `idryx risk --format json` on the same sources, planes and quiet journals,
+   but for the time, and both commands take the two settings through one
+   function (`riskFlags`). A served graph ages: the time since it was read is
+   added to the age of everything it was read from, so a graph that is not read
+   again stops being evidence after 48 hours. The API has no authentication, so
+   the levels are computed once for a reading and at most once a minute.
+   `no_level` may name a person; `/api/identities` and `/api/alerts` already do,
+   under the same limits. In the page `unknown`, a level that did not come and a
+   level the page does not know have a dashed frame and no colour of `baseline`,
+   and every string of the document is escaped. The page's script is run by node
+   in the tests, and CI fails where node is missing. *(test:
+   `TestTheRiskRouteGivesTheBytesOfTheCommand`, `internal/server/risk_test.go`,
+   `internal/server/risk_page_test.go`; gate: S1 to S18 of
+   `scripts/risk-mutants.sh`)*
+
+29. **`agent_risk` is a change or a daily refresh, in a journal with one writer**
+   (@decided 2026-12-29). `idryx serve` alone writes `idryx-risk.ndjson`
+   (`IDRYX_RISK_EVENTS`), and `idryx detect` alone the findings of
+   `IDRYX_EVENTS`; each refuses the other's file. The setting is its own and not
+   `IDRYX_EVENTS` because a deployment gives both commands one environment. The
+   journal is the only state: what is due is decided by its newest record of the
+   agent, read at start and before each pass, so a restart, a torn line, a full
+   disk and a rotation need no case of their own. A record dated more than an
+   hour ahead is replaced, as `detect` treats such an event. The lock is held on
+   the journal for the life of the process, so records are appended through that
+   descriptor and not through `event.Writer`, whose own lock would wait for it.
+   `data` holds names from code and nothing written about the agent. A fault of
+   the journal never stops the dashboard. Its records are not ingested when read
+   back: a level is a summary of findings, and as an observation it would keep a
+   deleted agent in the graph. *(test: `internal/events/risk_test.go`, with
+   `TestTheJournalAgreesWithAReferenceModel`,
+   `TestServeWritesOnlyAgentRiskAndOnlyOnAChange`,
+   `TestALevelIdryxWroteIsNoObservation`; gate: B1 to B28 of
+   `scripts/risk-mutants.sh`)*
 
 ## Standing rule
 

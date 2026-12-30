@@ -117,3 +117,57 @@ Feature: every agent has one risk level, and it says what it stands on
     When idryx risk runs with --db
     Then the plane of that file is not read until the file is loaded again
   # @test:TestALoadThatEndsHalfWayVouchesForNothing
+
+  Scenario: the API gives the levels of the command
+    Given the same sources, planes and quiet journals
+    When /api/risk is asked and idryx risk runs with --format json
+    Then both give the same bytes but for the time
+  # @test:TestTheRiskRouteGivesTheBytesOfTheCommand
+
+  Scenario: a graph that is not read again stops being evidence
+    Given a served graph whose sources cannot be read again for 48 hours
+    When /api/risk is asked
+    Then its planes are stale and no agent is baseline
+  # @test:TestAGraphThatIsNotReadAgainStopsBeingEvidence
+
+  Scenario: the dashboard shows the level and what it stands on
+    Given agents of several levels
+    When the dashboard is opened
+    Then each agent has its level, and opening one shows its reasons and what was not read
+  # @test:TestTheDashboardShowsTheLevelAndWhatItStandsOn
+
+  Scenario: a level that did not come is not baseline
+    Given a dashboard whose request for the levels failed or left an agent out
+    When the agent is drawn
+    Then it says the level was not reported
+  # @test:TestTheDashboardNeverDrawsAMissingLevelAsBaseline
+
+  Scenario: a level is on the bus when it changes, not on each pass
+    Given idryx serve with a risk journal, reading its sources again and again
+    When an agent's level or reasons change, or do not
+    Then a change is one record with the previous level, and no change is none
+  # @test:TestTheSameLevelIsNotWrittenTwiceAndAChangeIs
+
+  Scenario: a level that stands is refreshed once a day
+    Given an agent whose last record is over 24 hours old
+    When serve looks again and the level is the same
+    Then it is written once more as a refresh
+  # @test:TestALevelOlderThanADayIsWrittenAgainAsRefresh
+
+  Scenario: a level on the bus names no person
+    Given an agent whose findings name a person
+    When its level is written
+    Then the record holds detectors, severities and planes only
+  # @test:TestRiskDataCarriesNoSummaryAndNoPerson
+
+  Scenario: one journal has one writer
+    Given two serve processes with one risk journal
+    When both have levels to write
+    Then one writes, and the other takes over when it ends
+  # @test:TestTwoProcessesNeverWriteOneJournal
+
+  Scenario: a journal that cannot be written does not stop the dashboard
+    Given a risk journal in a directory that is not there
+    When serve runs, and the directory appears
+    Then the fault is said once, the dashboard answers, and the levels are written
+  # @test:TestAJournalThatCannotBeWrittenDoesNotStopServe

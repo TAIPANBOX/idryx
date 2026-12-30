@@ -103,6 +103,9 @@ type Report struct {
 	// model.MaxChains distinct ones in one file. Who such an agent reaches is known
 	// in full, and the depth is at least what is found.
 	Cut []string
+	// OwnLevels counts the risk levels idryx wrote itself, which are read and not
+	// ingested: a summary of its findings is no observation of an agent.
+	OwnLevels int
 	// UnknownStream counts events read from a file whose stem nothing
 	// declares, the line claiming the stem itself. They ARE ingested (a plane
 	// this build has not heard of must not go unseen) and counted, because
@@ -284,6 +287,9 @@ func StderrSummary(rep Report) string {
 	if rep.Malformed > 0 {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
 	}
+	if rep.OwnLevels > 0 {
+		parts = append(parts, fmt.Sprintf("%d risk level(s) idryx wrote itself, not ingested", rep.OwnLevels))
+	}
 	ahead := 0
 	for _, f := range rep.Files {
 		ahead += f.Ahead
@@ -352,6 +358,7 @@ func (r *Report) merge(o Report) {
 	r.Chain.merge(o.Chain)
 	r.ForeignSource += o.ForeignSource
 	r.TooLong += o.TooLong
+	r.OwnLevels += o.OwnLevels
 	r.UnknownStream += o.UnknownStream
 	r.Incomplete = append(r.Incomplete, o.Incomplete...)
 	r.Files = append(r.Files, o.Files...)
@@ -535,6 +542,13 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			case stream.Allowed:
 				declared = true
 			}
+		}
+
+		// Its own level read back would keep an agent in the graph that every
+		// source has dropped, and give the next level a reason of idryx's making.
+		if env.Source == "idryx" && env.Type == "agent_risk" {
+			rep.OwnLevels++
+			continue
 		}
 
 		said := model.Identity{Source: env.Source, Undeclared: undeclared}

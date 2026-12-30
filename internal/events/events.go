@@ -78,7 +78,8 @@ const (
 
 	Source = "idryx"
 
-	// TypeIdentityFinding is the one type this product emits.
+	// TypeIdentityFinding is the one type a finding has. The other type idryx emits
+	// is TypeAgentRisk.
 	TypeIdentityFinding = "identity_finding"
 )
 
@@ -188,19 +189,29 @@ func New(path, runID, trustDomain string) (*Sink, error) {
 	if strings.TrimSpace(path) == "" {
 		return nil, nil
 	}
-	domain := strings.TrimSpace(trustDomain)
-	if domain != "" {
-		if err := passport.ValidateAgentURI("agent://" + domain + "/probe"); err != nil {
-			return nil, fmt.Errorf("IDRYX_TRUST_DOMAIN=%q cannot form a subject the event envelope accepts "+
-				"(agent://%s/<name> is not a valid agent id: %v). It is a DNS name your organisation controls, "+
-				"lowercase, e.g. acme.example", trustDomain, domain, err)
-		}
+	domain, err := checkedDomain(trustDomain)
+	if err != nil {
+		return nil, err
 	}
 	w, err := event.NewWriter(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening the idryx event journal at %s: %w", path, err)
 	}
 	return &Sink{w: w, runID: runID, trustDomain: domain}, nil
+}
+
+// checkedDomain is the trust domain without its spaces, or why it cannot form a
+// subject. An empty one passes.
+func checkedDomain(trustDomain string) (string, error) {
+	domain := strings.TrimSpace(trustDomain)
+	if domain != "" {
+		if err := passport.ValidateAgentURI("agent://" + domain + "/probe"); err != nil {
+			return "", fmt.Errorf("IDRYX_TRUST_DOMAIN=%q cannot form a subject the event envelope accepts "+
+				"(agent://%s/<name> is not a valid agent id: %v). It is a DNS name your organisation controls, "+
+				"lowercase, e.g. acme.example", trustDomain, domain, err)
+		}
+	}
+	return domain, nil
 }
 
 // trustedID turns idryx's own identity id into an envelope subject, or reports
@@ -262,7 +273,13 @@ func New(path, runID, trustDomain string) (*Sink, error) {
 // letting canonical subjects through while the inventory's own are silently
 // dropped would produce a partial journal that reads as a whole one.
 func (s *Sink) trustedID(identityID string) (string, bool) {
-	if s.trustDomain == "" {
+	return subjectIn(s.trustDomain, identityID)
+}
+
+// subjectIn is trustedID for a given trust domain, which the findings and the risk
+// levels share: one agent has one name on the bus.
+func subjectIn(trustDomain, identityID string) (string, bool) {
+	if trustDomain == "" {
 		return "", false
 	}
 	// Namespace 2 first, and the order is the fix: this test has to run before
@@ -287,7 +304,7 @@ func (s *Sink) trustedID(identityID string) (string, bool) {
 	}
 	// Built rather than parsed, then validated, so a name idryx accepted but
 	// the envelope's grammar does not is refused here rather than written.
-	id := "agent://" + s.trustDomain + "/" + name
+	id := "agent://" + trustDomain + "/" + name
 	if passport.ValidateAgentURI(id) != nil {
 		return "", false
 	}

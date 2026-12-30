@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The mutants of invariants 26 and 27, one risk level per agent: each one breaks
+# The mutants of invariants 26 to 29, one risk level per agent: each one breaks
 # one rule of the level, and each must be caught by the test named beside it,
 # failing on its assertions. A build failure or a panic does not count. The named
 # tests run first against the unchanged tree and must pass there, so a red result
@@ -31,6 +31,12 @@ WINDOW = "internal/detect/detectors/nhi.go"
 UNROUTED = "internal/detect/detectors/unrouted_egress.go"
 BUS = "internal/ingest/tokenfuse/tokenfuse.go"
 MAIN = "cmd/idryx/main.go"
+ROUTE = "internal/server/risk.go"
+SERVER = "internal/server/server.go"
+PAGE = "internal/server/dashboard.go"
+SERVE = "cmd/idryx/serverisk.go"
+OUT = "internal/events/risk.go"
+STREAM = "internal/ingest/stream/stream.go"
 
 R = "./internal/risk"
 C = "./cmd/idryx"
@@ -38,6 +44,8 @@ D = "./internal/detect/detectors"
 I = "./internal/ingest"
 T = "./internal/ingest/tokenfuse"
 G = "./internal/graph"
+W = "./internal/server"
+E = "./internal/events"
 MODEL = "TestTheLevelAgreesWithTheReferenceModel"
 SHORT = "TestAPlaneLessThanReadIsUnknownNeverBaseline"
 
@@ -47,6 +55,13 @@ WHOLE = "TestHumanOutput"
 FILES = "TestAFileThatReadsShortLeavesNoBaseline"
 REFUSED = "TestInventoriesCountWhatTheyCouldNotRead"
 AHEAD = "TestWindowedDetectorsDoNotCountARecordFromAhead"
+
+SAME = "TestTheRiskRouteGivesTheBytesOfTheCommand"
+AGES = "TestAGraphThatIsNotReadAgainStopsBeingEvidence"
+KEPT = "TestTheLevelsAreNotComputedForEveryRequest"
+MISSING = "TestTheDashboardNeverDrawsAMissingLevelAsBaseline"
+EVIL = "TestTheDashboardDrawsHostileStringsOfALevelAsText"
+SHOWN = "TestTheDashboardShowsTheLevelAndWhatItStandsOn"
 
 M = [
  # id, what the mutant does, file, text, replacement, package, killing test
@@ -165,7 +180,7 @@ M = [
  ("C3", "a refused egress record is not counted", MAIN,
   "read.add(journal(spec.Source, spec.Path, events, rep.Malformed, read.at))", "read.add(journal(spec.Source, spec.Path, events, 0, read.at))", C, FILES),
  ("C4", "the environment's planes are not read", CLI,
-  "from, counted = riskPlanesEnv, os.Getenv(riskPlanesEnv)", "from, counted = riskPlanesEnv, \"\"", C,
+  "return env, os.Getenv(env)", "return env, \"\"", C,
   "TestRiskPlanesComeFromTheFlagThenTheEnvironment"),
  ("C5", "a refused inventory record is not counted", MAIN,
   "read.add(described(spec.Source, spec.Path, ids, rep.Malformed))\n\t\treportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// Event sources.",
@@ -187,7 +202,7 @@ M = [
  ("C12", "the moment is taken after the sources are read", CLI,
   "read := &coverage{at: now()}\n\tg, err := buildGraphCovering(context.Background(), read, *source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)", "read := &coverage{}\n\tg, err := buildGraphCovering(context.Background(), read, *source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)\n\tread.at = now()", C, "TestTheMomentIsTakenBeforeAnythingIsRead"),
  ("C13", "a file's own name gives a source", CLI,
-  "silent = []string{named}", "silent = []string{strings.TrimSuffix(filepath.Base(f.File), \".ndjson\")}", C, "TestAFileNameOnTheBusSpeaksForNoInventory"),
+  "silent = []string{named}", "silent = []string{filepath.Base(f.File)[:len(filepath.Base(f.File))-len(\".ndjson\")]}", C, "TestAFileNameOnTheBusSpeaksForNoInventory"),
  ("C14", "a load of the bus may be on record as an inventory", MAIN,
   "Journal: journal,", "Journal: risk.Journal(l.Source),", C, "TestAFileNameOnTheBusSpeaksForNoInventory"),
  ("C15", "what a file of several sources lost is laid to none of them", CLI,
@@ -209,6 +224,100 @@ M = [
   "return age <= window && age >= -model.MaxAhead", "return age <= window && age >= 0", D, AHEAD),
  ("D5", "an agent that was not judged is no gap", UNROUTED,
   "\t\t\t\tGap:        true,\n", "", D, "TestAGovernedAgentTheSensorNeverSawIsReportedAsUnjudged"),
+ # The route and the dashboard (invariant 28).
+ ("S1", "a graph that is not read again stays fresh", ROUTE,
+  "loads[i].Age += elapsed(l.read.At, now)", "loads[i].Age += 0 * elapsed(l.read.At, now)", W, AGES),
+ ("S2", "the levels hold for the moment of the reading", ROUTE,
+  "DeclaredOut: l.read.DeclaredOut, Quiet: l.read.Quiet, At: now,", "DeclaredOut: l.read.DeclaredOut, Quiet: l.read.Quiet, At: l.read.At,", W, "TestAReasonEndsOnTheServerToo"),
+ ("S3", "every request walks the graph", ROUTE,
+  "old < levelsFor {", "old < 0*levelsFor {", W, KEPT),
+ ("S4", "a clock set back holds an old document", ROUTE,
+  "l.body != nil && old >= 0 &&", "l.body != nil &&", W, KEPT),
+ ("S5", "a new graph keeps the evidence of the last one", SERVER,
+  "s.levels = &levels{read: read, now: s.now}", "s.levels = &levels{read: s.levels.read, now: s.now}", W, "TestAGraphWithNoEvidenceGivesNoBaseline"),
+ ("S6", "serve takes no word on the planes", SERVE,
+  "DeclaredOut: r.declaredOut, Quiet: r.quiet}", "Quiet: r.quiet}", C, SAME),
+ ("S7", "serve takes no word on the quiet journals", SERVE,
+  "DeclaredOut: r.declaredOut, Quiet: r.quiet}", "DeclaredOut: r.declaredOut}", C, SAME),
+ ("S8", "the environment stands over the flag", CLI,
+  'if value != "" {', 'if value != "" && os.Getenv(env) == "" {', C, SAME),
+ ("S9", "a quiet journal that is not there is not said", SERVE,
+  "if len(absent) > 0 && !slices.Equal(absent, r.absent) {", "if false && !slices.Equal(absent, r.absent) {", C, "TestServeRefusesAnUnknownPlaneAndWaitsForAQuietJournal"),
+ ("S10", "an agent with no level is drawn as baseline", PAGE,
+  '<span class="risk risk-other">level not reported</span>', '<span class="risk risk-baseline">baseline</span>', W, MISSING),
+ ("S11", "a level the page does not know has the look of baseline", PAGE,
+  "(known ? row.level : 'other')", "(known ? row.level : 'baseline')", W, MISSING),
+ ("S12", "unknown looks like baseline", PAGE,
+  ".risk-unknown { background: transparent; color: #e2e8f0; border: 1px dashed #cbd5e1; }", ".risk-unknown { background: rgba(59, 130, 246, 0.14); color: #93c5fd; border: 1px dashed #3b82f6; }", W, "TestUnknownLooksLikeNeitherBaselineNorGreen"),
+ ("S13", "a lower bound is drawn as the level", PAGE,
+  "row.at_least && row.level !== 'critical' ? ' or above' : ''", "false ? ' or above' : ''", W, "TestTheDashboardSaysWhatWasNotRead"),
+ ("S14", "what did not see the agent is not drawn", PAGE,
+  "      group('Did not see this agent', row.not_observed.map(plane)) +\n", "", W, SHOWN),
+ ("S15", "a person is shown a level", PAGE,
+  "(!row && !identity.agent)) return '';", "false) return '';", W, SHOWN),
+ ("S16", "the level is drawn as markup", PAGE,
+  "esc(row.level) + bound", "row.level + bound", W, EVIL),
+ ("S17", "the name of a detector is drawn as markup", PAGE,
+  """'<div class="risk-line"><span class="detector-code">' + esc(name)""", """'<div class="risk-line"><span class="detector-code">' + name""", W, EVIL),
+ ("S18", "why a plane was not read is drawn as markup", PAGE,
+  "esc(p.why.join('; '))", "p.why.join('; ')", W, EVIL),
+ # The journal of levels (invariant 29).
+ ("B1", "every pass writes every level", OUT,
+  "if !changed && age <= refreshAfter && age >= -model.MaxAhead {", "if false && age >= -model.MaxAhead {", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B2", "a change of the reasons is no change", OUT,
+  "was.level != l.level || was.reasons != setOf(l.reasons)", "was.level != l.level", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B3", "the order of the reasons is a change", OUT,
+  "	slices.Sort(s)\n", "", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B4", "a fall is not written", OUT,
+  "changed := !had || was.level != l.level", "changed := !had || was.level > l.level", E, "TestAFallIsWrittenWithThePreviousLevel"),
+ ("B5", "the previous level is left out", OUT,
+  'if previous != "" {', 'if false {', E, "TestAFallIsWrittenWithThePreviousLevel"),
+ ("B6", "a level is never refreshed", OUT,
+  "age <= refreshAfter && age", "age", E, "TestALevelOlderThanADayIsWrittenAgainAsRefresh"),
+ ("B7", "a refresh looks like a change", OUT,
+  "l.event(was.level, !changed,", "l.event(was.level, false,", E, "TestALevelOlderThanADayIsWrittenAgainAsRefresh"),
+ ("B8", "a record dated ahead holds its place", OUT,
+  "&& age >= -model.MaxAhead {", "&& age >= -model.MaxAhead*1e5 {", E, "TestAClockThatJumpsWritesEachLevelOnce"),
+ ("B9", "a torn line swallows the next record", OUT,
+  "if end[0] != '\\n' {", "if false {", E, "TestATornLastLineTakesNothingWithIt"),
+ ("B10", "two processes write one journal", OUT,
+  "if err := lockNow(f); err != nil {", "if err := lockNow(f); false {", E, "TestTwoProcessesNeverWriteOneJournal"),
+ ("B11", "a journal that was moved away is written on", OUT,
+  "os.SameFile(held, now)", "(os.SameFile(held, now) || true)", E, "TestAJournalThatWasRotatedIsWrittenAgain"),
+ ("B12", "a journal that was emptied is taken for read", OUT,
+  "if size < j.read {", "if false {", E, "TestAJournalThatWasRotatedIsWrittenAgain"),
+ ("B13", "a failed record is passed over in silence", OUT,
+  'return done, fmt.Errorf("writing %s: %w", j.path, err)', "continue", E, "TestARecordThatWasNotWrittenIsDue"),
+ ("B14", "a claim is a reason for a level above unknown", OUT,
+  "l.level == risk.Unknown || !strings.HasPrefix", "true || !strings.HasPrefix", E, "TestTwoIdsOfOneSubjectAreOneRecord"),
+ ("B15", "two ids of one subject are two records", OUT,
+  "			at[agent] = l\n", "", E, "TestTwoIdsOfOneSubjectAreOneRecord"),
+ ("B16", "a record holds any number of reasons", OUT,
+  "len(out) < maxReasons && ", "", E, "TestAtMostSixteenReasonsTheWorstFirst"),
+ ("B17", "an agent with no name on the bus is not counted", OUT,
+  "			noSubject++\n", "", E, "TestAnAgentTheEnvelopeCannotNameIsCounted"),
+ ("B18", "another producer's level is taken for its own", OUT,
+  "e.Source != Source || e.Type", "e.Type", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B19", "a finding is taken for a level", OUT,
+  " || e.Type != TypeAgentRisk {", " {", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B20", "the end of a long line is read as a record", OUT,
+  "			long = true\n", "", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B21", "the journal has any name", OUT,
+  "if filepath.Base(path) != RiskFile {", "if filepath.Base(path) == \"\" {", E, "TestTheRiskJournalHasOneNameAndNeedsADomain"),
+ ("B22", "detect writes into the journal of serve", MAIN,
+  "if filepath.Base(path) == events.RiskFile {", "if false {", C, "TestDetectRefusesTheRiskJournal"),
+ ("B23", "a serve that reads once keeps a journal", SERVE,
+  'if once != "" {', 'if false {', C, "TestServeRefusesARiskJournalItCannotKeep"),
+ ("B24", "a fault is said on every pass", SERVE,
+  "said != b.failed {", "said != \"\" {", C, "TestAJournalThatCannotBeWrittenDoesNotStopServe"),
+ ("B25", "a failed reading leaves the last levels as they are", MAIN,
+  'keeping the last good graph: %v\\n", err)\n', 'keeping the last good graph: %v\\n", err)\n					continue\n', C, "TestTheLevelsOfAGraphThatIsNotReadAgainFall"),
+ ("B26", "a level read back is an observation", BUS,
+  'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if false {', T, "TestALevelIdryxWroteIsNoObservation"),
+ ("B27", "another producer's agent_risk is dropped", BUS,
+  'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if env.Type == "agent_risk" {', T, "TestALevelIdryxWroteIsNoObservation"),
+ ("B28", "the journal of levels is nobody's", STREAM,
+  '	"idryx-risk":       {"idryx"},\n', "", "./internal/ingest/stream", "TestTheRiskJournalIsIdryxs"),
 ]
 
 LATEST = "TestRiskOverPostgresGoesByTheLatestLoadOfEachFile"
@@ -254,7 +363,7 @@ DB = [
  ("P17", "a closed load goes back to the pool with its lock", PG,
   "`SELECT pg_advisory_unlock_all()`", "`SELECT 1`", G, TURNS),
  ("P18", "a file's own name gives a source in the database", CLI,
-  "silent = []string{named}", "silent = []string{strings.TrimSuffix(filepath.Base(f.File), \".ndjson\")}", C, "TestABusFileNamedAsAnInventoryLeavesItsRecordAlone"),
+  "silent = []string{named}", "silent = []string{filepath.Base(f.File)[:len(filepath.Base(f.File))-len(\".ndjson\")]}", C, "TestABusFileNamedAsAnInventoryLeavesItsRecordAlone"),
 ]
 
 args = sys.argv[1:]

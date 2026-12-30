@@ -80,8 +80,11 @@ Status: frozen at 1.0.0 (2026-09-13): the surface below is the promise of this m
 - the egress log JSON that ebpf-capture writes
 - the dashboard HTML
 - the `risk` subcommand, its flags and its human output
-- the `idryx.risk/v1` JSON document of `risk --format json`
-- the `IDRYX_RISK_PLANES` environment name
+- the `idryx.risk/v1` JSON document of `risk --format json` and of `/api/risk`
+- the `/api/risk` route
+- the `--planes` and `--quiet` flags of `serve`
+- the `IDRYX_RISK_PLANES`, `IDRYX_RISK_QUIET` and `IDRYX_RISK_EVENTS` environment names
+- the `agent_risk` event and its journal `idryx-risk.ndjson`
 
 ## Support
 

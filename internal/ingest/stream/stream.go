@@ -95,6 +95,9 @@ var knownSources = []string{
 //     uid or a data directory (keyryx invariant 7) and the witness already
 //     appends to keyryx.ndjson. Both stamp `keyryx` (agent-passport SPEC 6.2;
 //     keyryx internal/announce/announce.go:108).
+//   - idryx-risk: `idryx serve` writes the risk level of each agent to its own
+//     file, because `idryx detect` already appends its findings to idryx.ndjson
+//     (agent-passport SPEC 6.2, agent_risk; internal/events/risk.go).
 //
 // Deliberately NOT here: demo. `taipan demo` writes one synthetic file whose
 // lines are attributed to six planes (taipan src/commands/demo.rs,
@@ -114,6 +117,7 @@ var exceptions = map[string][]string{
 	"tokenfuse-mcp":    {"tokenfuse"},
 	"tokenfuse-openai": {"tokenfuse"},
 	"keyryx-custody":   {"keyryx"},
+	"idryx-risk":       {"idryx"},
 }
 
 // OffBus reports whether source is the name of something that is not read from

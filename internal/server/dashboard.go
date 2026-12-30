@@ -292,6 +292,37 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
     box-shadow: 0 2px 8px rgba(239, 68, 68, 0.3);
   }
 
+  /* Risk levels. A level that is unknown, or that did not come, has a dashed
+     border and a grey of its own, so that nobody takes it for an all-clear. */
+  .risk {
+    padding: 0.15rem 0.45rem;
+    border-radius: 4px;
+    font-size: 0.725rem;
+    font-weight: 700;
+    letter-spacing: 0.025em;
+    white-space: nowrap;
+  }
+  .risk-critical { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid #ef4444; }
+  .risk-high { background: rgba(249, 115, 22, 0.16); color: #fdba74; border: 1px solid #f97316; }
+  .risk-elevated { background: rgba(234, 179, 8, 0.14); color: #fde047; border: 1px solid #eab308; }
+  .risk-unknown { background: transparent; color: #e2e8f0; border: 1px dashed #cbd5e1; }
+  .risk-baseline { background: rgba(59, 130, 246, 0.14); color: #93c5fd; border: 1px solid #3b82f6; }
+  .risk-other { background: transparent; color: #e2e8f0; border: 1px dashed #cbd5e1; }
+  .risk-title { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem; }
+  .risk-title .delegation-title { margin-bottom: 0; }
+  .risk-note { font-size: 0.85rem; color: var(--text-muted); }
+  .risk-group { margin-top: 1rem; }
+  .risk-group > .meta-label { display: block; margin-bottom: 0.375rem; }
+  .risk-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 0.75rem;
+    align-items: baseline;
+    padding: 0.375rem 0;
+    font-size: 0.85rem;
+    overflow-wrap: anywhere;
+  }
+
   /* Right Panel: Identity Detail & Graph */
   .panel-right {
     background: var(--panel-bg);
@@ -547,6 +578,13 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
     font-size: 0.8rem;
   }
   
+  /* One column where two do not fit */
+  @media (max-width: 900px) {
+    body { padding: 1rem; }
+    .panels-grid { grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+    .filter-pills { flex-wrap: wrap; }
+  }
+
   /* Scrollbar override */
   ::-webkit-scrollbar {
     width: 6px;
@@ -673,6 +711,11 @@ var dashboardTmpl = template.Must(template.New("dashboard").Parse(`<!doctype htm
 let globalIdentities = [];
 let globalAlerts = [];
 let selectedIdentityId = null;
+// The document of api/risk, and its rows by agent. riskState is 'loading', 'read'
+// or 'failed': a level that is not here is said to be missing, never drawn as one.
+let riskState = 'loading';
+let riskDoc = null;
+let riskRows = new Map();
 let currentFilters = {
   search: '',
   type: 'all',
@@ -744,6 +787,88 @@ fetch('api/identities')
     populateSourcePills(data);
     initDashboard();
   });
+
+// Fetch the risk level of every agent
+fetch('api/risk')
+  .then(r => {
+    if (!r.ok) throw new Error('status ' + r.status);
+    return r.json();
+  })
+  .then(doc => {
+    riskRows = new Map(doc.agents.map(row => [row.agent, row]));
+    riskDoc = doc;
+    riskState = 'read';
+  })
+  .catch(() => { riskState = 'failed'; })
+  .then(() => {
+    initDashboard();
+    if (selectedIdentityId !== null) selectIdentity(selectedIdentityId);
+  });
+
+const RISK_MEANS = {
+  critical: 'A critical finding, or a high finding about what the agent did together with a high finding of another kind.',
+  high: 'The worst finding is high.',
+  elevated: 'The worst finding is medium.',
+  unknown: 'No finding at medium or above, and not everything a level needs was read or saw this agent, or somebody uses its name. This is not an all-clear.',
+  baseline: 'No rule fired, and every plane that counts was read and saw this agent. It does not say the agent is safe.'
+};
+
+// riskBadge draws the level of one identity: nothing for one that has no level by
+// its kind, and a badge of its own where a level is missing or not known here.
+function riskBadge(identity) {
+  const row = riskRows.get(identity.id);
+  if (riskState === 'loading' || (!row && !identity.agent)) return '';
+  if (!row) return '<span class="risk risk-other">level not reported</span>';
+  const known = Object.hasOwn(RISK_MEANS, row.level);
+  const bound = row.at_least && row.level !== 'critical' ? ' or above' : '';
+  return '<span class="risk risk-' + (known ? row.level : 'other') + '">' + esc(row.level) + bound + '</span>';
+}
+
+function riskHTML(identity) {
+  const row = riskRows.get(identity.id);
+  if (!row && !identity.agent) return '';
+  const note = s => '<div class="risk-note">' + esc(s) + '</div>';
+  const group = (label, lines) => lines.length === 0 ? '' : '<div class="risk-group"><span class="meta-label">' + label + '</span>' + lines.join('') + '</div>';
+  const line = (name, ...rest) => '<div class="risk-line"><span class="detector-code">' + esc(name) + '</span>' + rest.join('') + '</div>';
+  let body = '';
+  if (riskState === 'loading') {
+    body = note('Loading the risk level...');
+  } else if (riskState === 'failed') {
+    body = note('The risk levels could not be read. Reload the page to try again.');
+  } else if (!row) {
+    body = note('The last computation names no level for this agent. Reload the page to try again.');
+  } else {
+    const planes = new Map(riskDoc.planes.map(p => [p.plane, p]));
+    const until = u => u === 'record' ? 'until the record changes' : 'until ' + u.replace('T', ' ').replace('Z', ' UTC');
+    const finding = f => line(f.detector,
+      '<span class="sev-col sev-' + esc(f.severity) + '">' + esc(f.severity) + '</span>',
+      '<span>' + esc(f.class) + '</span>',
+      '<span class="risk-note">' + esc(until(f.until)) + (f.findings > 1 ? ', ' + esc(f.findings) + ' findings' : '') + '</span>');
+    const plane = name => {
+      const p = planes.get(name) || { state: 'not described', why: [], silent: [] };
+      return line(name, '<span>' + esc(p.state.replaceAll('_', ' ')) + '</span>',
+        '<span class="risk-note">' + esc(p.why.join('; ')) + '</span>',
+        p.silent.length > 0 ? '<span class="risk-note">could not answer in full: ' + esc(p.silent.join(', ')) + '</span>' : '');
+    };
+    const partly = riskDoc.planes.filter(p => p.state === 'read' && p.silent.length > 0 && !row.not_observed.includes(p.plane)).map(p => p.plane);
+    // Where a claim is why the level is unknown it stands among the reasons.
+    const claimed = row.level === 'unknown' ? row.claimed.slice(row.reasons.length) : row.claimed;
+    body = note(Object.hasOwn(RISK_MEANS, row.level) ? RISK_MEANS[row.level] : 'This page does not know the level ' + row.level + '. Read it as unknown.') +
+      group('Findings behind it', row.reasons.map(finding)) +
+      group('Raised to critical by', row.compound.length > 0 ? ['<div class="risk-line">' + esc(row.compound.join(' + ')) + '</div>'] : []) +
+      group('Not read', row.not_read.map(plane)) +
+      group('Did not see this agent', row.not_observed.map(plane)) +
+      group('Read, and some detectors could not answer', partly.map(plane)) +
+      group('Declared out by the operator', row.declared_out.map(plane)) +
+      group('Notes, which move no level', row.notes.map(finding)) +
+      group('About a claim of this name', claimed.map(finding)) +
+      '<div class="risk-note" style="margin-top: 1rem;">Computed ' + esc(riskDoc.computed_at.replace('T', ' ').replace('Z', ' UTC')) +
+      ' · attestation ' + esc(row.context.attestation) + '</div>';
+  }
+  return '<section class="delegation-section">' +
+    '<div class="risk-title"><span class="delegation-title">Risk level</span>' + riskBadge(identity) + '</div>' +
+    body + '</section>';
+}
 
 function initDashboard() {
   if (globalIdentities.length > 0) {
@@ -841,6 +966,7 @@ function renderIdentitiesList(list) {
            '<span class="badge badge-' + esc(i.type) + '">' + esc(typeLabel) + '</span>' +
            agentBadge +
            privBadge +
+           riskBadge(i) +
            '<span>' + i.events + ' event(s)</span>' +
            '</div>' +
            '</div>';
@@ -901,6 +1027,8 @@ function renderDetails(id) {
     (id.runtime ? '<div class="meta-item"><span class="meta-label">Runtime Engine</span><span class="meta-value">' + esc(id.runtime) + '</span></div>' : '') +
     '</div>';
   
+  html += riskHTML(id);
+
   // Render Delegation Graph Tree if agent acts on behalf of another entity
   if (id.on_behalf_of) {
     html += '<div class="delegation-section">' +

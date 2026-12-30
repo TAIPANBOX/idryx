@@ -975,6 +975,9 @@ func openJournal(runID string) (*events.Sink, error) {
 	// domain. Configuring the path and not the domain would produce a
 	// journal that is created, opened, and forever empty, which reads as "no
 	// findings" and is "not finished being configured".
+	if filepath.Base(path) == events.RiskFile {
+		return nil, fmt.Errorf("IDRYX_EVENTS: %s is the journal of idryx serve, which is its one writer: name another file, idryx.ndjson as a rule", events.RiskFile)
+	}
 	domain := os.Getenv("IDRYX_TRUST_DOMAIN")
 	if domain == "" {
 		return nil, fmt.Errorf("IDRYX_EVENTS is set and IDRYX_TRUST_DOMAIN is not. " +
@@ -1195,7 +1198,7 @@ func warnIfNonLoopback(w io.Writer, addr string) {
 	if isLoopbackHost(host) {
 		return
 	}
-	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities, /api/delegation and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
+	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities, /api/risk, /api/delegation and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
 }
 
 func runServe(args []string) error {
@@ -1209,6 +1212,7 @@ func runServe(args []string) error {
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
 		refresh    = fs.Duration("refresh", 15*time.Second, "re-read the source and rebuild the graph every interval so a long-lived server stays live (0 disables; ignored with --db)")
 	)
+	settings := riskFlags(fs)
 	var loads loadList
 	fs.Var(&loads, "load", "source:path to stitch into one graph; repeatable (e.g. --load agents:a.json --load mcp:m.json)")
 	db := fs.String("db", "", "Postgres DSN to read the graph from instead of a file")
@@ -1224,13 +1228,32 @@ func runServe(args []string) error {
 		return err
 	}
 
-	g, err := buildGraph(*source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
+	read := &serveRead{source: *source, privileged: *privileged, path: path, db: *db, ctPath: *ctPath, auditPath: *auditPath, passports: *passports, loads: loads}
+	if err := read.declare(settings); err != nil {
+		return err
+	}
+	live, once := *db == "" && *refresh > 0, ""
+	if !live {
+		once = "--refresh 0"
+		if *db != "" {
+			once = "--db"
+		}
+	}
+	bus, err := openRiskBus(once)
+	if err != nil {
+		return err
+	}
+	defer bus.close()
+	g, evidence, err := read.graph()
 	if err != nil {
 		return err
 	}
 	alerts := runDetectors(g)
 
 	srv := server.New(g, alerts)
+	srv.SetClock(serveClock)
+	srv.ReplaceRead(g, alerts, evidence)
+	bus.pass(srv)
 
 	// When backed by Postgres, serve any persisted remediations (from
 	// `remediate --save-db`) instead of recomputing them from the graph.
@@ -1259,17 +1282,27 @@ func runServe(args []string) error {
 	// one-shot Postgres snapshot with its own lifecycle and persisted
 	// remediations. A rebuild that errors keeps the last good graph rather than
 	// blanking the dashboard.
-	if *db == "" && *refresh > 0 {
+	if live {
+		stop, stopped := make(chan struct{}), make(chan struct{})
+		defer func() { close(stop); <-stopped }()
 		go func() {
+			defer close(stopped)
 			t := time.NewTicker(*refresh)
 			defer t.Stop()
-			for range t.C {
-				g2, err := buildGraph(*source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+				}
+				g2, evidence, err := read.graph()
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "idryx: refresh failed, keeping the last good graph: %v\n", err)
-					continue
+				} else {
+					srv.ReplaceRead(g2, runDetectors(g2), evidence)
 				}
-				srv.Replace(g2, runDetectors(g2))
+				// Also over the last good graph: it ages, and its levels with it.
+				bus.pass(srv)
 			}
 		}()
 	}
@@ -1279,7 +1312,7 @@ func runServe(args []string) error {
 		shown = "localhost" + shown
 	}
 	refreshNote := "static (refresh off)"
-	if *db == "" && *refresh > 0 {
+	if live {
 		refreshNote = "refreshing every " + refresh.String()
 	}
 	fmt.Fprintf(os.Stderr, "idryx: serving dashboard on http://%s (%d alerts, %s)\n", shown, len(alerts), refreshNote)
@@ -1289,7 +1322,7 @@ func runServe(args []string) error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return httpSrv.ListenAndServe()
+	return serveHTTP(httpSrv)
 }
 
 func runLoad(args []string) error {

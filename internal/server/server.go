@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
@@ -24,7 +25,7 @@ import (
 // staleness was a real defect: a graph built once before ListenAndServe meant
 // a security dashboard that answered "0 alerts" while its own event file
 // already held detections, and stayed wrong until the process was restarted.
-// mu guards the three swappable fields; readers hold it for the length of a
+// mu guards the swappable fields; readers hold it for the length of a
 // request so a swap can never split a response across two graphs.
 type Server struct {
 	mu       sync.RWMutex
@@ -32,21 +33,30 @@ type Server struct {
 	alerts   []model.Alert
 	remParam []graph.StoredRemediation // when non-nil, served instead of recomputing
 	walks    *walks                    // of graph, replaced with it
+	levels   *levels                   // of graph and alerts, replaced with them
+	now      func() time.Time
 }
 
 // New returns a Server over the given graph and precomputed alerts.
 func New(g graph.Reader, alerts []model.Alert) *Server {
-	return &Server{graph: g, alerts: alerts, walks: &walks{}}
+	return &Server{graph: g, alerts: alerts, walks: &walks{}, levels: &levels{now: time.Now}, now: time.Now}
 }
 
 // Replace swaps in a freshly rebuilt graph and its alerts, atomically with
 // respect to in-flight requests. Called by the serve loop's refresh ticker;
 // a no-op-shaped safe operation when the rebuild produced the same data.
 func (s *Server) Replace(g graph.Reader, alerts []model.Alert) {
+	s.ReplaceRead(g, alerts, Evidence{})
+}
+
+// ReplaceRead is Replace that also says what the graph was read from, which is
+// what the risk levels need. A graph given by New or Replace has no evidence.
+func (s *Server) ReplaceRead(g graph.Reader, alerts []model.Alert, read Evidence) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.graph = g
 	s.walks = &walks{}
+	s.levels = &levels{read: read, now: s.now}
 	s.alerts = alerts
 }
 
@@ -66,6 +76,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/api/identities", s.handleIdentities)
 	mux.HandleFunc("/api/remediations", s.handleRemediations)
 	mux.HandleFunc("/api/delegation", s.handleDelegation)
+	mux.HandleFunc("/api/risk", s.handleRisk)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
