@@ -151,7 +151,7 @@ const (
 // batch.
 type Sink struct {
 	mu sync.Mutex
-	w  *event.Writer
+	w  *event.ChainedWriter
 
 	// RunID labels this process's findings. One per run, because a scan is the
 	// unit an operator repeats.
@@ -193,7 +193,8 @@ func New(path, runID, trustDomain string) (*Sink, error) {
 	if err != nil {
 		return nil, err
 	}
-	w, err := event.NewWriter(path)
+	// Chained (SPEC 6.5): each finding carries the hash of the line before it.
+	w, err := event.NewChainedWriter(path)
 	if err != nil {
 		return nil, fmt.Errorf("opening the idryx event journal at %s: %w", path, err)
 	}

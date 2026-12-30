@@ -336,6 +336,10 @@ M = [
   'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if env.Type == "agent_risk" {', T, "TestALevelIdryxWroteIsNoObservation"),
  ("B28", "the journal of levels is nobody's", STREAM,
   '	"idryx-risk":       {"idryx"},\n', "", "./internal/ingest/stream", "TestTheRiskJournalIsIdryxs"),
+ ("B29", "a level carries no prev_hash", OUT,
+  "e.PrevHash = prev\n", "_ = prev\n", E, "TestTheRiskJournalIsChainedThroughRestarts"),
+ ("B30", "a tail longer than one read is cut for a line", OUT,
+  "if start > 0 || n == size {", "if start >= 0 {", E, "TestTheChainHoldsAfterALongLine"),
  # The skills an agent has (invariant 30).
  ("K1", "a report of a later format is read as this one", SCAN,
   "err != nil || schema != Schema {", "err != nil {", K, "TestAReportThatCannotBeUsedIsRefusedAndSaysWhy"),

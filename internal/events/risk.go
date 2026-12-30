@@ -6,6 +6,7 @@ package events
 
 import (
 	"bufio"
+	"bytes"
 	"cmp"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/TAIPANBOX/agent-stack-go/v2/event"
 
@@ -41,6 +43,12 @@ const (
 	// maxRiskLine is the longest line taken for a record of its own, which is a few
 	// kilobytes at most.
 	maxRiskLine = 64 * 1024
+
+	// chainWindow is the longest last line a record chains from, and tailChunk the
+	// first read from the end that looks for it. Both are those of
+	// event.ChainedWriter, so idryx chains from whatever that writer would.
+	chainWindow = 4 << 20
+	tailChunk   = 8 << 10
 )
 
 // ErrHeld says that another process writes the journal.
@@ -124,7 +132,16 @@ func (j *RiskJournal) Write(r risk.Report, now time.Time) (RiskWritten, error) {
 		if !changed && age <= refreshAfter && age >= -model.MaxAhead {
 			continue
 		}
-		line, err := event.Marshal(l.event(was.level, !changed, j.runID, now))
+		// SPEC 6.5: each record carries the hash of the line before it, as the
+		// file holds it now, so a restart, a torn line and a rotation need no
+		// state of their own here either.
+		e := l.event(was.level, !changed, j.runID, now)
+		prev, err := tailHash(j.file)
+		if err != nil {
+			return done, fmt.Errorf("reading %s: %w", j.path, err)
+		}
+		e.PrevHash = prev
+		line, err := event.Marshal(e)
 		if err != nil {
 			return done, fmt.Errorf("the level of %s: %w", l.agent, err)
 		}
@@ -138,6 +155,43 @@ func (j *RiskJournal) Write(r risk.Report, now time.Time) (RiskWritten, error) {
 		}
 	}
 	return done, nil
+}
+
+// tailHash is the SPEC 6.5 hash of the last line of f that is not blank, or
+// nothing where the next record heads a chain: an empty file, a last line that
+// is no event, such as one that was cut, or one longer than chainWindow. It is
+// what event.ChainedWriter does, which cannot write here: its lock would wait
+// for the one this process holds.
+func tailHash(f *os.File) (string, error) {
+	st, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	size := st.Size()
+	for n := int64(tailChunk); size > 0; n *= 2 {
+		n = min(n, size, chainWindow)
+		buf := make([]byte, n)
+		if _, err := f.ReadAt(buf, size-n); err != nil {
+			return "", err
+		}
+		buf = bytes.TrimRightFunc(buf, unicode.IsSpace)
+		start := bytes.LastIndexByte(buf, '\n') + 1
+		if start > 0 || n == size {
+			line := bytes.TrimSpace(buf[start:])
+			if _, err := event.Unmarshal(line); err != nil {
+				return "", nil
+			}
+			h, err := event.ChainHashRaw(line)
+			if err != nil {
+				return "", nil
+			}
+			return h, nil
+		}
+		if n == chainWindow {
+			break
+		}
+	}
+	return "", nil
 }
 
 // appendTo writes one line in one call. A test makes it fail.
