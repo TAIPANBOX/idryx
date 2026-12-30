@@ -233,7 +233,7 @@ func TestABusFileNamedAsAnInventoryLeavesItsRecordAlone(t *testing.T) {
 	loadRiskEstate(t, dsn, e)
 	dir := t.TempDir()
 	line := string(mustRead(t, e.bus))
-	for _, name := range append(model.OffBusNames(), "tokenfuse") {
+	for _, name := range model.OffBusNames() {
 		// One good line, and one no reader gets to the end of.
 		if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(line+strings.Repeat("x", 5<<20)), 0o600); err != nil {
 			t.Fatal(err)

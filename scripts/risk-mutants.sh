@@ -250,7 +250,7 @@ DB = [
  ("P15", "a load that is on record goes on holding its sources", PG,
   "if err == nil {\n\t\tw.Close()\n\t}\n\treturn err", "return err", G, "TestPgARecordedLoadLetsItsOwnProcessLoadAgain"),
  ("P16", "a load waits for ever", PG,
-  "context.WithTimeout(ctx, coverageWait)", "context.WithTimeout(ctx, 1000*coverageWait)", G, "TestPgALoadDoesNotWaitForEver"),
+  "context.WithTimeout(ctx, coverageWait)", "context.WithTimeout(ctx, 40*coverageWait)", G, "TestPgALoadDoesNotWaitForEver"),
  ("P17", "a closed load goes back to the pool with its lock", PG,
   "`SELECT pg_advisory_unlock_all()`", "`SELECT 1`", G, TURNS),
  ("P18", "a file's own name gives a source in the database", CLI,

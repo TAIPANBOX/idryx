@@ -117,7 +117,7 @@ func TestPgALoadDoesNotWaitForEver(t *testing.T) {
 	if !strings.Contains(err.Error(), `another load of "agents"`) || !strings.Contains(err.Error(), "nothing was written") {
 		t.Errorf("the error does not say what it waited for: %v", err)
 	}
-	if took := time.Since(began); took > 20*time.Second {
+	if took := time.Since(began); took > 5*time.Second {
 		t.Errorf("it waited %v", took)
 	}
 	got := covered(t, s)
@@ -161,7 +161,9 @@ func TestPgCoverageAndSnapshotAreOneMoment(t *testing.T) {
 	}
 	defer load.Rollback() //nolint:errcheck // no-op after Commit
 	for _, q := range []string{
-		`LOCK TABLE identities IN ACCESS EXCLUSIVE MODE`,
+		// The record is read first, so a graph read after it, at a moment of its
+		// own, would hold what this load brings.
+		`LOCK TABLE coverage_loads IN ACCESS EXCLUSIVE MODE`,
 		`INSERT INTO identities (id) VALUES ('agent://x/bot')`,
 		`UPDATE coverage_loads SET records = 0`,
 	} {
