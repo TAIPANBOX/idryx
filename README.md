@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-725-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-731-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -18,7 +18,7 @@ idryx is a security layer on top of an organization's existing IdPs, clouds, and
 gateways: it reads the data Okta, Entra, AWS, GCP, and Azure already generate,
 plus the whole TAIPANBOX agent-event bus, and stitches every identity type,
 humans, service accounts, keys, MCP servers, and AI agents, into a single
-identity / access graph. Twenty-seven deterministic detectors then surface excessive
+identity / access graph. Twenty-nine deterministic detectors then surface excessive
 privilege and anomalous behavior across that graph. Open source and built for the
 enterprise: it reads the identity providers and clouds an organization already
 runs, and stays read-only, proposing changes rather than making them. See [`idryx-plan.md`](idryx-plan.md) for the full design and
@@ -704,6 +704,7 @@ The dashboard shows the level beside each agent and, when one is opened, its rea
 - **Who.** An agent the envelope cannot name, such as an IAM role, is counted on stderr and stands in `/api/risk` only. Nothing is written about an agent that is gone: a consumer reads a record older than 48 hours as `unknown`.
 - **One writer.** The file has this one name and `serve` holds a lock on it. A second `serve` says that another process writes it and takes over when that one ends (on Windows, keeping one process a journal is yours). `detect` refuses the file, and `serve` never writes the one `IDRYX_EVENTS` names.
 - **Faults.** A wrong name, a missing trust domain, `--db` and `--refresh 0` end the start. A journal that cannot be written does not stop `serve`: it is said on stderr when it begins and when it ends. idryx does not make the file in a directory another user owns: create it there first.
+- **Chained.** Each record carries the `prev_hash` of the line before it (agent-passport SPEC 6.5), through a restart of `serve`. A new or rotated file starts a chain, and so does the record after a cut line. The findings journal of `detect` (`IDRYX_EVENTS`) is chained the same way. `detect` reads its journal before it appends, so the file has to be readable to it as well as writable, on a filesystem that has `flock`; otherwise `detect` ends at start.
 - Read back with the bus (`--load 'tokenfuse:<dir>/*.ndjson'`), these records are counted and not ingested.
 
 ### Running detect on an interval

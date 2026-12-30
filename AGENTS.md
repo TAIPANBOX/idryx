@@ -1370,10 +1370,17 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    `data` holds names from code and nothing written about the agent. A fault of
    the journal never stops the dashboard. Its records are not ingested when read
    back: a level is a summary of findings, and as an observation it would keep a
-   deleted agent in the graph. *(test: `internal/events/risk_test.go`, with
+   deleted agent in the graph. Each record carries the SPEC 6.5 `prev_hash` of
+   the line before it (@decided 2026-12-30), since a witness takes a line without
+   one for a restarted stream. It is computed from the file for every record, by
+   the rule of `event.ChainedWriter`, so an empty or rotated file and a cut last
+   line start a chain and a restart continues it. The findings journal of
+   `detect` is chained too, by `event.ChainedWriter` itself, held by
+   `TestTheFindingsJournalIsChainedAcrossRuns` and no mutant. *(test: `internal/events/risk_test.go`, with
    `TestTheJournalAgreesWithAReferenceModel`,
    `TestServeWritesOnlyAgentRiskAndOnlyOnAChange`,
-   `TestALevelIdryxWroteIsNoObservation`; gate: B1 to B28 of
+   `TestALevelIdryxWroteIsNoObservation`, `internal/events/chain_test.go`;
+   gate: B1 to B30 of
    `scripts/risk-mutants.sh`)*
 
 30. **A skill is what a scan report says it is, and a report that leaves something
