@@ -14,6 +14,14 @@ const staleAfter = 90 * 24 * time.Hour
 // now is overridable in tests for deterministic age math.
 var now = time.Now
 
+// within reports whether a record is inside a window that ends now. One dated
+// further ahead than model.MaxAhead is not: its clock is wrong, and it would hold
+// its agent until its date had passed.
+func within(window time.Duration, at time.Time) bool {
+	age := now().Sub(at)
+	return age <= window && age >= -model.MaxAhead
+}
+
 // StaleNHI flags non-human identities that have not been used within staleAfter,
 // or were never used since creation. These are prime cleanup/rotation targets.
 type StaleNHI struct{}

@@ -158,8 +158,8 @@ M = [
  ("M34", "a bus source is recorded without its refused lines", MAIN,
   "out[source] += f.Refused", "out[source] += 0", CLI, RECORDS),
  ("M35", "a line that claims another producer is not counted as refused", BUS,
-  "Refused: rep.Malformed + rep.ForeignSource}",
-  "Refused: rep.Malformed}", CLI, RECORDS),
+  "Refused: rep.Malformed + rep.ForeignSource, Ahead",
+  "Refused: rep.Malformed, Ahead", CLI, RECORDS),
  ("M36", "a producer's journal nobody could read is not counted against it", MAIN,
   "read && len(f.Sources) == 0", "read && len(f.Sources) < 0", CLI, RECORDS),
  ("M37", "a log or an inventory is recorded without its refused records", MAIN,
@@ -183,10 +183,9 @@ M = [
   "\tif err := recordFileLoad(store, *source, len(events), rep, data); err != nil {\n\t\treturn err\n\t}\n"
   "\tif err := store.Ingest(context.Background(), events, privilegedSet(*privileged)); err != nil {", CLI, RECORDS),
  ("M42", "passports are recorded before they are stored", MAIN,
-  "\t\treturn fmt.Errorf(\"load passports: %w\", err)\n\t}\n\tif err := store.IngestIdentities(",
-  "\t\treturn fmt.Errorf(\"load passports: %w\", err)\n\t}\n"
+  "\tif err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {",
   "\tif err := store.RecordLoad(context.Background(), map[string]int{passportSource: 0}); err != nil {\n\t\treturn err\n\t}\n"
-  "\tif err := store.IngestIdentities(", CLI, RECORDS),
+  "\tif err := store.IngestIdentities(context.Background(), ids, graph.Lists{Models: true}); err != nil {", CLI, RECORDS),
 
  # Sources of one identity, loaded one after another.
  ("M43", "a bus load erases the grants the inventory listed", PG,
@@ -207,7 +206,7 @@ M = [
  ("M49", "grants come back in another order", PG,
   "FROM permissions ORDER BY id", "FROM permissions ORDER BY name", GRAPH, TURN),
  ("M50", "a snapshot is read statement by statement", PG,
-  "&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}", "nil", GRAPH, MOMENT),
+  "&sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}", "(*sql.TxOptions)(nil)", GRAPH, MOMENT),
 
  ("M51", "a load with a file cut short exits as if it were whole", MAIN,
   "if n := len(rep.Incomplete); n > 0 {", "if n := len(rep.Incomplete); n < 0 {", CLI, RECORDS),
@@ -434,8 +433,8 @@ M = [
   "\t\t\tfor i := range c.Principals {",
   "\t\t\tfor i := range c.Principals {\n\t\t\t\tif i == 0 {\n\t\t\t\t\tcontinue\n\t\t\t\t}", TOKENFUSE, LONG),
  ("M129", "a line whose chain is too long counts as refused", BUS,
-  "Refused: rep.Malformed + rep.ForeignSource}",
-  "Refused: rep.Malformed + rep.ForeignSource + rep.TooLong}", TOKENFUSE, LONG),
+  "Refused: rep.Malformed + rep.ForeignSource, Ahead",
+  "Refused: rep.Malformed + rep.ForeignSource + rep.TooLong, Ahead", TOKENFUSE, LONG),
  ("M130", "the mark outlives the load that no longer calls for it", PG,
   "DELETE FROM on_behalf_of_cut WHERE identity_id = $1 AND source = $2 AND stream = $3",
   "DELETE FROM on_behalf_of_cut WHERE identity_id = $1 AND source = $2 AND stream = $3 AND FALSE", GRAPH, PGLOAD),

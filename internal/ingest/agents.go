@@ -50,6 +50,10 @@ func Agents(data []byte) ([]model.Identity, Report, error) {
 	out := make([]model.Identity, 0, len(in.Agents))
 	for _, a := range in.Agents {
 		rep.Records++
+		if strings.TrimSpace(a.ID) == "" { // it describes nobody
+			rep.Malformed++
+			continue
+		}
 		id := model.Identity{
 			ID:      a.ID,
 			Type:    model.IdentityAgent,

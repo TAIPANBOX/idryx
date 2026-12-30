@@ -18,7 +18,7 @@ func TestMCP(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := MCP(data)
+	ids, _, err := MCP(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +75,7 @@ func TestMCPSameNameDistinctURLsDoNotCollide(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := MCP(data)
+	ids, _, err := MCP(data)
 	if err != nil {
 		t.Fatal(err)
 	}

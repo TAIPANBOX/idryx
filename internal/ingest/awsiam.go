@@ -73,22 +73,34 @@ type awsLastUsed struct {
 
 // AWSIAM parses an IAM account authorization details document into identities.
 // These carry no events; the NHI detectors reason over metadata and permissions.
-func AWSIAM(data []byte) ([]model.Identity, error) {
+// The Report counts what could not be read: a principal with no ARN, a policy
+// whose document does not decode, a date that does not parse. A principal with
+// such a policy reads with fewer rights than it has.
+func AWSIAM(data []byte) ([]model.Identity, Report, error) {
 	var d awsAuthDetails
 	if err := json.Unmarshal(data, &d); err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
+	var rep Report
 
-	managed := managedPolicyIndex(d.Policies)
+	managed := managedPolicyIndex(d.Policies, &rep)
 
 	var out []model.Identity
+	add := func(p awsPrincipal, inline []awsInline) {
+		rep.Records++
+		if p.Arn == "" { // it names nobody, and its rights would be nobody's
+			rep.Malformed++
+			return
+		}
+		out = append(out, principalToIdentity(p, inline, managed, &rep))
+	}
 	for _, p := range d.UserDetailList {
-		out = append(out, principalToIdentity(p, p.UserPolicyList, managed))
+		add(p, p.UserPolicyList)
 	}
 	for _, p := range d.RoleDetailList {
-		out = append(out, principalToIdentity(p, p.RolePolicyList, managed))
+		add(p, p.RolePolicyList)
 	}
-	return out, nil
+	return out, rep, nil
 }
 
 // managedPolicyGrant is what one customer-managed policy allows, resolved
@@ -102,13 +114,15 @@ type managedPolicyGrant struct {
 // DEFAULT version's document, keyed by ARN. The default version is the one
 // in force; an older version that granted less is not what the principal
 // holds today, and reading the wrong one is how a policy that was widened
-// last month still reads as narrow.
-func managedPolicyIndex(policies []awsManagedPolicy) map[string]managedPolicyGrant {
+// last month still reads as narrow. A policy left unresolved is counted in rep.
+func managedPolicyIndex(policies []awsManagedPolicy, rep *Report) map[string]managedPolicyGrant {
 	out := make(map[string]managedPolicyGrant, len(policies))
 	for _, p := range policies {
 		if p.Arn == "" {
+			rep.Malformed++
 			continue
 		}
+		read := false
 		for _, v := range p.PolicyVersionList {
 			if !v.IsDefaultVersion && (p.DefaultVersionID == "" || v.VersionID != p.DefaultVersionID) {
 				continue
@@ -119,21 +133,25 @@ func managedPolicyIndex(policies []awsManagedPolicy) map[string]managedPolicyGra
 			}
 			actions, admin := policyEffect(doc)
 			out[p.Arn] = managedPolicyGrant{actions: actions, admin: admin}
+			read = true
 			break
+		}
+		if !read {
+			rep.Malformed++
 		}
 	}
 	return out
 }
 
-func principalToIdentity(p awsPrincipal, inline []awsInline, managed map[string]managedPolicyGrant) model.Identity {
+func principalToIdentity(p awsPrincipal, inline []awsInline, managed map[string]managedPolicyGrant, rep *Report) model.Identity {
 	id := model.Identity{
 		ID:      p.Arn,
 		Type:    model.IdentityServiceAccount,
 		Source:  "aws_iam",
 		Owner:   ownerFromTags(p.Tags),
-		Created: parseAWSTime(p.CreateDate),
+		Created: parseAWSTime(p.CreateDate, rep),
 	}
-	if t := parseAWSTime(p.RoleLastUsed.LastUsedDate); !t.IsZero() {
+	if t := parseAWSTime(p.RoleLastUsed.LastUsedDate, rep); !t.IsZero() {
 		id.LastUsed = t
 	}
 
@@ -157,6 +175,8 @@ func principalToIdentity(p awsPrincipal, inline []awsInline, managed map[string]
 			var docAdmin bool
 			actions, docAdmin = policyEffect(doc)
 			admin = admin || docAdmin
+		} else {
+			rep.Malformed++
 		}
 		id.Permissions = append(id.Permissions, model.Permission{
 			Name: in.PolicyName,
@@ -192,14 +212,14 @@ func ownerFromTags(tags []awsTag) string {
 // CloudTrail usage records. A permission is marked Used when the principal was
 // observed making calls to the AWS service associated with that policy, enabling
 // the least-privilege detector to distinguish never-exercised capabilities.
-func AWSSIAMWithUsage(iamData, ctData []byte) ([]model.Identity, error) {
-	ids, err := AWSIAM(iamData)
+func AWSSIAMWithUsage(iamData, ctData []byte) ([]model.Identity, Report, error) {
+	ids, rep, err := AWSIAM(iamData)
 	if err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
 	usage, err := CloudTrailUsage(ctData)
 	if err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
 	for i := range ids {
 		usedSvcs := usage[ids[i].ID]
@@ -214,7 +234,7 @@ func AWSSIAMWithUsage(iamData, ctData []byte) ([]model.Identity, error) {
 			}
 		}
 	}
-	return ids, nil
+	return ids, rep, nil
 }
 
 // servicesFromPolicy infers the set of AWS service prefixes covered by a policy
@@ -241,13 +261,15 @@ func servicesFromPolicy(name string) []string {
 	return out
 }
 
-// parseAWSTime parses an IAM ISO-8601 timestamp; returns zero on empty/invalid.
-func parseAWSTime(s string) time.Time {
+// parseAWSTime parses an IAM ISO-8601 timestamp; returns zero on
+// empty and on invalid, and counts the invalid one in rep.
+func parseAWSTime(s string, rep *Report) time.Time {
 	if s == "" {
 		return time.Time{}
 	}
 	if t, err := time.Parse(time.RFC3339, s); err == nil {
 		return t
 	}
+	rep.Malformed++
 	return time.Time{}
 }

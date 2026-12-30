@@ -1,0 +1,312 @@
+#!/usr/bin/env bash
+# The mutants of invariants 26 and 27, one risk level per agent: each one breaks
+# one rule of the level, and each must be caught by the test named beside it,
+# failing on its assertions. A build failure or a panic does not count. The named
+# tests run first against the unchanged tree and must pass there, so a red result
+# means the mutant and not the tree.
+#
+#   scripts/risk-mutants.sh            every mutant that needs no database
+#   scripts/risk-mutants.sh db         those that need Postgres (DATABASE_URL)
+#   scripts/risk-mutants.sh R3 R7      the ones named
+#
+# A mutant replaces one exact piece of source text that must occur exactly once,
+# so a refactor that moves it makes this script fail instead of measuring
+# nothing. Every file is restored from memory after each mutant.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+python3 - "$@" <<'PY'
+import os, re, subprocess, sys
+
+RULE = "internal/risk/risk.go"
+COVER = "internal/risk/planes.go"
+CLASSES = "internal/risk/classes.go"
+CLI = "cmd/idryx/risk.go"
+EXFIL = "internal/detect/detectors/data_exfiltration.go"
+TAINT = "internal/detect/detectors/tainted_agent.go"
+PG = "internal/graph/loadrecord.go"
+STORE = "internal/graph/pgstore.go"
+HUMAN = "internal/risk/render.go"
+WINDOW = "internal/detect/detectors/nhi.go"
+UNROUTED = "internal/detect/detectors/unrouted_egress.go"
+BUS = "internal/ingest/tokenfuse/tokenfuse.go"
+MAIN = "cmd/idryx/main.go"
+
+R = "./internal/risk"
+C = "./cmd/idryx"
+D = "./internal/detect/detectors"
+I = "./internal/ingest"
+T = "./internal/ingest/tokenfuse"
+G = "./internal/graph"
+MODEL = "TestTheLevelAgreesWithTheReferenceModel"
+SHORT = "TestAPlaneLessThanReadIsUnknownNeverBaseline"
+
+QUIET = "TestAJournalDeclaredQuietMayBeEmptyOrOld"
+SILENT = "TestEveryPlaneNamesTheDetectorsThatCouldNotAnswer"
+WHOLE = "TestHumanOutput"
+FILES = "TestAFileThatReadsShortLeavesNoBaseline"
+REFUSED = "TestInventoriesCountWhatTheyCouldNotRead"
+AHEAD = "TestWindowedDetectorsDoNotCountARecordFromAhead"
+
+M = [
+ # id, what the mutant does, file, text, replacement, package, killing test
+ ("R1", "unknown is baseline", RULE,
+  "row.Level = Unknown", "row.Level = Baseline", R, "TestAnAgentNoPlaneObservedIsUnknownNeverBaseline"),
+ ("R2", "the compound rule needs no behaviour", RULE,
+  "if len(did) > 0 && len(other) > 0 {", "if len(did)+len(other) > 1 {", R,
+  "TestBehaviourPlusAnotherClassAtHighIsCriticalAndPostureAloneIsNot"),
+ ("R3", "medium is high", RULE,
+  "case model.SeverityMedium:\n\t\trow.Level = Elevated", "case model.SeverityMedium:\n\t\trow.Level = High", R,
+  "TestTheLevelIsTheHighestFinding"),
+ ("R4", "a plane is declared out though the operator did not say so", COVER,
+  "case slices.Contains(out, p):", "case slices.Contains(out, p) || p == MCP:", R, MODEL),
+ ("R5", "a finding past its window stays", RULE,
+  "if !a.Until.IsZero() && a.Until.Before(in.At) {", "if false && a.Until.Before(in.At) {", R,
+  "TestAReasonEndsWhenItsWindowDoes"),
+ ("R6", "a file that gave no record is read", COVER,
+  "case l.Records <= 0:", "case l.Records < 0:", R, SHORT),
+ ("R7", "a stale file is read", COVER,
+  "case l.Age > StaleAfter:", "case l.Age > 100*StaleAfter:", R, SHORT),
+ ("R8", "refused records take nothing from a plane", COVER,
+  "if l.Refused > 0 {", "if l.Refused < 0 {", R, SHORT),
+ ("R9", "a plane is read on the word of any one of its files", COVER,
+  "case stale:\n\t\treturn Stale, why\n\tcase len(why) > 0:", "case stale && !carried:\n\t\treturn Stale, why\n\tcase len(why) > 0 && !carried:", R, SHORT),
+ ("R10", "an inventory that lists others saw this agent", COVER,
+  "return e.described[p][id.ID]", "return len(e.described[p]) > 0", R, SHORT),
+ ("R11", "an agent no journal holds is seen", RULE,
+  "case !read.observed(p.Plane, id) ||", "case false && !read.observed(p.Plane, id) ||", R, SHORT),
+ ("R12", "an old event still shows the agent", COVER,
+  "if old > SeenWithin || old < -model.MaxAhead {", "if old < -model.MaxAhead {", R, SHORT),
+ ("R13", "an event a day ahead shows the agent", COVER,
+  "if old > SeenWithin || old < -model.MaxAhead {", "if old > SeenWithin || old < -24*model.MaxAhead {", R, SHORT),
+ ("R14", "any producer's event is the spend firewall's", COVER,
+  'return ev.Source == "tokenfuse"', 'return ev.Source != ""', R, SHORT),
+ ("R15", "a bus line typed egress is the sensor's", COVER,
+  'return ev.Source == "" && ev.Type == model.EventEgress', 'return ev.Type == model.EventEgress', R, SHORT),
+ ("R16", "a claimed subject has a level", RULE,
+  "if !id.IsAgent() || ebpfcapture.IsClaimed(id.ID) {", "if !id.IsAgent() {", R,
+  "TestAClaimedSubjectHasNoLevelAndRaisesNone"),
+ ("R17", "a lower bound is not said", RULE,
+  "row.AtLeast = gap && row.Level != Baseline", "row.AtLeast = gap && row.Level == Unknown", R, "TestAGapMakesAHigherLevelALowerBound"),
+ ("R18", "a finding of a window hides one of the record", RULE,
+  "if !lasting[k] {", "if !lasting[k] || !until[k].IsZero() {", R, "TestAReasonEndsWhenItsWindowDoes"),
+ ("R19", "a detector changes class", CLASSES,
+  '"excessive_agency":         {Reach,', '"excessive_agency":         {Behaviour,', R, MODEL),
+ ("R20", "low findings are reasons", RULE,
+  "if k.severity >= model.SeverityMedium {", "if k.severity >= model.SeverityLow {", R, "TestReasonsAreExactAndOrdered"),
+ ("R21", "rows stand in the order of the graph alone", RULE,
+  "if a.Level != b.Level {", "if false && a.Level != b.Level {", R, "TestTheRowsAreOrderedByLevelThenName"),
+ ("R22", "a journal of fetches gives the egress plane", COVER,
+  'return l.Source == "egress"\n', 'return l.Source != ""\n', R, SHORT),
+ ("R23", "the broker's journal gives the spend firewall's plane", COVER,
+  'return !l.is("tokenfuse-mcp") && !l.is("tokenfuse-cloud")', 'return !l.is("tokenfuse-cloud")', R, SHORT),
+ ("R24", "the control plane's journal gives the spend firewall's plane", COVER,
+  'return !l.is("tokenfuse-mcp") && !l.is("tokenfuse-cloud")', 'return !l.is("tokenfuse-mcp")', R, MODEL),
+ ("R25", "a fetch shows the agent in egress", COVER,
+  'return ev.Source == "" && ev.Type == model.EventEgress', 'return ev.Source == "scopyx" || ev.Source == "" && ev.Type == model.EventEgress', R, SHORT),
+ ("R26", "a load stamped ahead is fresh", COVER,
+  "case l.Age < 0:", "case l.Age < -StaleAfter:", R, SHORT),
+ ("R27", "a journal that stopped is fresh", COVER,
+  "case Journal(l.Source) && at.Sub(l.Newest) > StaleAfter:", "case Journal(l.Source) && at.Sub(l.Newest) > SeenWithin:", R, SHORT),
+ ("R28", "a journal of no known age is fresh", COVER,
+  "case Journal(l.Source) && l.Newest.IsZero():\n\t\twhy, stale = append(", "case Journal(l.Source) && l.Newest.IsZero():\n\t\t_, stale = append([]string(nil), \"\"), stale\n\tcase false:\n\t\twhy, stale = append(", R, SHORT),
+ ("R29", "a stale file gives no reason", COVER,
+  'why, stale = append(why, fmt.Sprintf("%s was last read over %d hours ago", name, StaleAfter/time.Hour)), true', 'stale = true', R, WHOLE),
+ ("R30", "a quiet journal need not be declared", COVER,
+  "return Journal(l.Source) && slices.Contains(e.quiet, l.name())", "return Journal(l.Source)", R, QUIET),
+ ("R31", "quiet excuses refused lines", COVER,
+  "	if l.Refused > 0 {", "	if !quiet && l.Refused > 0 {", R, QUIET),
+ ("R32", "a quiet journal carries the plane alone", COVER,
+  "carried = carried || carries(p, l) && len(sound) == 0", "carried = carried || carries(p, l) && len(sound) >= 0", R, QUIET),
+ ("R33", "a quiet journal nobody read is accepted", COVER,
+  "return Journal(l.Source) && l.name() == name", "return Journal(l.Source) || l.name() == name", R, QUIET),
+ ("R34", "a claim takes nothing from baseline", RULE,
+  "if row.Level == Baseline && (gap || len(about) > 0) {", "if row.Level == Baseline && gap {", R, "TestAFindingAboutAClaimTakesBaselineAway"),
+ ("R35", "a claim raises the level", RULE,
+  "level(&row, found[id.ID], found[claimed])", "level(&row, append(found[id.ID], found[claimed]...), found[claimed])", R, "TestAClaimedSubjectHasNoLevelAndRaisesNone"),
+ ("R36", "a low finding about a claim takes baseline away", RULE,
+  "(gap || len(about) > 0)", "(gap || len(row.Claimed) > 0)", R, "TestAFindingAboutAClaimTakesBaselineAway"),
+ ("R37", "the reason does not say it is about a claim", RULE,
+  "reason.Detector = ClaimedReason + reason.Detector", 'reason.Detector = "" + reason.Detector', R, "TestAFindingAboutAClaimTakesBaselineAway"),
+ ("R38", "a subject with no level is left out", RULE,
+  "r.NoLevel = withNoLevel(r.NoLevel, found)", "_ = withNoLevel", R, "TestASubjectWithFindingsAndNoLevelIsNamed"),
+ ("R39", "a finding of a gap is a note alone", RULE,
+  "return a.Gap && slices", "return false && a.Gap && slices", R, "TestAFindingOfAGapIsNotObserved"),
+ ("R40", "a detector with no class counts as another class", RULE,
+  "case reason.Class == Unclassified:\n", "", R, "TestADetectorWithNoClassIsUnclassified"),
+ ("R41", "a detector stands on a plane no level waits for", CLASSES,
+  '"beaconing":                {Behaviour, []Plane{Egress}}', '"beaconing":                {Behaviour, []Plane{SignIn}}', R, SILENT),
+ ("R42", "the sign-in plane is not reported", COVER,
+  "for _, p := range slices.Concat(required, unwaited) {", "for _, p := range slices.Concat(required, unwaited[1:]) {", R, SILENT),
+ ("R43", "a level waits for the sign-in plane", RULE,
+  "case p.State == Declared || slices.Contains(unwaited, p.Plane):", "case p.State == Declared:", R, "TestSignInIsReadOnItsOwnAndMovesNoLevel"),
+ ("R44", "a detector with no journal of its own is not named", COVER,
+  "if state != Read || own != nil && !slices.ContainsFunc(e.of(p), own) {", "if state != Read || false && own != nil {", R, "TestADetectorWhoseJournalWasNotReadIsNamedOnAReadPlane"),
+ ("H1", "an agent's name reaches the terminal as written", HUMAN,
+  "strings.ToUpper(string(row.Level)), bound, printable(row.Agent))", "strings.ToUpper(string(row.Level)), bound, row.Agent)", R, WHOLE),
+ ("H2", "an attestation reaches the terminal as written", HUMAN,
+  "c.DelegationDepth, printable(c.Attestation), c.Privileged", "c.DelegationDepth, c.Attestation, c.Privileged", R, WHOLE),
+ ("H3", "a lower bound is not printed", HUMAN,
+  'bound = " (at least)"', 'bound = ""', R, WHOLE),
+ ("H4", "not observed is not printed", HUMAN,
+  "if len(row.NotObserved) > 0 {", "if false && len(row.NotObserved) > 0 {", R, WHOLE),
+ ("H5", "declared out is not printed beside an agent", HUMAN,
+  "if len(row.DeclaredOut) > 0 {", "if false && len(row.DeclaredOut) > 0 {", R, WHOLE),
+ ("H6", "a name with spaces is not quoted", HUMAN,
+  "return r <= ' ' || r > '~'", "return r < ' ' || r > '~'", R, WHOLE),
+ ("H7", "the journals of a plane are not printed", HUMAN,
+  "if len(p.Streams) > 0 {", "if false && len(p.Streams) > 0 {", R, WHOLE),
+ ("H8", "a subject with no level reaches the terminal as written", HUMAN,
+  "printable(s.Subject)", "s.Subject", R, "TestASubjectWithFindingsAndNoLevelIsNamed"),
+ ("C1", "a file not read to its end refused nothing", CLI,
+  "if slices.Contains(rep.Incomplete, f.File) {", "if false && slices.Contains(rep.Incomplete, f.File) {", C, "TestBusLoadsOfAnEmptyAndAnUnreadFile"),
+ ("C2", "a refused bus line is not counted", CLI,
+  "refused := f.Refused + f.Ahead", "refused := f.Ahead", C, FILES),
+ ("C3", "a refused egress record is not counted", MAIN,
+  "read.add(journal(spec.Source, spec.Path, events, rep.Malformed, read.at))", "read.add(journal(spec.Source, spec.Path, events, 0, read.at))", C, FILES),
+ ("C4", "the environment's planes are not read", CLI,
+  "from, counted = riskPlanesEnv, os.Getenv(riskPlanesEnv)", "from, counted = riskPlanesEnv, \"\"", C,
+  "TestRiskPlanesComeFromTheFlagThenTheEnvironment"),
+ ("C5", "a refused inventory record is not counted", MAIN,
+  "read.add(described(spec.Source, spec.Path, ids, rep.Malformed))\n\t\treportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// Event sources.",
+  "read.add(described(spec.Source, spec.Path, ids, 0))\n\t\treportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// Event sources.", C, FILES),
+ ("C6", "a refused Passport is not counted", MAIN,
+  "read.add(described(passportSource, dirOrGlob, ids, rep.Malformed))", "read.add(described(passportSource, dirOrGlob, ids, 0))", C, FILES),
+ ("C7", "a producer whose own lines were all refused leaves no record", CLI,
+  "silent = append(silent, f.Producer)", "_ = silent", C, "TestBusLoadsOfAnEmptyAndAnUnreadFile"),
+ ("C8", "an IAM export read with CloudTrail leaves no record", MAIN,
+  "read.add(described(spec.Source, spec.Path, ids, rep.Malformed))\n\t\treportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// gcp_iam",
+  "reportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// gcp_iam", C, FILES),
+ ("C9", "a GCP export read with an audit log leaves no record", MAIN,
+  "read.add(described(spec.Source, spec.Path, ids, rep.Malformed))\n\t\treportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// Inventory",
+  "reportIngest(spec.Source, spec.Path, rep)\n\t\treturn nil\n\t}\n\n\t// Inventory", C, FILES),
+ ("C10", "a bus line from ahead is not counted", CLI,
+  "refused := f.Refused + f.Ahead", "refused := f.Refused", C, "TestARecordFromAheadRaisesNothing"),
+ ("C11", "a flow from ahead is not counted", CLI,
+  "l.Records, l.Refused = l.Records-ahead, l.Refused+ahead", "l.Records -= ahead", C, FILES),
+ ("C12", "the moment is taken after the sources are read", CLI,
+  "read := &coverage{at: now()}\n\tg, err := buildGraphCovering(context.Background(), read, *source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)", "read := &coverage{}\n\tg, err := buildGraphCovering(context.Background(), read, *source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)\n\tread.at = now()", C, "TestTheMomentIsTakenBeforeAnythingIsRead"),
+ ("C13", "a file's own name gives a source", CLI,
+  "silent = []string{named}", "silent = []string{strings.TrimSuffix(filepath.Base(f.File), \".ndjson\")}", C, "TestAFileNameOnTheBusSpeaksForNoInventory"),
+ ("C14", "a load of the bus may be on record as an inventory", MAIN,
+  "Journal: journal,", "Journal: risk.Journal(l.Source),", C, "TestAFileNameOnTheBusSpeaksForNoInventory"),
+ ("C15", "what a file of several sources lost is laid to none of them", CLI,
+  "silent = slices.Clone(f.May)", "silent = nil", C, "TestAFileOfSeveralSourcesIsShortForAllOfThem"),
+ ("L1", "a policy that does not decode is not counted", "internal/ingest/awsiam.go",
+  "if !read {", "if false && !read {", I, REFUSED),
+ ("L2", "an agent with no id is described", "internal/ingest/agents.go",
+  'if strings.TrimSpace(a.ID) == "" {', 'if false && strings.TrimSpace(a.ID) == "" {', I, REFUSED),
+ ("L3", "a line from ahead is the newest of its journal", BUS,
+  "if ts.After(latest) {", "if false && ts.After(latest) {", T, "TestALineFromAheadIsCountedAndIsNotTheNewest"),
+ ("D1", "a threshold finding lasts as long as its newest event", EXFIL,
+  "nthNewest(counted, dlpBlockThreshold)", "nthNewest(counted, 1)", D, "TestWindowedFindingsSayWhenTheyEnd"),
+ ("D2", "a windowed finding lasts as long as the record", TAINT,
+  "\t\t\tUntil:      newest.Add(taintBlockWindow),\n", "", D,
+  "TestWindowedFindingsSayWhenTheyEnd"),
+ ("D3", "a record from ahead is inside every window", WINDOW,
+  "return age <= window && age >= -model.MaxAhead", "return age <= window", D, AHEAD),
+ ("D4", "a record an hour ahead is outside every window", WINDOW,
+  "return age <= window && age >= -model.MaxAhead", "return age <= window && age >= 0", D, AHEAD),
+ ("D5", "an agent that was not judged is no gap", UNROUTED,
+  "\t\t\t\tGap:        true,\n", "", D, "TestAGovernedAgentTheSensorNeverSawIsReportedAsUnjudged"),
+]
+
+LATEST = "TestRiskOverPostgresGoesByTheLatestLoadOfEachFile"
+HALF = "TestALoadThatEndsHalfWayVouchesForNothing"
+SAME = "TestRiskOverPostgresIsTheRiskFromTheFiles"
+TURNS = "TestPgLoadsOfOneSourceFollowEachOther"
+
+# Those of the Postgres record of what was loaded.
+DB = [
+ ("P1", "the database keeps whom an earlier load described", PG,
+  "`DELETE FROM coverage_identities WHERE source = $1 AND file = $2`", "`DELETE FROM coverage_identities WHERE source = $1 AND file = $2 AND FALSE`", C, LATEST),
+ ("P2", "a load in the database never ages", PG,
+  "l.Age = time.Duration(seconds) * time.Second", "l.Age = time.Duration(seconds) * 0", C, LATEST),
+ ("P3", "two files of one name are one in the database", CLI,
+  "if abs, err := filepath.Abs(path); err == nil {\n\t\treturn abs\n\t}\n\treturn path", "return filepath.Base(path)", C, LATEST),
+ ("P4", "a load of the bus records nothing", MAIN,
+  "covered, err := beginCoverage(store, true, busLoads(*source, rep)...)", "covered, err := beginCoverage(store, true)", C, SAME),
+ ("P5", "a load of an inventory records nothing", MAIN,
+  "covered, err := beginCoverage(store, false, described(*source, fs.Arg(0), ids, rep.Malformed))", "covered, err := beginCoverage(store, false)", C, SAME),
+ ("P6", "passports of a run over --db count for nothing", MAIN,
+  "if err := loadPassports(snap, passports, read); err != nil {", "if err := loadPassports(snap, passports, nil); err != nil {", C,
+  "TestRiskOverPostgresReadsPassportsGivenToTheRun"),
+ ("P7", "nothing marks a file before its data is written", PG,
+  "if err := w.put(ctx, marks, nil); err != nil {", "if err := w.put(ctx, marks[:0], nil); err != nil {", C, HALF),
+ ("P8", "the mark keeps the word of the load before", PG,
+  "marks[i] = CoverageLoad{Source: l.Source, File: l.File}", "marks[i] = l", C, HALF),
+ ("P9", "loads of one source do not wait for each other", PG,
+  "`SELECT pg_advisory_lock($1::int, hashtext($2))`", "`SELECT pg_advisory_lock_shared($1::int, hashtext($2))`", G, TURNS),
+ ("P10", "the record and the graph are read at two moments", STORE,
+  "\tstore, err := snapshot(ctx, tx)\n", "\tstore, err := s.Snapshot(ctx)\n", G, "TestPgCoverageAndSnapshotAreOneMoment"),
+ ("P11", "an old export goes on vouching under its own name", PG,
+  "query, args := `DELETE FROM coverage_loads WHERE source = $1 AND file <> ALL($2::text[])`", "query, args := `DELETE FROM coverage_loads WHERE FALSE AND source = $1 AND file <> ALL($2::text[])`", C, LATEST),
+ ("P12", "a whole journal takes the place of a short one", PG,
+  "AND name = $3 AND records > 0 AND refused = 0`", "AND name = $3`", C, LATEST),
+ ("P13", "one stream of the bus takes the place of another", PG,
+  "AND name = $3 AND records > 0", "AND name <> $3 || '?' AND records > 0", C, LATEST),
+ ("P14", "the database does not say how new a journal is", PG,
+  "l.Newest = newest.Time", "l.Newest = time.Now()", C, LATEST),
+ ("P15", "a load that is on record goes on holding its sources", PG,
+  "if err == nil {\n\t\tw.Close()\n\t}\n\treturn err", "return err", G, "TestPgARecordedLoadLetsItsOwnProcessLoadAgain"),
+ ("P16", "a load waits for ever", PG,
+  "context.WithTimeout(ctx, coverageWait)", "context.WithTimeout(ctx, 40*coverageWait)", G, "TestPgALoadDoesNotWaitForEver"),
+ ("P17", "a closed load goes back to the pool with its lock", PG,
+  "`SELECT pg_advisory_unlock_all()`", "`SELECT 1`", G, TURNS),
+ ("P18", "a file's own name gives a source in the database", CLI,
+  "silent = []string{named}", "silent = []string{strings.TrimSuffix(filepath.Base(f.File), \".ndjson\")}", C, "TestABusFileNamedAsAnInventoryLeavesItsRecordAlone"),
+]
+
+args = sys.argv[1:]
+everything = {m[0]: m for m in M + DB}
+if args == ["db"]:
+    todo = DB
+elif args:
+    unknown = set(args) - set(everything)
+    if unknown:
+        sys.exit(f"FAIL: no such mutant: {', '.join(sorted(unknown))}")
+    todo = [everything[a] for a in args]
+else:
+    todo = M
+tags = []
+if any(m in DB for m in todo):
+    if not os.environ.get("DATABASE_URL"):
+        sys.exit("FAIL: these mutants need a database: set DATABASE_URL")
+    tags = ["-tags", "integration"]
+
+def test(pkg, name):
+    r = subprocess.run(["go", "test", *tags, "-count=1", "-vet=off", "-timeout=120s", "-v",
+                        "-run", f"^{name}$", pkg], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+for pkg, name in sorted({(m[5], m[6]) for m in todo}):
+    rc, out = test(pkg, name)
+    if rc != 0 or f"--- PASS: {name} " not in out:
+        print(out[-3000:])
+        sys.exit(f"FAIL: {name} does not pass on the unchanged tree, so no mutant can be judged by it")
+
+bad = 0
+for mid, what, path, old, new, pkg, name in todo:
+    src = open(path).read()
+    if src.count(old) != 1:
+        print(f"STALE      {mid}  {what}: its text occurs {src.count(old)} times in {path}")
+        bad += 1
+        continue
+    try:
+        open(path, "w").write(src.replace(old, new))
+        rc, out = test(pkg, name)
+    finally:
+        open(path, "w").write(src)
+    if rc == 0:
+        verdict = "SURVIVED"
+    elif "panic:" in out or f"--- FAIL: {name} " not in out or not re.search(r"_test\.go:\d+: ", out):
+        verdict = "NO VERDICT"
+        print(out[-1500:])
+    else:
+        verdict = "killed"
+    bad += verdict != "killed"
+    print(f"{verdict:<10} {mid}  {what}  ({name})", flush=True)
+
+print(f"{len(todo) - bad} of {len(todo)} mutants killed")
+sys.exit(1 if bad else 0)
+PY

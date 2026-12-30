@@ -127,7 +127,7 @@ func TestManagedPolicyUsesTheDefaultVersion(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := AWSIAM(data)
+	ids, _, err := AWSIAM(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,7 +159,7 @@ func TestManagedPolicyWithoutADocumentKeepsItsName(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := AWSIAM(data)
+	ids, _, err := AWSIAM(data)
 	if err != nil {
 		t.Fatal(err)
 	}

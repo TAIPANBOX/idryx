@@ -35,19 +35,29 @@ type azureRoleAssignment struct {
 // Owner / Contributor / *Administrator are treated as admin-equivalent. An
 // expired password credential is surfaced as the LastUsed proxy is unavailable;
 // the principal's enabled flag and owners drive staleness/orphan detection.
-func Azure(data []byte) ([]model.Identity, error) {
+func Azure(data []byte) ([]model.Identity, Report, error) {
 	var in azureInventory
 	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
+	var rep Report
 
 	rolesByPrincipal := map[string][]string{}
 	for _, a := range in.RoleAssignments {
+		if a.PrincipalID == "" || a.RoleDefinitionID == "" {
+			rep.Malformed++
+			continue
+		}
 		rolesByPrincipal[a.PrincipalID] = append(rolesByPrincipal[a.PrincipalID], a.RoleDefinitionID)
 	}
 
 	out := make([]model.Identity, 0, len(in.ServicePrincipals))
 	for _, sp := range in.ServicePrincipals {
+		rep.Records++
+		if sp.ID == "" {
+			rep.Malformed++
+			continue
+		}
 		id := model.Identity{
 			ID:     "azure:" + sp.ID,
 			Type:   model.IdentityServiceAccount,
@@ -63,13 +73,13 @@ func Azure(data []byte) ([]model.Identity, error) {
 		}
 		// The most recent credential expiry stands in for a freshness signal:
 		// a long-expired secret on an enabled principal is a stale-credential risk.
-		if t := latestTime(sp.PasswordCredentialEnds); !t.IsZero() {
+		if t := latestTime(sp.PasswordCredentialEnds, &rep); !t.IsZero() {
 			id.LastUsed = t
 		}
 		id.Privileged = id.HasAdmin()
 		out = append(out, id)
 	}
-	return out, nil
+	return out, rep, nil
 }
 
 // azureRoleEscalationActions records, for the Azure built-in roles that carry
@@ -146,10 +156,13 @@ func firstNonEmpty(ss []string) string {
 
 // latestTime parses RFC3339 timestamps and returns the most recent; zero if none
 // parse.
-func latestTime(ss []string) time.Time {
+func latestTime(ss []string, rep *Report) time.Time {
 	var latest time.Time
 	for _, s := range ss {
-		if t, err := time.Parse(time.RFC3339, s); err == nil && t.After(latest) {
+		t, err := time.Parse(time.RFC3339, s)
+		if err != nil {
+			rep.Malformed++
+		} else if t.After(latest) {
 			latest = t
 		}
 	}

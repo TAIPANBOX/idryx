@@ -28,11 +28,12 @@ type mcpServer struct {
 // when it is neither listed in the registry nor explicitly sanctioned. A tool
 // whose name implies broad or destructive action is flagged admin-equivalent,
 // surfacing tool-poisoning risk to the over-privileged and shadow_mcp detectors.
-func MCP(data []byte) ([]model.Identity, error) {
+func MCP(data []byte) ([]model.Identity, Report, error) {
 	var in mcpInventory
 	if err := json.Unmarshal(data, &in); err != nil {
-		return nil, err
+		return nil, Report{}, err
 	}
+	var rep Report
 
 	registry := make(map[string]bool, len(in.Registry))
 	for _, r := range in.Registry {
@@ -41,6 +42,11 @@ func MCP(data []byte) ([]model.Identity, error) {
 
 	out := make([]model.Identity, 0, len(in.Servers))
 	for _, s := range in.Servers {
+		rep.Records++
+		if s.Name == "" && s.URL == "" {
+			rep.Malformed++
+			continue
+		}
 		sanctioned := registry[s.Name]
 		if s.Sanctioned != nil {
 			sanctioned = *s.Sanctioned
@@ -67,5 +73,5 @@ func MCP(data []byte) ([]model.Identity, error) {
 		id.Privileged = id.HasAdmin()
 		out = append(out, id)
 	}
-	return out, nil
+	return out, rep, nil
 }

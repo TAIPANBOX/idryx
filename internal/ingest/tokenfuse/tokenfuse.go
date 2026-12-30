@@ -128,11 +128,19 @@ type FileTally struct {
 	// stream.Policy.Producer), and Declared whether its stream is a known one.
 	Producer string
 	Declared bool
+	// May is every source a known stream may carry, sorted: what the file lost may
+	// be of any of them.
+	May []string
 	// Lines is how many non-blank lines were read, and Refused how many of them
 	// were not ingested: malformed, or claiming a source the file may not carry.
 	Lines, Refused int
-	// Sources is whose events were ingested from it, sorted.
+	// Ahead is how many of the ingested lines are dated further ahead of the clock
+	// than model.MaxAhead.
+	Ahead int
+	// Sources is whose events were ingested from it, sorted, and Newest the time of
+	// each one's newest event that is not Ahead.
 	Sources []string
+	Newest  map[string]time.Time
 }
 
 // SourceTally is what one source contributed to a Report.
@@ -165,6 +173,9 @@ type UnknownFile struct {
 // claimed source per line cannot make a Report the size of its log; the
 // ForeignSource count stays whole.
 const maxForeignPairs = 64
+
+// now is the clock a record is found to be ahead of.
+var now = time.Now
 
 // maxLine is the longest line the reader takes. A longer one ends the scan of
 // its file, and Report.Incomplete says so.
@@ -272,6 +283,13 @@ func StderrSummary(rep Report) string {
 	}
 	if rep.Malformed > 0 {
 		parts = append(parts, fmt.Sprintf("%d line(s) read, %d malformed", rep.Lines, rep.Malformed))
+	}
+	ahead := 0
+	for _, f := range rep.Files {
+		ahead += f.Ahead
+	}
+	if ahead > 0 {
+		parts = append(parts, fmt.Sprintf("%d line(s) dated more than %v ahead of this clock, which no detector with a window counts", ahead, model.MaxAhead))
 	}
 	if rep.TooLong > 0 {
 		parts = append(parts, fmt.Sprintf("%d line(s) with an on_behalf_of of more than %d entries, which agent-passport SPEC 5.1 forbids: every principal was taken, the order was not",
@@ -458,6 +476,7 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	if file != "" {
 		stem, name = stream.Stem(file), filepath.Base(file)
 	}
+	latest, ahead, newest := now().Add(model.MaxAhead), 0, map[string]time.Time{}
 	foreign := map[string]*Foreign{}
 	unknown := map[string]*UnknownFile{}
 	agentAt := map[string]int{} // agent id -> its place in identities
@@ -606,6 +625,11 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 			tally.Read++
 		}
 		rep.Sources[env.Source] = tally
+		if ts.After(latest) {
+			ahead++
+		} else if ts.After(newest[env.Source]) {
+			newest[env.Source] = ts
+		}
 		events = append(events, model.Event{
 			Time:       ts,
 			IdentityID: env.AgentID,
@@ -625,9 +649,11 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	if sc.Err() != nil {
 		rep.Incomplete = append(rep.Incomplete, file)
 	}
-	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource}
+	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource, Ahead: ahead, Newest: newest}
 	if pol != nil {
-		tally.Producer, tally.Declared = pol.Producer(stem)
+		if tally.Producer, tally.Declared = pol.Producer(stem); tally.Declared {
+			tally.May = pol.AllowedFor(stem)
+		}
 	}
 	for source := range rep.Sources {
 		tally.Sources = append(tally.Sources, source)

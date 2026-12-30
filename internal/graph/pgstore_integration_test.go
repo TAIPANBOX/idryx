@@ -30,7 +30,7 @@ func testDB(t *testing.T) *PgStore {
 		t.Fatalf("open: %v", err)
 	}
 	// Clean slate for a deterministic test.
-	if _, err := s.db.Exec(`TRUNCATE events, identities RESTART IDENTITY CASCADE`); err != nil {
+	if _, err := s.db.Exec(`TRUNCATE events, identities, coverage_loads RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
 	t.Cleanup(func() { s.Close() })

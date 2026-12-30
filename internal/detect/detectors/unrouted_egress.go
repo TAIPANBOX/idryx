@@ -182,6 +182,7 @@ func (d *UnroutedEgress) Detect(g graph.Reader) []model.Alert {
 				IdentityID: agent,
 				Severity:   model.SeverityInfo,
 				Time:       now(),
+				Gap:        true,
 			}))
 			continue
 		}

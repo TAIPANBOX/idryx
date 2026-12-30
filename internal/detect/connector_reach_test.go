@@ -23,13 +23,13 @@ import (
 
 // fixtureGraph parses a bundled fixture with the real connector and returns
 // the graph a CLI run would build from it.
-func fixtureGraph(t *testing.T, path string, parse func([]byte) ([]model.Identity, error)) graph.Reader {
+func fixtureGraph(t *testing.T, path string, parse func([]byte) ([]model.Identity, ingest.Report, error)) graph.Reader {
 	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ids, err := parse(data)
+	ids, _, err := parse(data)
 	if err != nil {
 		t.Fatalf("parse %s: %v", path, err)
 	}
@@ -59,7 +59,7 @@ func TestPrivilegeEscalationReachableFromBundledConnectors(t *testing.T) {
 	cases := []struct {
 		name    string
 		fixture string
-		parse   func([]byte) ([]model.Identity, error)
+		parse   func([]byte) ([]model.Identity, ingest.Report, error)
 		want    []string
 		wantNot []string
 		why     string

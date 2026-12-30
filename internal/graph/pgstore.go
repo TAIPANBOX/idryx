@@ -707,12 +707,36 @@ func QuoteLiteral(s string) string {
 // An event and its further producers are in two tables, and a load committed
 // between the two statements would otherwise return the event without them.
 func (s *PgStore) Snapshot(ctx context.Context) (*Store, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, oneMoment)
 	if err != nil {
 		return nil, err
 	}
 	defer tx.Rollback() //nolint:errcheck // nothing was written
+	return snapshot(ctx, tx)
+}
 
+// SnapshotWithCoverage is Snapshot with what every file gave at its latest load,
+// both as of one moment: read apart, a load between the two could change the graph
+// under a record that vouches for what it was.
+func (s *PgStore) SnapshotWithCoverage(ctx context.Context) (*Store, []CoverageLoad, error) {
+	tx, err := s.db.BeginTx(ctx, oneMoment)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback() //nolint:errcheck // nothing was written
+	loads, err := coverage(ctx, tx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read what was loaded: %w", err)
+	}
+	store, err := snapshot(ctx, tx)
+	return store, loads, err
+}
+
+// oneMoment is a transaction whose every read sees the database as it was at the
+// first of them.
+var oneMoment = &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+
+func snapshot(ctx context.Context, tx *sql.Tx) (*Store, error) {
 	priv := map[string]bool{}
 	idRows, err := tx.QueryContext(ctx, `SELECT id, privileged FROM identities`)
 	if err != nil {

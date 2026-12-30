@@ -114,7 +114,7 @@ func TestAWSIAMWithUsage(t *testing.T) {
 		}
 	}]}`)
 
-	ids, err := AWSSIAMWithUsage(iamData, ctData)
+	ids, _, err := AWSSIAMWithUsage(iamData, ctData)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestAWSIAMWithUsageAdmin(t *testing.T) {
 		}
 	}]}`)
 
-	ids, err := AWSSIAMWithUsage(iamData, ctData)
+	ids, _, err := AWSSIAMWithUsage(iamData, ctData)
 	if err != nil {
 		t.Fatal(err)
 	}

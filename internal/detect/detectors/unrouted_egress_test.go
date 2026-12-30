@@ -121,6 +121,9 @@ func TestAGovernedAgentTheSensorNeverSawIsReportedAsUnjudged(t *testing.T) {
 	if !ok {
 		t.Fatal("a governed agent the sensor never saw must be reported, not silently dropped")
 	}
+	if !a.Gap {
+		t.Error("the agent was not judged, and the finding does not say it is a gap")
+	}
 	if a.Severity != model.SeverityInfo {
 		t.Errorf("severity = %v, want info: this is missing evidence, not a finding about the agent", a.Severity)
 	}
@@ -169,6 +172,9 @@ func TestPrivateRangeDestinationsAreNotJudgedAndAreCounted(t *testing.T) {
 	}
 	if a.Severity != model.SeverityInfo {
 		t.Errorf("severity = %v, want info: nothing here was the plane's to decide", a.Severity)
+	}
+	if a.Gap {
+		t.Error("a claim the sensor saw reach nothing public was looked at, and is no gap")
 	}
 	if !strings.Contains(a.Summary, "7 connection(s) to private, loopback or carrier-NAT ranges not judged") {
 		t.Errorf("every excluded destination must be counted where a reader sees it, got: %s", a.Summary)

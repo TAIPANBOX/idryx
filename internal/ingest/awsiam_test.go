@@ -22,7 +22,7 @@ func TestAWSIAM(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := AWSIAM(data)
+	ids, _, err := AWSIAM(data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestAWSIAMCarriesRealPolicyARN(t *testing.T) {
 	  ]
 	}`)
 
-	ids, err := AWSIAM(data)
+	ids, _, err := AWSIAM(data)
 	if err != nil {
 		t.Fatal(err)
 	}

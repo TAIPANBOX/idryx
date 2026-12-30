@@ -41,14 +41,18 @@ func (d *MCPDrift) Detect(g graph.Reader) []model.Alert {
 			continue
 		}
 		count := 0
+		var newest time.Time
 		for _, e := range id.Events {
 			if e.Type != model.EventMCPDrift {
 				continue
 			}
-			if now().Sub(e.Time) > mcpDriftWindow {
+			if !within(mcpDriftWindow, e.Time) {
 				continue
 			}
 			count++
+			if e.Time.After(newest) {
+				newest = e.Time
+			}
 		}
 		if count == 0 {
 			continue
@@ -68,6 +72,7 @@ func (d *MCPDrift) Detect(g graph.Reader) []model.Alert {
 			IdentityID: id.ID,
 			Severity:   sev,
 			Time:       now(),
+			Until:      newest.Add(mcpDriftWindow),
 		}))
 	}
 	return alerts
