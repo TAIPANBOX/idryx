@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
@@ -21,8 +20,44 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/risk"
 )
 
-// riskPlanesEnv names the planes that count where --planes is not given.
-const riskPlanesEnv = "IDRYX_RISK_PLANES"
+// riskPlanesEnv names the planes that count where --planes is not given, and
+// riskQuietEnv the journals known to be quiet where --quiet is not.
+const (
+	riskPlanesEnv = "IDRYX_RISK_PLANES"
+	riskQuietEnv  = "IDRYX_RISK_QUIET"
+)
+
+// riskSettings are what the operator said about the evidence, which `idryx risk`
+// and `idryx serve` take in the same way.
+type riskSettings struct {
+	planes, quiet *string
+}
+
+func riskFlags(fs *flag.FlagSet) riskSettings {
+	return riskSettings{
+		planes: fs.String("planes", "", "comma-separated planes that count for the risk level: registry,permissions,spend_firewall,egress,mcp, or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)"),
+		quiet:  fs.String("quiet", "", "comma-separated file names of journals known to be quiet: such a journal may be empty or hold nothing new, beside another of its source (e.g. tokenfuse-mcp.ndjson; env "+riskQuietEnv+")"),
+	}
+}
+
+// orEnv is the value of a flag, or of the environment where the flag is empty, and
+// which of the two it came from.
+func orEnv(flag, value, env string) (from, _ string) {
+	if value != "" {
+		return flag, value
+	}
+	return env, os.Getenv(env)
+}
+
+// declaredOut are the planes the operator does not run.
+func (r riskSettings) declaredOut() ([]risk.Plane, error) {
+	from, counted := orEnv("--planes", *r.planes, riskPlanesEnv)
+	out, err := risk.ParsePlanes(counted)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", from, err)
+	}
+	return out, nil
+}
 
 // coverage collects what a run read, file by file. A nil one collects nothing,
 // which is what every command but risk asks for.
@@ -155,9 +190,8 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 		ctPath     = fs.String("cloudtrail", "", "CloudTrail log to enrich aws_iam permission usage (with --source aws_iam or --load aws_iam:<path>; an error when the run reads neither)")
 		auditPath  = fs.String("gcp-audit", "", "Cloud Audit Log to enrich gcp_iam permission usage (with --source gcp_iam or --load gcp_iam:<path>; an error when the run reads neither)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
-		planes     = fs.String("planes", "", "comma-separated planes that count: registry,permissions,spend_firewall,egress,mcp, or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)")
 	)
-	quiet := fs.String("quiet", "", "comma-separated file names of journals known to be quiet: such a journal may be empty or hold nothing new, beside another of its source (e.g. tokenfuse-mcp.ndjson)")
+	settings := riskFlags(fs)
 	var loads loadList
 	fs.Var(&loads, "load", "source:path to stitch into one graph; repeatable (e.g. --load agents:a.json --load mcp:m.json)")
 	db := fs.String("db", "", "Postgres DSN to read the graph from instead of a file")
@@ -177,13 +211,9 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 	if *format != "human" && *format != "json" {
 		return fmt.Errorf("unknown format %q", *format)
 	}
-	from, counted := "--planes", *planes
-	if counted == "" {
-		from, counted = riskPlanesEnv, os.Getenv(riskPlanesEnv)
-	}
-	out, err := risk.ParsePlanes(strings.TrimSpace(counted))
+	out, err := settings.declaredOut()
 	if err != nil {
-		return fmt.Errorf("%s: %w", from, err)
+		return err
 	}
 
 	// Taken before anything is read, so a finding the detectors still make is
@@ -193,9 +223,10 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 	if err != nil {
 		return err
 	}
-	journals, err := risk.ParseQuiet(*quiet, read.loads)
+	from, names := orEnv("--quiet", *settings.quiet, riskQuietEnv)
+	journals, err := risk.ParseQuiet(names, read.loads)
 	if err != nil {
-		return fmt.Errorf("--quiet: %w", err)
+		return fmt.Errorf("%s: %w", from, err)
 	}
 	report := risk.Assess(risk.Input{
 		Identities:  g.Identities(),

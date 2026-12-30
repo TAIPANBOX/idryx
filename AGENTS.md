@@ -18,7 +18,7 @@ go test ./...                     # all packages MUST be ok
 ./scripts/ebpf-optional.sh        # invariant 4, the eBPF layer is optional
 ./scripts/diagrams-match-detectors.sh  # invariant 8, the pictures count what exists
 ./scripts/detectors-complete.sh   # every detector registered, tested, with a class and a plane
-./scripts/risk-mutants.sh         # invariants 26 and 27, each rule of the level can still fail
+./scripts/risk-mutants.sh         # invariants 26 to 28, each rule of the level can still fail
 ./scripts/compat-surface.sh       # invariant 16, the promised surface is in the code
 ./scripts/features-are-bound.sh   # invariant 17, every scenario names a test that exists
 ./scripts/usage-gaps-complete.sh  # invariant 19, the usage report's names are one list
@@ -1337,6 +1337,23 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    one order: the same graph gives the same bytes. *(test:
    `TestALevelNeverStandsWithoutItsReason`, `TestReasonsAreExactAndOrdered`,
    `TestSameGraphSameOutputByteForByte`)*
+
+28. **`/api/risk` is `idryx risk`, and the dashboard never draws a missing level
+   as `baseline`** (@decided 2026-12-29). The route gives the bytes of
+   `idryx risk --format json` on the same sources, planes and quiet journals,
+   but for the time, and both commands take the two settings through one
+   function (`riskFlags`). A served graph ages: the time since it was read is
+   added to the age of everything it was read from, so a graph that is not read
+   again stops being evidence after 48 hours. The API has no authentication, so
+   the levels are computed once for a reading and at most once a minute.
+   `no_level` may name a person; `/api/identities` and `/api/alerts` already do,
+   under the same limits. In the page `unknown`, a level that did not come and a
+   level the page does not know have a dashed frame and no colour of `baseline`,
+   and every string of the document is escaped. The page's script is run by node
+   in the tests, and CI fails where node is missing. *(test:
+   `TestTheRiskRouteGivesTheBytesOfTheCommand`, `internal/server/risk_test.go`,
+   `internal/server/risk_page_test.go`; gate: S1 to S18 of
+   `scripts/risk-mutants.sh`)*
 
 ## Standing rule
 

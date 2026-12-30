@@ -11,8 +11,8 @@
     "and daemon, and it is why `subcommand` exists as a checked field. A manifest",
     "that gave each component its own package would have had to invent one.",
     "",
-    "IDRYX_RISK_PLANES stands under idryx-detect, the one-shot half: `idryx risk`",
-    "reads it, and serve does not.",
+    "IDRYX_RISK_PLANES and IDRYX_RISK_QUIET are read by serve, for /api/risk, and by",
+    "the one-shot `idryx risk`, which is no component of its own.",
     "",
     "THE PAIR IS THE FIFTH. `IDRYX_TRUST_DOMAIN` is not optional and not required:",
     "it is required IF AND ONLY IF `IDRYX_EVENTS` is set, because the envelope",
@@ -49,6 +49,12 @@
           "IDRYX_OTLP_ENDPOINT": {
             "required": false
           },
+          "IDRYX_RISK_PLANES": {
+            "required": false
+          },
+          "IDRYX_RISK_QUIET": {
+            "required": false
+          },
           "IDRYX_STREAMS": {
             "required": false
           },
@@ -73,9 +79,6 @@
         "package": "github.com/TAIPANBOX/idryx/cmd/idryx",
         "subcommand": "detect",
         "env": {
-          "IDRYX_RISK_PLANES": {
-            "required": false
-          },
           "IDRYX_WEBHOOK_HEADER_FILE": {
             "required": false
           }

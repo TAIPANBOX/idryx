@@ -117,3 +117,27 @@ Feature: every agent has one risk level, and it says what it stands on
     When idryx risk runs with --db
     Then the plane of that file is not read until the file is loaded again
   # @test:TestALoadThatEndsHalfWayVouchesForNothing
+
+  Scenario: the API gives the levels of the command
+    Given the same sources, planes and quiet journals
+    When /api/risk is asked and idryx risk runs with --format json
+    Then both give the same bytes but for the time
+  # @test:TestTheRiskRouteGivesTheBytesOfTheCommand
+
+  Scenario: a graph that is not read again stops being evidence
+    Given a served graph whose sources cannot be read again for 48 hours
+    When /api/risk is asked
+    Then its planes are stale and no agent is baseline
+  # @test:TestAGraphThatIsNotReadAgainStopsBeingEvidence
+
+  Scenario: the dashboard shows the level and what it stands on
+    Given agents of several levels
+    When the dashboard is opened
+    Then each agent has its level, and opening one shows its reasons and what was not read
+  # @test:TestTheDashboardShowsTheLevelAndWhatItStandsOn
+
+  Scenario: a level that did not come is not baseline
+    Given a dashboard whose request for the levels failed or left an agent out
+    When the agent is drawn
+    Then it says the level was not reported
+  # @test:TestTheDashboardNeverDrawsAMissingLevelAsBaseline

@@ -171,23 +171,39 @@ func ParsePlanes(s string) ([]Plane, error) {
 // knows to be quiet. A name no journal was read under is refused: that journal is
 // missing, which is not the same as quiet.
 func ParseQuiet(s string, loads []Load) ([]string, error) {
-	if s = strings.TrimSpace(s); s == "" {
+	names, err := QuietNames(s)
+	if err != nil {
+		return nil, err
+	}
+	if absent := NotAmong(names, loads); len(absent) > 0 {
+		return nil, fmt.Errorf("no journal named %q was read", absent[0])
+	}
+	return names, nil
+}
+
+// QuietNames reads the names alone, for a process that reads its journals again
+// and again and may start before one of them is there.
+func QuietNames(s string) ([]string, error) {
+	if strings.TrimSpace(s) == "" {
 		return nil, nil
 	}
 	var out []string
 	for _, name := range strings.Split(s, ",") {
-		if name = strings.TrimSpace(name); name == "" {
-			continue
+		if name = strings.TrimSpace(name); name != "" {
+			out = append(out, name)
 		}
-		if !slices.ContainsFunc(loads, func(l Load) bool { return Journal(l.Source) && l.name() == name }) {
-			return nil, fmt.Errorf("no journal named %q was read", name)
-		}
-		out = append(out, name)
 	}
 	if len(out) == 0 {
 		return nil, fmt.Errorf("%q names no journal", s)
 	}
 	return out, nil
+}
+
+// NotAmong are the names no journal was read under.
+func NotAmong(names []string, loads []Load) []string {
+	return slices.DeleteFunc(slices.Clone(names), func(name string) bool {
+		return slices.ContainsFunc(loads, func(l Load) bool { return Journal(l.Source) && l.name() == name })
+	})
 }
 
 func planeList(ps []Plane) string {

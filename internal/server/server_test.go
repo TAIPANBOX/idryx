@@ -177,7 +177,7 @@ func TestReplaceIsRaceFreeUnderConcurrentReads(t *testing.T) {
 
 	done := make(chan struct{})
 	var wg sync.WaitGroup
-	for _, path := range []string{"/api/alerts", "/api/identities", "/api/remediations"} {
+	for _, path := range []string{"/api/alerts", "/api/identities", "/api/remediations", "/api/risk"} {
 		wg.Add(1)
 		go func(p string) {
 			defer wg.Done()

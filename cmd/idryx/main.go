@@ -1195,7 +1195,7 @@ func warnIfNonLoopback(w io.Writer, addr string) {
 	if isLoopbackHost(host) {
 		return
 	}
-	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities, /api/delegation and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
+	fmt.Fprintf(w, "idryx: warning: serving on %s, which is not loopback-only: the dashboard is now reachable from the network. SECURITY.md documents /api/alerts, /api/identities, /api/risk, /api/delegation and /api/remediations as having no authentication, authorization, CORS policy or rate limiting; restrict this with a firewall or a WireGuard/SSH tunnel (the assumed deployment model), or bind to 127.0.0.1, unless this exposure is deliberate and already secured another way.\n", addr)
 }
 
 func runServe(args []string) error {
@@ -1209,6 +1209,7 @@ func runServe(args []string) error {
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
 		refresh    = fs.Duration("refresh", 15*time.Second, "re-read the source and rebuild the graph every interval so a long-lived server stays live (0 disables; ignored with --db)")
 	)
+	settings := riskFlags(fs)
 	var loads loadList
 	fs.Var(&loads, "load", "source:path to stitch into one graph; repeatable (e.g. --load agents:a.json --load mcp:m.json)")
 	db := fs.String("db", "", "Postgres DSN to read the graph from instead of a file")
@@ -1224,13 +1225,19 @@ func runServe(args []string) error {
 		return err
 	}
 
-	g, err := buildGraph(*source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
+	read := &serveRead{source: *source, privileged: *privileged, path: path, db: *db, ctPath: *ctPath, auditPath: *auditPath, passports: *passports, loads: loads}
+	if err := read.declare(settings); err != nil {
+		return err
+	}
+	g, evidence, err := read.graph()
 	if err != nil {
 		return err
 	}
 	alerts := runDetectors(g)
 
 	srv := server.New(g, alerts)
+	srv.SetClock(serveClock)
+	srv.ReplaceRead(g, alerts, evidence)
 
 	// When backed by Postgres, serve any persisted remediations (from
 	// `remediate --save-db`) instead of recomputing them from the graph.
@@ -1264,12 +1271,12 @@ func runServe(args []string) error {
 			t := time.NewTicker(*refresh)
 			defer t.Stop()
 			for range t.C {
-				g2, err := buildGraph(*source, *privileged, path, *db, *ctPath, *auditPath, *passports, loads)
+				g2, evidence, err := read.graph()
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "idryx: refresh failed, keeping the last good graph: %v\n", err)
 					continue
 				}
-				srv.Replace(g2, runDetectors(g2))
+				srv.ReplaceRead(g2, runDetectors(g2), evidence)
 			}
 		}()
 	}
@@ -1289,7 +1296,7 @@ func runServe(args []string) error {
 		Handler:           srv.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
-	return httpSrv.ListenAndServe()
+	return serveHTTP(httpSrv)
 }
 
 func runLoad(args []string) error {
