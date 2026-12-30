@@ -21,6 +21,7 @@ func loadRiskEstate(t *testing.T, dsn string, e estate) {
 	loadOne(t, dsn, "tokenfuse", e.bus)
 	loadOne(t, dsn, "egress", e.egress)
 	loadOne(t, dsn, "mcp", e.mcp)
+	loadOne(t, dsn, "skills", e.skills)
 }
 
 func loadOne(t *testing.T, dsn, source, path string, extra ...string) {
@@ -153,7 +154,7 @@ func TestRiskOverPostgresGoesByTheLatestLoadOfEachFile(t *testing.T) {
 	if _, err := db.Exec(`DELETE FROM coverage_loads`); err != nil {
 		t.Fatal(err)
 	}
-	want("no record of any load", "calm unknown not_read:registry not_read:permissions not_read:spend_firewall not_read:egress not_read:mcp")
+	want("no record of any load", "calm unknown not_read:registry not_read:permissions not_read:spend_firewall not_read:egress not_read:mcp not_read:skills")
 }
 
 func mustRead(t *testing.T, path string) []byte {
@@ -250,8 +251,8 @@ func TestABusFileNamedAsAnInventoryLeavesItsRecordAlone(t *testing.T) {
 		count(*) FILTER (WHERE file NOT LIKE $1 || '%' AND records > 0 AND refused = 0) FROM coverage_loads`, dir).Scan(&strange, &whole); err != nil {
 		t.Fatal(err)
 	}
-	if strange != 0 || whole != 6 {
-		t.Errorf("%d rows of the bus files stand under an inventory, and %d of the estate's 6 files are on record whole", strange, whole)
+	if strange != 0 || whole != 7 {
+		t.Errorf("%d rows of the bus files stand under an inventory, and %d of the estate's 7 files are on record whole", strange, whole)
 	}
 }
 

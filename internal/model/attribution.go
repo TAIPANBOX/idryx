@@ -17,7 +17,7 @@ import (
 var offBus = map[string]bool{
 	"okta": true, "entra": true, "cloudtrail": true, "egress": true,
 	"aws_iam": true, "gcp_iam": true, "azure": true, "agents": true, "mcp": true,
-	passport: true,
+	"skills": true, passport: true,
 }
 
 const passport = "passport"
@@ -146,6 +146,12 @@ func (i *Identity) TypeByWord() {
 	i.Type, i.Source, i.Undeclared = IdentityAgent, best.Source, best.Undeclared
 }
 
+// vouches reports whether a word of source makes an identity a known one. A skill-scan
+// report names its agent by --agent or AGENT_PASSPORT_ID, which is the process's own
+// word (agent-passport SPEC 3.3): it says whose the skills are, and not that anybody
+// declared the agent.
+func vouches(source string) bool { return strings.ToLower(source) != "skills" }
+
 // Known reports whether somebody an operator chose to believe names the identity: an
 // inventory, a Passport or a declared stream by describing it, or a log by an event in
 // it. That a row is there says nothing: a file nothing declares makes one, and the
@@ -159,8 +165,10 @@ func (i *Identity) TypeByWord() {
 // and where the file is gone, until the operator removes it. The other way round every
 // claim of such an agent would be a finding between the upgrade and that load.
 func (i *Identity) Known() bool {
-	return i.Source != "" && !i.Undeclared ||
-		slices.ContainsFunc(i.CalledAgentBy, func(w Word) bool { return !w.Undeclared && (w.Stream != "" || OffBus(w.Source)) }) ||
+	return i.Source != "" && !i.Undeclared && vouches(i.Source) ||
+		slices.ContainsFunc(i.CalledAgentBy, func(w Word) bool {
+			return !w.Undeclared && vouches(w.Source) && (w.Stream != "" || OffBus(w.Source))
+		}) ||
 		slices.ContainsFunc(i.Events, func(e Event) bool { return e.Source == "" })
 }
 

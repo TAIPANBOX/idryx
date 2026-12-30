@@ -84,6 +84,8 @@ Status: frozen at 1.0.0 (2026-09-13): the surface below is the promise of this m
 - the `/api/risk` route
 - the `--planes` and `--quiet` flags of `serve`
 - the `IDRYX_RISK_PLANES`, `IDRYX_RISK_QUIET` and `IDRYX_RISK_EVENTS` environment names
+- the `skills` source, which follows the report format of `tokenfuse skill-scan`
+- the skill components of the BOM and the `idryx:skill` properties
 - the `agent_risk` event and its journal `idryx-risk.ndjson`
 
 ## Support

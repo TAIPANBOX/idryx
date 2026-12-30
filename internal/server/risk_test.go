@@ -27,7 +27,8 @@ const (
 func riskEstate() (*graph.Store, []model.Alert, Evidence) {
 	g := graph.New(nil)
 	for _, id := range []string{calm, biller, stray} {
-		g.AddIdentity(model.Identity{ID: id, Type: model.IdentityAgent, Source: "agents"})
+		g.AddIdentity(model.Identity{ID: id, Type: model.IdentityAgent, Source: "agents",
+			Skills: []model.Skill{{ID: "deploy", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: riskNow.Add(-time.Hour)}}})
 		g.AddEvent(model.Event{IdentityID: id, Time: riskNow.Add(-time.Hour), Type: "tool_call", Source: "tokenfuse"})
 		if id != stray {
 			g.AddEvent(model.Event{IdentityID: id, Time: riskNow.Add(-time.Hour), Type: model.EventEgress})
@@ -45,6 +46,7 @@ func riskEstate() (*graph.Store, []model.Alert, Evidence) {
 		{Source: "mcp", File: "/e/mcp.json", Records: 1},
 		{Source: "tokenfuse", File: "/e/tokenfuse.ndjson", Records: 3, Newest: riskNow.Add(-time.Hour)},
 		{Source: "egress", File: "/e/egress.json", Records: 2, Newest: riskNow.Add(-time.Hour)},
+		{Source: "skills", File: "/e/skills", Records: 3, Identities: all},
 	}}
 }
 

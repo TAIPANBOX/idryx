@@ -410,6 +410,10 @@ type Identity struct {
 	// detector.
 	DeclaredModels []DeclaredModel
 
+	// Skills are the agent skills the latest load of scan reports named for it. None
+	// means that no report did, and not that it has none.
+	Skills []Skill
+
 	// MCP metadata (zero for non-MCP identities).
 	Shadow bool // MCP server in use but absent from the sanctioned registry
 }

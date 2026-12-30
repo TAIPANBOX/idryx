@@ -34,9 +34,12 @@ type riskSettings struct {
 	planes, quiet *string
 }
 
+// noSkillPlanes is what an operator who scans no skills gives.
+const noSkillPlanes = "--planes registry,permissions,spend_firewall,egress,mcp"
+
 func riskFlags(fs *flag.FlagSet) riskSettings {
 	return riskSettings{
-		planes: fs.String("planes", "", "comma-separated planes that count for the risk level: registry,permissions,spend_firewall,egress,mcp, or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)"),
+		planes: fs.String("planes", "", "comma-separated planes that count for the risk level: "+risk.PlaneNames()+", or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all). Where no skills are scanned: "+noSkillPlanes),
 		quiet:  fs.String("quiet", "", "comma-separated file names of journals known to be quiet: such a journal may be empty or hold nothing new, beside another of its source (e.g. tokenfuse-mcp.ndjson; env "+riskQuietEnv+")"),
 	}
 }
@@ -66,6 +69,14 @@ type coverage struct {
 	loads []risk.Load
 	// at is the run's own moment, which a record is found to be ahead of.
 	at time.Time
+}
+
+// now is the run's own moment, for a source whose records carry a date.
+func (c *coverage) now() time.Time {
+	if c == nil || c.at.IsZero() {
+		return time.Now()
+	}
+	return c.at
 }
 
 func (c *coverage) add(loads ...risk.Load) {
@@ -187,7 +198,7 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 	var (
 		format     = fs.String("format", "human", "output format: human|json")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		ctPath     = fs.String("cloudtrail", "", "CloudTrail log to enrich aws_iam permission usage (with --source aws_iam or --load aws_iam:<path>; an error when the run reads neither)")
 		auditPath  = fs.String("gcp-audit", "", "Cloud Audit Log to enrich gcp_iam permission usage (with --source gcp_iam or --load gcp_iam:<path>; an error when the run reads neither)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")

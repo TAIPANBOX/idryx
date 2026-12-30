@@ -108,6 +108,10 @@ func TestJSONGolden(t *testing.T) {
         {
           "name": "idryx:blastRadius",
           "value": "read_only"
+        },
+        {
+          "name": "idryx:skills",
+          "value": "no_report"
         }
       ],
       "components": [
@@ -176,6 +180,10 @@ func TestJSONGolden(t *testing.T) {
         {
           "name": "idryx:blastRadius",
           "value": ""
+        },
+        {
+          "name": "idryx:skills",
+          "value": "no_report"
         }
       ]
     }

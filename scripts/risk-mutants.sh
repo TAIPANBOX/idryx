@@ -37,6 +37,15 @@ PAGE = "internal/server/dashboard.go"
 SERVE = "cmd/idryx/serverisk.go"
 OUT = "internal/events/risk.go"
 STREAM = "internal/ingest/stream/stream.go"
+SCAN = "internal/ingest/skills/skills.go"
+SKILLCLI = "cmd/idryx/skills.go"
+OPEN = "internal/detect/detectors/skill_unpinned.go"
+DRIFT = "internal/detect/detectors/skill_drift.go"
+BOM = "internal/bom/bom.go"
+DOC = "internal/bom/cyclonedx.go"
+GRAPH = "internal/graph/store.go"
+TEXT = "internal/model/skill.go"
+WORDS = "internal/model/attribution.go"
 
 R = "./internal/risk"
 C = "./cmd/idryx"
@@ -46,6 +55,8 @@ T = "./internal/ingest/tokenfuse"
 G = "./internal/graph"
 W = "./internal/server"
 E = "./internal/events"
+K = "./internal/ingest/skills"
+B = "./internal/bom"
 MODEL = "TestTheLevelAgreesWithTheReferenceModel"
 SHORT = "TestAPlaneLessThanReadIsUnknownNeverBaseline"
 
@@ -58,6 +69,13 @@ AHEAD = "TestWindowedDetectorsDoNotCountARecordFromAhead"
 
 SAME = "TestTheRiskRouteGivesTheBytesOfTheCommand"
 AGES = "TestAGraphThatIsNotReadAgainStopsBeingEvidence"
+UNPIN = "TestAnAgentWithAnUnpinnedSkillGetsAFindingAndAPinnedOneDoesNot"
+CHANGED = "TestAChangedSkillOnAPrivilegedAgentIsCritical"
+NOSCAN = "TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline"
+BODY = "TestBOMCarriesTheSkillDigestAndNeverItsBody"
+NOTALL = "TestABOMWithNoWholeReportNeverReadsAsAllPinned"
+ONENAME = "TestANameOfASkillStaysOneNameInTheBOM"
+PGSKILLS = "TestPgSkillsAsInMemory"
 KEPT = "TestTheLevelsAreNotComputedForEveryRequest"
 MISSING = "TestTheDashboardNeverDrawsAMissingLevelAsBaseline"
 EVIL = "TestTheDashboardDrawsHostileStringsOfALevelAsText"
@@ -87,7 +105,7 @@ M = [
  ("R9", "a plane is read on the word of any one of its files", COVER,
   "case stale:\n\t\treturn Stale, why\n\tcase len(why) > 0:", "case stale && !carried:\n\t\treturn Stale, why\n\tcase len(why) > 0 && !carried:", R, SHORT),
  ("R10", "an inventory that lists others saw this agent", COVER,
-  "return e.described[p][id.ID]", "return len(e.described[p]) > 0", R, SHORT),
+  "return e.described[p][id.ID]\n", "return len(e.described[p]) > 0\n", R, SHORT),
  ("R11", "an agent no journal holds is seen", RULE,
   "case !read.observed(p.Plane, id) ||", "case false && !read.observed(p.Plane, id) ||", R, SHORT),
  ("R12", "an old event still shows the agent", COVER,
@@ -318,6 +336,95 @@ M = [
   'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if env.Type == "agent_risk" {', T, "TestALevelIdryxWroteIsNoObservation"),
  ("B28", "the journal of levels is nobody's", STREAM,
   '	"idryx-risk":       {"idryx"},\n', "", "./internal/ingest/stream", "TestTheRiskJournalIsIdryxs"),
+ # The skills an agent has (invariant 30).
+ ("K1", "a report of a later format is read as this one", SCAN,
+  "err != nil || schema != Schema {", "err != nil {", K, "TestAReportThatCannotBeUsedIsRefusedAndSaysWhy"),
+ ("K2", "a member that is missing reads as an empty one", SCAN,
+  "\t\tif !ok {\n", "\t\tif !ok && false {\n", K, "TestAReportThatCannotBeUsedIsRefusedAndSaysWhy"),
+ ("K3", "a report that names no agent is not counted", SCAN,
+  "\t\t\trep.NoAgent++\n", "", C, "TestAReportNamingNoAgentIsCountedAndAttachedToNobody"),
+ ("K4", "a link that was not followed leaves nothing open", SCAN,
+  "whole = whole && reason == passedOver", "_ = reason", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K5", "a report of nobody known is no gap", SCAN,
+  "return r.Refused + r.NoAgent }", "return 0 }", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K6", "a pin with content outside it is a pin", SCAN,
+  "if state == model.SkillPinned && s.Uncovered > 0 {", "if false {", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K7", "text of a report reaches the terminal as it is", TEXT,
+  "\treturn strconv.QuoteToASCII(s)\n", "\treturn s\n", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K8", "every refused report has a line on the terminal", SKILLCLI,
+  "if i == skillNotes {\n\t\t\tfmt.Fprintf(os.Stderr, \"idryx: skills: and %d more\\n\", len(rep.Notes)-i)", "if false {\n\t\t\tfmt.Fprintf(os.Stderr, \"idryx: skills: and %d more\\n\", len(rep.Notes)-i)", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K9", "a second load takes the skills of the first away unsaid", SKILLCLI,
+  "if n > 1 {", "if false {", C, "TestTwoLoadsOfSkillsAreRefusedAndAGlobIsNot"),
+ ("K10", "a skill that was taken away stays", GRAPH,
+  "skills[in.ID] = append(skills[in.ID], in.Skills...)", "skills[in.ID] = append(append(skills[in.ID], s.ensure(in.ID).Skills...), in.Skills...)", G, "TestALoadOfSkillReportsIsTheWholeWordOnTheAgentsItNames"),
+ ("K11", "an unpinned skill is no finding", TEXT,
+  'return "not pinned"', 'return ""', D, UNPIN),
+ ("K12", "a state of a later release passes for pinned", TEXT,
+  'return "its state is not known"', 'return ""', D, UNPIN),
+ ("K13", "a pin answers for a finding of medium", TEXT,
+  "case s.MaxFinding >= SeverityMedium:", "case s.MaxFinding >= SeverityHigh:", D, UNPIN),
+ ("K14", "a skill not read whole is pinned", TEXT,
+  "case !s.Complete:", "case false:", D, UNPIN),
+ ("K15", "a pin in a scan cut short is a pin", TEXT,
+  "case !s.RunComplete:", "case false:", D, UNPIN),
+ ("K16", "a privileged agent is as any other", OPEN,
+  "if id.Privileged || id.HasAdmin() {", "if false {", D, CHANGED),
+ ("K17", "an admin grant is no privilege", OPEN,
+  "if id.Privileged || id.HasAdmin() {", "if id.Privileged {", D, CHANGED),
+ ("K18", "a high finding in a changed skill changes nothing", OPEN,
+  "if s.MaxFinding >= model.SeverityHigh {", "if false {", D, CHANGED),
+ ("K19", "an unpinned skill is drift", DRIFT,
+  "if s.State != model.SkillChanged {", "if s.State != model.SkillChanged && s.State != model.SkillUnpinned {", D, CHANGED),
+ ("K20", "the name of a skill is in a finding as it is", OPEN,
+  "model.Quoted(s.ID)", "s.ID", D, "TestTheNamesOfSkillsAreBoundedAndEscapedInAFinding"),
+ ("K21", "a skill past the names shown is not told from another", OPEN,
+  "members{more, all}", "more", D, "TestAnotherSkillIsAnotherFindingAndAnotherScanIsNot"),
+ ("K22", "no report of skills is no gap", COVER,
+  "Egress, MCP, Skills}", "Egress, MCP}", R, NOSCAN),
+ ("K23", "an agent no report names was seen", COVER,
+  "return e.described[p][id.ID] && len(id.Skills) > 0 &&", "return", R, NOSCAN),
+ ("K24", "a scan of last month is one of today", COVER,
+  " || !s.Current(e.at)", "", R, NOSCAN),
+ ("K25", "the BOM leaves the digest out", DOC,
+  'if s.Digest != "" {', 'if false {', B, BODY),
+ ("K26", "a skill that is gone is part of the agent", BOM,
+  "if s.State != model.SkillRemoved {", "if true {", B, BODY),
+ ("K27", "a BOM of a scan cut short reads as all pinned", BOM,
+  "case !s.Complete || !s.RunComplete:", "case !s.Complete:", B, NOTALL),
+ ("K28", "a BOM with no report on skills says nothing of it", DOC,
+  '\t\t\t{Name: "idryx:skills", Value: valueOr(a.SkillScan, SkillsNoReport)},\n', "", B, NOTALL),
+ ("K29", "the name of a skill is in the BOM as it is", DOC,
+  "name = strconv.QuoteToASCII(name)", "_ = strconv.QuoteToASCII", B, ONENAME),
+ ("K30", "two skills of one name have one bom-ref", DOC,
+  "if seen[s.ID]++; seen[s.ID] > 1 {", "if seen[s.ID]++; false {", B, ONENAME),
+ ("K35", "a skills report makes its agent known", WORDS,
+  'return strings.ToLower(source) != "skills" }', 'return true }', D, "TestASkillsReportDoesNotVouchForTheAgentItNames"),
+ ("K36", "one report read twice is twice the skills", TEXT,
+  "return slices.Compact(skills)", "return skills", K, "TestOneReportReadTwiceIsOneReport"),
+ ("K37", "an older report takes a newer one's place", GRAPH,
+  "if id := s.ensure(of); !olderScan(all, id.Skills) {", "if id := s.ensure(of); true {", G, "TestALoadOfSkillReportsIsTheWholeWordOnTheAgentsItNames"),
+ ("K38", "an agent of an unfinished scan was seen", COVER,
+  "return !s.RunComplete || !s.Complete || ", "return ", R, NOSCAN),
+ ("K39", "a skill not read whole is in a whole scan", SCAN,
+  "whole = whole && skill.Complete", "", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K40", "a pin with a changed path is a pin", SCAN,
+  "if state == model.SkillPinned && s.Changed > 0 {", "if false {", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K41", "a member not known stands for a known one", SCAN,
+  "err := exact(all, skillMembers, &e); err != nil {", "err := json.Unmarshal(raw, &e); err != nil {", K, "TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean"),
+ ("K42", "a BOM of an old scan reads as one of today", BOM,
+  "case scan == SkillsRead && !s.Current(now()):", "case false:", B, "TestABOMOfAnOldScanSaysThatItIsStale"),
+ ("K43", "the table counts an open skill as pinned", DOC,
+  'if s.State == model.SkillPinned && s.Open() == "" {', "if s.State == model.SkillPinned {", B, "TestTheTableCountsAsPinnedWhatNoFindingIsAbout"),
+ ("K44", "the help of --planes forgets a plane", COVER,
+  'return strings.ReplaceAll(planeList(required), " ", "")', 'return strings.ReplaceAll(planeList(required[:5]), " ", "")', C, "TestTheHelpOfPlanesNamesEveryOne"),
+ ("K47", "a state not known is a pin", SCAN,
+  "state = model.SkillUnknown", "state = model.SkillPinned", K, "TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean"),
+ ("K48", "a severity not known is a small one", SCAN,
+  "sev = model.SeverityHigh", "sev = model.SeverityLow", K, "TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean"),
+ ("K49", "a reason not known leaves a skill whole", SCAN,
+  "s.Complete = s.Complete && slices.Contains(unscanned, reason)", "_, _ = unscanned, reason", K, "TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean"),
+ ("K50", "an unreadable skill may be whole", SCAN,
+  "if id.Skills[i].State == model.SkillUnreadable {", "if false {", K, "TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean"),
 ]
 
 LATEST = "TestRiskOverPostgresGoesByTheLatestLoadOfEachFile"
@@ -364,6 +471,18 @@ DB = [
   "`SELECT pg_advisory_unlock_all()`", "`SELECT 1`", G, TURNS),
  ("P18", "a file's own name gives a source in the database", CLI,
   "silent = []string{named}", "silent = []string{filepath.Base(f.File)[:len(filepath.Base(f.File))-len(\".ndjson\")]}", C, "TestABusFileNamedAsAnInventoryLeavesItsRecordAlone"),
+ ("K31", "Postgres keeps a skill that was taken away", STORE,
+  '"DELETE FROM agent_skills WHERE identity_id = $1"', '"DELETE FROM agent_skills WHERE identity_id = $1 AND FALSE"', G, PGSKILLS),
+ ("K32", "a load of another source clears the skills in Postgres", STORE,
+  "if len(id.Skills) == 0 {\n\t\treturn nil\n", "if len(id.Skills) == 0 {\n\t\t_, err := tx.ExecContext(ctx, \"DELETE FROM agent_skills WHERE identity_id = $1\", id.ID)\n\t\treturn err\n", G, PGSKILLS),
+ ("K33", "Postgres gives a scan another moment", STORE,
+  "k.ScannedAt = k.ScannedAt.UTC()", "k.ScannedAt = k.ScannedAt.UTC().Truncate(time.Second)", G, PGSKILLS),
+ ("K34", "Postgres does not know that a scan was cut short", STORE,
+  "k.Complete, k.RunComplete, k.ScannedAt\n\t}", "k.Complete, false, k.ScannedAt\n\t}", G, PGSKILLS),
+ ("K45", "Postgres lets an older report take a newer one's place", STORE,
+  "if model.NewestScan(id.Skills).Before(held.Time) {", "if false {", G, PGSKILLS),
+ ("K46", "an older report left out is not counted", SKILLCLI,
+  "covered.Refuse(len(older))", "_ = older", C, "TestAnOlderSkillsReportIsRefusedAndTheFindingStays"),
 ]
 
 args = sys.argv[1:]

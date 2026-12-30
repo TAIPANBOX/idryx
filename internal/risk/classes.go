@@ -50,4 +50,6 @@ var Detectors = map[string]Detector{
 	"mcp_drift":                {Supply, []Plane{SpendFirewall}},
 	"shadow_mcp":               {Supply, []Plane{MCP}},
 	"agent_shadow_tool":        {Supply, []Plane{MCP}},
+	"skill_unpinned":           {Supply, []Plane{Skills}},
+	"skill_drift":              {Supply, []Plane{Skills}},
 }

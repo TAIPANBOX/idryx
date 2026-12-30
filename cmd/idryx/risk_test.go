@@ -32,7 +32,7 @@ const td = "agent://acme.example/"
 //	silent  in the inventory, in no journal and no egress log
 //	stray   only on the bus, in no inventory
 type estate struct {
-	agents, bus, egress, iam, mcp, passports string
+	agents, bus, egress, iam, mcp, passports, skills string
 }
 
 func writeEstate(t *testing.T, shuffle *rand.Rand) estate {
@@ -80,6 +80,13 @@ func writeEstate(t *testing.T, shuffle *rand.Rand) estate {
 	for _, a := range passports {
 		write("passports/"+a+".json", fmt.Sprintf(`{"schema":"taipanbox.dev/agent-passport/v0.1","id":%q,"owner":"team","runtime":"k8s","attestation":{"method":"oidc"}}`, td+a))
 	}
+	sdir := filepath.Join(dir, "skills")
+	if err := os.Mkdir(sdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range passports {
+		write("skills/"+a+".json", skillsReport(td+a, "pinned", ""))
+	}
 	return estate{
 		agents:    write("agents.json", `{"agents":[`+strings.Join(mix(agents), ",")+`]}`),
 		bus:       write("tokenfuse.ndjson", strings.Join(mix(bus), "\n")+"\n"),
@@ -87,11 +94,21 @@ func writeEstate(t *testing.T, shuffle *rand.Rand) estate {
 		iam:       write("iam.json", `{"UserDetailList":[{"UserName":"boss","Arn":"arn:aws:iam::1:user/boss","AttachedManagedPolicies":[{"PolicyName":"AdministratorAccess","PolicyArn":"arn:aws:iam::aws:policy/AdministratorAccess"}]}]}`),
 		mcp:       write("mcp.json", `{"registry":["files"],"servers":[{"name":"files","url":"https://files.internal","tools":["read"]}]}`),
 		passports: pdir,
+		skills:    sdir,
 	}
 }
 
+// skillsReport is a finished scan of one agent, an hour old, whose one skill has this
+// state. more is put before its last member.
+func skillsReport(agent, state, more string) string {
+	return fmt.Sprintf(`{"schema":"tokenfuse.skill-scan/v1","tool_version":"1","scanned_at":%q,"agent_id":%q,"fail_on":"high","require_pinned":true,"skills":[
+		{"id":"deploy","path":"skills/deploy","digest":%q,"state":%q,"changed_paths":[],"uncovered":[],"findings":[],"acknowledged":[],"findings_omitted":0,
+		 "max_finding":null,"not_scanned":[],"declared_tools":[],"error":null,"complete":true}],"not_searched":[],"complete":true%s,"exit_code":0,"error":null}`,
+		riskNow.Add(-time.Hour).Format(time.RFC3339), agent, strings.Repeat("ab", 32), state, more)
+}
+
 func (e estate) args(shuffle *rand.Rand, extra ...string) []string {
-	specs := []string{"agents:" + e.agents, "aws_iam:" + e.iam, "tokenfuse:" + e.bus, "egress:" + e.egress, "mcp:" + e.mcp}
+	specs := []string{"agents:" + e.agents, "aws_iam:" + e.iam, "tokenfuse:" + e.bus, "egress:" + e.egress, "mcp:" + e.mcp, "skills:" + e.skills}
 	if shuffle != nil {
 		shuffle.Shuffle(len(specs), func(i, j int) { specs[i], specs[j] = specs[j], specs[i] })
 	}
@@ -143,7 +160,7 @@ func TestRiskGivesEachAgentItsLevelFromTheFiles(t *testing.T) {
 		"calm baseline ",
 		"silent unknown not_observed:spend_firewall not_observed:egress",
 		// On the bus alone: its BOM is incomplete, and no inventory saw it.
-		"stray elevated bom_incomplete:medium not_observed:registry not_observed:permissions not_observed:egress",
+		"stray elevated bom_incomplete:medium not_observed:registry not_observed:permissions not_observed:egress not_observed:skills",
 		"tainted critical excessive_agency:high tainted_agent:high",
 	}
 	if !slices.Equal(got, want) {
@@ -424,10 +441,10 @@ func TestRiskPlanesComeFromTheFlagThenTheEnvironment(t *testing.T) {
 		return r.DeclaredOut
 	}
 	t.Setenv(riskPlanesEnv, "registry,permissions,spend_firewall")
-	if got := declared(); !slices.Equal(got, []risk.Plane{risk.Egress, risk.MCP}) {
+	if got := declared(); !slices.Equal(got, []risk.Plane{risk.Egress, risk.MCP, risk.Skills}) {
 		t.Errorf("from the environment: %v", got)
 	}
-	if got := declared("--planes", "registry,permissions,spend_firewall,egress"); !slices.Equal(got, []risk.Plane{risk.MCP}) {
+	if got := declared("--planes", "registry,permissions,spend_firewall,egress"); !slices.Equal(got, []risk.Plane{risk.MCP, risk.Skills}) {
 		t.Errorf("the flag over the environment: %v", got)
 	}
 	t.Setenv(riskPlanesEnv, "nothing")

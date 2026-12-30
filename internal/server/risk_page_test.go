@@ -114,7 +114,7 @@ func TestTheDashboardSaysWhatWasNotRead(t *testing.T) {
 	now := riskNow
 	s := riskServer(&now)
 	g, alerts, read := riskEstate()
-	read.Loads = read.Loads[:3] // no egress source
+	read.Loads = slices.Delete(read.Loads, 3, 4) // no egress source
 	read.DeclaredOut = []risk.Plane{risk.MCP}
 	s.ReplaceRead(g, alerts, read)
 	d := draw(t, s, nil, biller, calm)

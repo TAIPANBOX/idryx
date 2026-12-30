@@ -23,6 +23,8 @@ const (
 	SpendFirewall Plane = "spend_firewall"
 	Egress        Plane = "egress"
 	MCP           Plane = "mcp"
+	// Skills is the reports of what an agent's skills are and whether each is pinned.
+	Skills Plane = "skills"
 	// SignIn is the identity logs of people and service accounts. No agent level
 	// waits for it: an agent does not sign in at an identity provider. It is still
 	// reported, since an agent that is a role or a service account can be found
@@ -44,7 +46,7 @@ const (
 // journal vouches for a plane, and SeenWithin how recent an event has to be for its agent to be seen.
 const (
 	StaleAfter = 48 * time.Hour
-	SeenWithin = 30 * 24 * time.Hour
+	SeenWithin = model.SeenWithin
 )
 
 // Load is what one file of one source gave.
@@ -86,7 +88,7 @@ type Stream struct {
 }
 
 // required are the planes a level waits for, in the order they are reported.
-var required = []Plane{Registry, Permissions, SpendFirewall, Egress, MCP}
+var required = []Plane{Registry, Permissions, SpendFirewall, Egress, MCP, Skills}
 
 // unwaited are the planes a detector stands on and no level waits for.
 var unwaited = []Plane{SignIn}
@@ -98,6 +100,7 @@ var planeSources = map[Plane][]string{
 	SpendFirewall: {"tokenfuse"},
 	Egress:        {"egress", "scopyx"},
 	MCP:           {"mcp"},
+	Skills:        {"skills"},
 	SignIn:        {"okta", "entra", "cloudtrail"},
 }
 
@@ -125,7 +128,7 @@ var journals = map[string]func(Load) bool{
 }
 
 // inventories are the sources that describe identities. The others are journals.
-var inventories = []string{"agents", "passport", "aws_iam", "gcp_iam", "azure", "mcp"}
+var inventories = []string{"agents", "passport", "aws_iam", "gcp_iam", "azure", "mcp", "skills"}
 
 // Journal reports whether a source is a journal of events, which has a newest
 // record and may be quiet, and not an inventory.
@@ -206,6 +209,11 @@ func NotAmong(names []string, loads []Load) []string {
 	})
 }
 
+// PlaneNames are the planes a level waits for, as --planes takes them.
+func PlaneNames() string {
+	return strings.ReplaceAll(planeList(required), " ", "")
+}
+
 func planeList(ps []Plane) string {
 	names := make([]string, len(ps))
 	for i, p := range ps {
@@ -252,7 +260,7 @@ type evidence struct {
 
 func newEvidence(in Input) evidence {
 	e := evidence{loads: in.Loads, quiet: in.Quiet, at: in.At, described: map[Plane]map[string]bool{}}
-	for _, p := range []Plane{Registry, Permissions} {
+	for _, p := range []Plane{Registry, Permissions, Skills} {
 		e.described[p] = map[string]bool{}
 		for _, l := range e.of(p) {
 			for _, id := range l.Identities {
@@ -360,13 +368,20 @@ func (e evidence) planes(out []Plane) []PlaneReport {
 // observed reports whether plane p saw this agent. The registry and permissions
 // planes see an agent their inventory describes; the two event planes one with an
 // event of theirs inside SeenWithin, and not dated further ahead than
-// model.MaxAhead. The mcp plane lists servers and has no word on any agent.
+// model.MaxAhead. The mcp plane lists servers and has no word on any agent. The
+// skills plane sees one whose reports are in the latest load, if each of them
+// looked at everything and none is older than SeenWithin: a report has a date, and
+// loading an old one again does not make it new.
 func (e evidence) observed(p Plane, id *model.Identity) bool {
 	switch p {
 	case Registry, Permissions:
 		return e.described[p][id.ID]
 	case MCP:
 		return true
+	case Skills:
+		return e.described[p][id.ID] && len(id.Skills) > 0 && !slices.ContainsFunc(id.Skills, func(s model.Skill) bool {
+			return !s.RunComplete || !s.Complete || !s.Current(e.at)
+		})
 	}
 	return slices.ContainsFunc(id.Events, func(ev model.Event) bool {
 		old := e.at.Sub(ev.Time)

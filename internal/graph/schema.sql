@@ -330,3 +330,23 @@ CREATE TABLE IF NOT EXISTS coverage_identities (
     PRIMARY KEY (source, file, identity_id),
     FOREIGN KEY (source, file) REFERENCES coverage_loads (source, file) ON DELETE CASCADE
 );
+
+-- The agent skills the latest load of skill-scan reports named for an agent
+-- (model.Skill): what the report said, and no text of a skill. A load replaces the
+-- rows of the agents it names, unless its scan is older than theirs. max_finding is a number of model.Severity, 0 for none.
+-- complete and run_complete default to false, which is the word for "not known". A
+-- release before 1.6.0 neither reads nor writes this table.
+CREATE TABLE IF NOT EXISTS agent_skills (
+    identity_id  TEXT NOT NULL REFERENCES identities(id) ON DELETE CASCADE,
+    position     INT  NOT NULL,
+    skill_id     TEXT NOT NULL,
+    digest       TEXT NOT NULL DEFAULT '' CHECK (digest = '' OR digest ~ '^[0-9a-f]{64}$'),
+    state        TEXT NOT NULL,
+    max_finding  INT  NOT NULL DEFAULT 0 CHECK (max_finding BETWEEN 0 AND 5),
+    uncovered    INT  NOT NULL DEFAULT 0 CHECK (uncovered >= 0),
+    changed      INT  NOT NULL DEFAULT 0 CHECK (changed >= 0),
+    complete     BOOLEAN NOT NULL DEFAULT FALSE,
+    run_complete BOOLEAN NOT NULL DEFAULT FALSE,
+    scanned_at   TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (identity_id, position)
+);
