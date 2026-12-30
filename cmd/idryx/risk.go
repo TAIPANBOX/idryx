@@ -25,6 +25,7 @@ import (
 const (
 	riskPlanesEnv = "IDRYX_RISK_PLANES"
 	riskQuietEnv  = "IDRYX_RISK_QUIET"
+	riskEventsEnv = "IDRYX_RISK_EVENTS"
 )
 
 // riskSettings are what the operator said about the evidence, which `idryx risk`

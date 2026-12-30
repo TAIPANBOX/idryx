@@ -18,7 +18,9 @@
     "it is required IF AND ONLY IF `IDRYX_EVENTS` is set, because the envelope",
     "wants agent://<trust-domain>/<name> and only the operator can say the domain.",
     "A `required: true/false` field cannot express that, so it is a checked fact of",
-    "its own, proved by running the binary three ways.",
+    "its own, proved by running the binary three ways. serve wants the domain the",
+    "same way beside `IDRYX_RISK_EVENTS`, its own journal; the pair below is run with",
+    "`detect`, so that one is held by TestServeRefusesARiskJournalItCannotKeep.",
     "",
     "AND ONE FACT WORTH READING BEFORE ANYBODY EXPOSES THIS. Nothing here",
     "authenticates. /healthz and /api/identities both answer 200 with no",
@@ -47,6 +49,9 @@
             "required": false
           },
           "IDRYX_OTLP_ENDPOINT": {
+            "required": false
+          },
+          "IDRYX_RISK_EVENTS": {
             "required": false
           },
           "IDRYX_RISK_PLANES": {

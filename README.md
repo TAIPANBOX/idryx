@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-669-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-695-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -691,6 +691,15 @@ The network sensor names a process and not an agent (`claimed:`), so an estate w
 - `no_level` can name a person, as `/api/identities` and `/api/alerts` do. The route has no authentication, like the others: see SECURITY.md.
 
 The dashboard shows the level beside each agent and, when one is opened, its reasons, what was not read and why. `unknown` has a dashed frame of its own, and an agent whose level did not come is `level not reported`, never `baseline`. A subject with no level is shown without one, and its findings are in the alert feed.
+
+**On the event bus.** With `IDRYX_RISK_EVENTS=<dir>/idryx-risk.ndjson` and `IDRYX_TRUST_DOMAIN`, `serve` writes `agent_risk` (agent-passport SPEC 6.2). Without the setting it writes nothing.
+
+- **When.** A record is written when the level or the set of its reasons changes, up or down, with the previous level; and once more, marked `refresh`, when the last one is over a day old. The journal itself is what `serve` goes by, so a restart repeats nothing, a record that could not be written is written later, and a rotated journal is written anew.
+- **What.** Levels, detectors, severities and planes. No summary, no person, and no level for people.
+- **Who.** An agent the envelope cannot name, such as an IAM role, is counted on stderr and stands in `/api/risk` only. Nothing is written about an agent that is gone: a consumer reads a record older than 48 hours as `unknown`.
+- **One writer.** The file has this one name and `serve` holds a lock on it. A second `serve` says that another process writes it and takes over when that one ends (on Windows, keeping one process a journal is yours). `detect` refuses the file, and `serve` never writes the one `IDRYX_EVENTS` names.
+- **Faults.** A wrong name, a missing trust domain, `--db` and `--refresh 0` end the start. A journal that cannot be written does not stop `serve`: it is said on stderr when it begins and when it ends. idryx does not make the file in a directory another user owns: create it there first.
+- Read back with the bus (`--load 'tokenfuse:<dir>/*.ndjson'`), these records are counted and not ingested.
 
 ### Running detect on an interval
 

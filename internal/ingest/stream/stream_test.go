@@ -294,3 +294,15 @@ func TestKeyryxAndItsCustodyStreamCarryKeyryxOnly(t *testing.T) {
 		t.Errorf("wardryx.ndjson carrying keyryx: %v, want Foreign", got)
 	}
 }
+
+// idryx writes its risk levels beside its findings, to a file of their own with
+// one writer (`idryx serve`), and both say `source: idryx`.
+func TestTheRiskJournalIsIdryxs(t *testing.T) {
+	p := Default()
+	if got := p.Check("idryx-risk", "idryx"); got != Allowed {
+		t.Errorf("idryx-risk.ndjson carrying idryx: %v, want Allowed", got)
+	}
+	if got := p.Check("idryx-risk", "tokenfuse"); got != Foreign {
+		t.Errorf("idryx-risk.ndjson carrying tokenfuse: %v, want Foreign", got)
+	}
+}

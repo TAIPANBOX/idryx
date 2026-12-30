@@ -141,3 +141,33 @@ Feature: every agent has one risk level, and it says what it stands on
     When the agent is drawn
     Then it says the level was not reported
   # @test:TestTheDashboardNeverDrawsAMissingLevelAsBaseline
+
+  Scenario: a level is on the bus when it changes, not on each pass
+    Given idryx serve with a risk journal, reading its sources again and again
+    When an agent's level or reasons change, or do not
+    Then a change is one record with the previous level, and no change is none
+  # @test:TestTheSameLevelIsNotWrittenTwiceAndAChangeIs
+
+  Scenario: a level that stands is refreshed once a day
+    Given an agent whose last record is over 24 hours old
+    When serve looks again and the level is the same
+    Then it is written once more as a refresh
+  # @test:TestALevelOlderThanADayIsWrittenAgainAsRefresh
+
+  Scenario: a level on the bus names no person
+    Given an agent whose findings name a person
+    When its level is written
+    Then the record holds detectors, severities and planes only
+  # @test:TestRiskDataCarriesNoSummaryAndNoPerson
+
+  Scenario: one journal has one writer
+    Given two serve processes with one risk journal
+    When both have levels to write
+    Then one writes, and the other takes over when it ends
+  # @test:TestTwoProcessesNeverWriteOneJournal
+
+  Scenario: a journal that cannot be written does not stop the dashboard
+    Given a risk journal in a directory that is not there
+    When serve runs, and the directory appears
+    Then the fault is said once, the dashboard answers, and the levels are written
+  # @test:TestAJournalThatCannotBeWrittenDoesNotStopServe

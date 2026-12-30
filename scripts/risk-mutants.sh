@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The mutants of invariants 26 to 28, one risk level per agent: each one breaks
+# The mutants of invariants 26 to 29, one risk level per agent: each one breaks
 # one rule of the level, and each must be caught by the test named beside it,
 # failing on its assertions. A build failure or a panic does not count. The named
 # tests run first against the unchanged tree and must pass there, so a red result
@@ -35,6 +35,8 @@ ROUTE = "internal/server/risk.go"
 SERVER = "internal/server/server.go"
 PAGE = "internal/server/dashboard.go"
 SERVE = "cmd/idryx/serverisk.go"
+OUT = "internal/events/risk.go"
+STREAM = "internal/ingest/stream/stream.go"
 
 R = "./internal/risk"
 C = "./cmd/idryx"
@@ -43,6 +45,7 @@ I = "./internal/ingest"
 T = "./internal/ingest/tokenfuse"
 G = "./internal/graph"
 W = "./internal/server"
+E = "./internal/events"
 MODEL = "TestTheLevelAgreesWithTheReferenceModel"
 SHORT = "TestAPlaneLessThanReadIsUnknownNeverBaseline"
 
@@ -258,6 +261,63 @@ M = [
   """'<div class="risk-line"><span class="detector-code">' + esc(name)""", """'<div class="risk-line"><span class="detector-code">' + name""", W, EVIL),
  ("S18", "why a plane was not read is drawn as markup", PAGE,
   "esc(p.why.join('; '))", "p.why.join('; ')", W, EVIL),
+ # The journal of levels (invariant 29).
+ ("B1", "every pass writes every level", OUT,
+  "if !changed && age <= refreshAfter && age >= -model.MaxAhead {", "if false && age >= -model.MaxAhead {", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B2", "a change of the reasons is no change", OUT,
+  "was.level != l.level || was.reasons != setOf(l.reasons)", "was.level != l.level", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B3", "the order of the reasons is a change", OUT,
+  "	slices.Sort(s)\n", "", E, "TestTheSameLevelIsNotWrittenTwiceAndAChangeIs"),
+ ("B4", "a fall is not written", OUT,
+  "changed := !had || was.level != l.level", "changed := !had || was.level > l.level", E, "TestAFallIsWrittenWithThePreviousLevel"),
+ ("B5", "the previous level is left out", OUT,
+  'if previous != "" {', 'if false {', E, "TestAFallIsWrittenWithThePreviousLevel"),
+ ("B6", "a level is never refreshed", OUT,
+  "age <= refreshAfter && age", "age", E, "TestALevelOlderThanADayIsWrittenAgainAsRefresh"),
+ ("B7", "a refresh looks like a change", OUT,
+  "l.event(was.level, !changed,", "l.event(was.level, false,", E, "TestALevelOlderThanADayIsWrittenAgainAsRefresh"),
+ ("B8", "a record dated ahead holds its place", OUT,
+  "&& age >= -model.MaxAhead {", "&& age >= -model.MaxAhead*1e5 {", E, "TestAClockThatJumpsWritesEachLevelOnce"),
+ ("B9", "a torn line swallows the next record", OUT,
+  "if end[0] != '\\n' {", "if false {", E, "TestATornLastLineTakesNothingWithIt"),
+ ("B10", "two processes write one journal", OUT,
+  "if err := lockNow(f); err != nil {", "if err := lockNow(f); false {", E, "TestTwoProcessesNeverWriteOneJournal"),
+ ("B11", "a journal that was moved away is written on", OUT,
+  "os.SameFile(held, now)", "(os.SameFile(held, now) || true)", E, "TestAJournalThatWasRotatedIsWrittenAgain"),
+ ("B12", "a journal that was emptied is taken for read", OUT,
+  "if size < j.read {", "if false {", E, "TestAJournalThatWasRotatedIsWrittenAgain"),
+ ("B13", "a failed record is passed over in silence", OUT,
+  'return done, fmt.Errorf("writing %s: %w", j.path, err)', "continue", E, "TestARecordThatWasNotWrittenIsDue"),
+ ("B14", "a claim is a reason for a level above unknown", OUT,
+  "l.level == risk.Unknown || !strings.HasPrefix", "true || !strings.HasPrefix", E, "TestTwoIdsOfOneSubjectAreOneRecord"),
+ ("B15", "two ids of one subject are two records", OUT,
+  "			at[agent] = l\n", "", E, "TestTwoIdsOfOneSubjectAreOneRecord"),
+ ("B16", "a record holds any number of reasons", OUT,
+  "len(out) < maxReasons && ", "", E, "TestAtMostSixteenReasonsTheWorstFirst"),
+ ("B17", "an agent with no name on the bus is not counted", OUT,
+  "			noSubject++\n", "", E, "TestAnAgentTheEnvelopeCannotNameIsCounted"),
+ ("B18", "another producer's level is taken for its own", OUT,
+  "e.Source != Source || e.Type", "e.Type", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B19", "a finding is taken for a level", OUT,
+  " || e.Type != TypeAgentRisk {", " {", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B20", "the end of a long line is read as a record", OUT,
+  "			long = true\n", "", E, "TestWhatIsNotItsOwnRecordIsPassedOver"),
+ ("B21", "the journal has any name", OUT,
+  "if filepath.Base(path) != RiskFile {", "if filepath.Base(path) == \"\" {", E, "TestTheRiskJournalHasOneNameAndNeedsADomain"),
+ ("B22", "detect writes into the journal of serve", MAIN,
+  "if filepath.Base(path) == events.RiskFile {", "if false {", C, "TestDetectRefusesTheRiskJournal"),
+ ("B23", "a serve that reads once keeps a journal", SERVE,
+  'if once != "" {', 'if false {', C, "TestServeRefusesARiskJournalItCannotKeep"),
+ ("B24", "a fault is said on every pass", SERVE,
+  "said != b.failed {", "said != \"\" {", C, "TestAJournalThatCannotBeWrittenDoesNotStopServe"),
+ ("B25", "a failed reading leaves the last levels as they are", MAIN,
+  'keeping the last good graph: %v\\n", err)\n', 'keeping the last good graph: %v\\n", err)\n					continue\n', C, "TestTheLevelsOfAGraphThatIsNotReadAgainFall"),
+ ("B26", "a level read back is an observation", BUS,
+  'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if false {', T, "TestALevelIdryxWroteIsNoObservation"),
+ ("B27", "another producer's agent_risk is dropped", BUS,
+  'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if env.Type == "agent_risk" {', T, "TestALevelIdryxWroteIsNoObservation"),
+ ("B28", "the journal of levels is nobody's", STREAM,
+  '	"idryx-risk":       {"idryx"},\n', "", "./internal/ingest/stream", "TestTheRiskJournalIsIdryxs"),
 ]
 
 LATEST = "TestRiskOverPostgresGoesByTheLatestLoadOfEachFile"

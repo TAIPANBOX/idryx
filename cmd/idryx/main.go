@@ -975,6 +975,9 @@ func openJournal(runID string) (*events.Sink, error) {
 	// domain. Configuring the path and not the domain would produce a
 	// journal that is created, opened, and forever empty, which reads as "no
 	// findings" and is "not finished being configured".
+	if filepath.Base(path) == events.RiskFile {
+		return nil, fmt.Errorf("IDRYX_EVENTS: %s is the journal of idryx serve, which is its one writer: name another file, idryx.ndjson as a rule", events.RiskFile)
+	}
 	domain := os.Getenv("IDRYX_TRUST_DOMAIN")
 	if domain == "" {
 		return nil, fmt.Errorf("IDRYX_EVENTS is set and IDRYX_TRUST_DOMAIN is not. " +
@@ -1229,6 +1232,18 @@ func runServe(args []string) error {
 	if err := read.declare(settings); err != nil {
 		return err
 	}
+	live, once := *db == "" && *refresh > 0, ""
+	if !live {
+		once = "--refresh 0"
+		if *db != "" {
+			once = "--db"
+		}
+	}
+	bus, err := openRiskBus(once)
+	if err != nil {
+		return err
+	}
+	defer bus.close()
 	g, evidence, err := read.graph()
 	if err != nil {
 		return err
@@ -1238,6 +1253,7 @@ func runServe(args []string) error {
 	srv := server.New(g, alerts)
 	srv.SetClock(serveClock)
 	srv.ReplaceRead(g, alerts, evidence)
+	bus.pass(srv)
 
 	// When backed by Postgres, serve any persisted remediations (from
 	// `remediate --save-db`) instead of recomputing them from the graph.
@@ -1266,17 +1282,27 @@ func runServe(args []string) error {
 	// one-shot Postgres snapshot with its own lifecycle and persisted
 	// remediations. A rebuild that errors keeps the last good graph rather than
 	// blanking the dashboard.
-	if *db == "" && *refresh > 0 {
+	if live {
+		stop, stopped := make(chan struct{}), make(chan struct{})
+		defer func() { close(stop); <-stopped }()
 		go func() {
+			defer close(stopped)
 			t := time.NewTicker(*refresh)
 			defer t.Stop()
-			for range t.C {
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+				}
 				g2, evidence, err := read.graph()
 				if err != nil {
 					fmt.Fprintf(os.Stderr, "idryx: refresh failed, keeping the last good graph: %v\n", err)
-					continue
+				} else {
+					srv.ReplaceRead(g2, runDetectors(g2), evidence)
 				}
-				srv.ReplaceRead(g2, runDetectors(g2), evidence)
+				// Also over the last good graph: it ages, and its levels with it.
+				bus.pass(srv)
 			}
 		}()
 	}
@@ -1286,7 +1312,7 @@ func runServe(args []string) error {
 		shown = "localhost" + shown
 	}
 	refreshNote := "static (refresh off)"
-	if *db == "" && *refresh > 0 {
+	if live {
 		refreshNote = "refreshing every " + refresh.String()
 	}
 	fmt.Fprintf(os.Stderr, "idryx: serving dashboard on http://%s (%d alerts, %s)\n", shown, len(alerts), refreshNote)

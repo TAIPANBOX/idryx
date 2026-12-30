@@ -83,7 +83,8 @@ Status: frozen at 1.0.0 (2026-09-13): the surface below is the promise of this m
 - the `idryx.risk/v1` JSON document of `risk --format json` and of `/api/risk`
 - the `/api/risk` route
 - the `--planes` and `--quiet` flags of `serve`
-- the `IDRYX_RISK_PLANES` and `IDRYX_RISK_QUIET` environment names
+- the `IDRYX_RISK_PLANES`, `IDRYX_RISK_QUIET` and `IDRYX_RISK_EVENTS` environment names
+- the `agent_risk` event and its journal `idryx-risk.ndjson`
 
 ## Support
 
