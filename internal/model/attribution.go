@@ -17,7 +17,7 @@ import (
 var offBus = map[string]bool{
 	"okta": true, "entra": true, "cloudtrail": true, "egress": true,
 	"aws_iam": true, "gcp_iam": true, "azure": true, "agents": true, "mcp": true,
-	passport: true,
+	"skills": true, passport: true,
 }
 
 const passport = "passport"

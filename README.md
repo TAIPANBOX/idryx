@@ -6,11 +6,11 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-695-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-716-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
-<img src="docs/architecture.png" alt="idryx architecture: the whole agent-event bus (TokenFuse, Wardryx, Mockryx, Verdryx, scopyx) and Agent Passports feed the idryx core (graph store, baseline engine, 27 detectors), which builds an identity / access graph and emits detector findings plus an Agent-BOM" width="960">
+<img src="docs/architecture.png" alt="idryx architecture: the whole agent-event bus (TokenFuse, Wardryx, Mockryx, Verdryx, scopyx) and Agent Passports feed the idryx core (graph store, baseline engine, 29 detectors), which builds an identity / access graph and emits detector findings plus an Agent-BOM" width="960">
 
 </div>
 
@@ -295,7 +295,7 @@ LLM egress, flagging an agent that reaches a provider it never declared).
 ## Detectors
 
 <div align="center">
-<img src="docs/detectors.png" alt="idryx's 27 deterministic detectors grouped into six colored risk cards: ITDR, stale and orphaned NHI, over-privileged and escalation, excessive agency and shadow AI/MCP, agent governance posture, and least-privilege" width="900">
+<img src="docs/detectors.png" alt="idryx's 29 deterministic detectors grouped into six colored risk cards: ITDR, stale and orphaned NHI, over-privileged and escalation, excessive agency, shadow AI/MCP and skills, agent governance posture, and least-privilege" width="900">
 </div>
 
 Detection is **deterministic** (statistics + rules over the graph); the LLM is
@@ -332,6 +332,8 @@ suppresses scoring during a learning period to avoid false positives.
 | `tainted_agent` | Agents / AI | high, critical on repeat or if privileged/admin | an AI agent with a taint-tracked action blocked, a traced injection/exfiltration attempt stopped before it landed |
 | `mcp_drift` | Agents / AI | high, critical on repeat or if privileged/admin | an MCP server's config or exposed tooling changing under an agent, a supply-chain/config-integrity signal |
 | `undeclared_llm` | Agents / AI | high, critical if privileged/admin | an AI agent whose Passport declares which LLM providers/models it uses (agent-passport SPEC §4.5) but whose observed egress reaches a different, undeclared one, declared-vs-observed AI inventory drift |
+| `skill_unpinned` | Agents / AI | medium, high if privileged/admin or with a finding of high or above | an AI agent with a skill no review stands behind: not pinned, pinned in part, unreadable, not comparable with the lock, or pinned with a finding of medium or above that no pin answers for. A scan that did not look at everything is a reason too |
+| `skill_drift` | Agents / AI | high, critical if privileged/admin or with a finding of high or above | an AI agent with a skill whose bytes are no longer the pinned ones, a reviewed folder changed after its review |
 | `least_privilege` | Least-privilege | medium, high for an unused admin grant | granted permissions never exercised, with a revocation recommendation |
 
 `agent_shadow_tool` needs the `agents` and `mcp` sources stitched into one
@@ -640,7 +642,7 @@ A level judges nothing of its own: it is made of the findings of the detectors a
 
 A finding about a `claimed:` subject never raises the level of the agent it names, since anybody could otherwise push another agent up by using its name. At medium or above it does take `baseline` away: the agent is `unknown`, with the reason `claimed:<detector>:<severity>`. A subject that has findings and no level (a claim, an MCP server, a service account) is listed at the end, in `no_level`, with detectors and severities only.
 
-**Planes.** Five kinds of evidence a level waits for:
+**Planes.** Six kinds of evidence a level waits for:
 
 | Plane | Sources | An agent is seen by it when |
 |---|---|---|
@@ -649,12 +651,13 @@ A finding about a `claimed:` subject never raises the level of the agent it name
 | `spend_firewall` | the `tokenfuse` journals, one of a gateway among them | an event of TokenFuse names it, not older than 30 days |
 | `egress` | `egress` (also what `ebpf-capture` writes), with the `scopyx` journal beside it | a flow of its own, not older than 30 days |
 | `mcp` | `mcp` | the plane has no word on single agents |
+| `skills` | `skills` | a report of the latest load names it, and no scan of it there is older than 30 days |
 
-`sign_in` (`okta`, `entra`, `cloudtrail`) is printed as a sixth row with its own state, `not_waited_for` when none was loaded, and no level waits for it. An agent the sensor never saw while its egress was recorded (`unrouted_egress` at info) counts as not observed in `egress`.
+`sign_in` (`okta`, `entra`, `cloudtrail`) is printed as a seventh row with its own state, `not_waited_for` when none was loaded, and no level waits for it. An agent the sensor never saw while its egress was recorded (`unrouted_egress` at info) counts as not observed in `egress`.
 
 **When a plane is read.** A source of it was loaded, and every FILE that was loaded for it
 
-- gave at least one record and refused none (records dated more than an hour ahead of this clock count as refused, and no detector with a window counts them);
+- gave at least one record and refused none (for `skills` a report that names no agent, or whose scan did not look at everything, counts as refused; records dated more than an hour ahead of this clock count as refused, and no detector with a window counts them);
 - was loaded in the last 48 hours, which is about `--db`: in files mode a file is as fresh as the run;
 - for a journal, holds a record from the last 48 hours. The output prints how old the newest one is.
 
@@ -664,8 +667,9 @@ Anything else makes the plane `not_read` or `stale`, with the file named. Where 
 
 **A journal known to be quiet.** `--quiet tokenfuse-mcp.ndjson` (or `IDRYX_RISK_QUIET`) says that this journal may be empty or hold nothing new. It takes the file name, prints the file as declared quiet, still counts what the file refused, and needs another journal of the plane that is sound.
 
-**Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`; `all` for the five) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them with the detectors that could not answer.
+**Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`; `all` for the six) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them with the detectors that could not answer.
 A plane that is read and has nothing to say is not told from one that broke, so an estate with no MCP server declares `mcp` out: its valid and empty inventory is `not_read`.
+An estate that does not scan its agents' skills declares `skills` out with `--planes registry,permissions,spend_firewall,egress,mcp`, and every level is the one those five give.
 The network sensor names a process and not an agent (`claimed:`), so an estate whose only flows are the sensor's declares `egress` out, or loads a flow log that carries agent ids.
 
 **What an inventory has to carry.** An AWS export with no `Policies` section gives the names of the managed policies and not their actions, and it is read as a whole one: export with `get-account-authorization-details`. An inventory record with no id, or with a policy that does not decode, is refused and counted, and stderr says how many.
@@ -764,10 +768,11 @@ runs deterministic detectors.
 | `azure` | NHI inventory | Azure AD service principals + role assignments, with owners, credential expiry, and the escalation actions each built-in role definition contains |
 | `agents` | agent inventory | AI agents with runtime, tools/scopes, used tools, and the identity each acts `on_behalf_of` |
 | `mcp` | MCP inventory | MCP servers and their exposed tools, checked against the sanctioned registry to surface shadow servers |
+| `skills` | skill inventory | the reports of `tokenfuse skill-scan` (`tokenfuse.skill-scan/v1`): each agent's skills with the digest, the state of the pin and the worst finding. One file, a directory or a glob, given once; see "The skills of an agent" below |
 | `tokenfuse` / `wardryx` / `mockryx` / `verdryx` / `scopyx` | agent identities + behavioral events | NDJSON [agent-passport](https://github.com/TAIPANBOX/agent-passport) `taipanbox.dev/agent-event` envelopes (the reader checks the required fields, not the schema string; one file or a glob via `--load tokenfuse:`/`wardryx:`/`mockryx:`/`verdryx:`/`scopyx:path/*.ndjson`), one connector shared by every bus producer |
 | `--passports <dir-or-glob>` | agent identity enrichment | static [agent-passport](https://github.com/TAIPANBOX/agent-passport) `taipanbox.dev/agent-passport/v0.1` or `v1.0` JSON documents, one per agent, layered onto whichever source/`--load`/`--db` built the graph, in any order of loading: its owner, runtime, parent and attestation come before an inventory's |
 
-**Detectors** - see the [Detectors](#detectors) table above: 27 detectors across
+**Detectors** - see the [Detectors](#detectors) table above: 29 detectors across
 ITDR, NHI, agents/AI, and least-privilege.
 
 **Baseline engine** (`internal/baseline`) - learns what is normal per identity
@@ -878,6 +883,22 @@ reads at most 32 MiB, cuts every string it keeps, carries at most 512 providers
 and 32 labels each, sets aside a provider that is not an id, and shows any
 control character escaped. Each cut is counted in the limits and never dropped
 in silence.
+
+### The skills of an agent
+
+A skill is a folder of instructions and scripts that an agent reads and runs. `tokenfuse skill-scan` computes the digest of each, compares it with the lock file and looks for risky content. idryx reads the reports:
+
+```
+tokenfuse skill-scan ./skills --lock .skills.lock.json --agent agent://acme.example/support --json-out reports/support.json
+idryx detect --load agents:agents.json --load skills:./reports
+idryx load --db "$DSN" --source skills './reports/*.json'
+```
+
+- idryx opens no skill folder and computes no digest. It takes what a report says, and keeps the skill's id, digest, state, worst finding, counts of changed and uncovered paths, and the time of the scan. No text of a skill, no path and no text of a finding enters the graph.
+- A report that names no agent is counted on stderr and attached to nobody. A report in another format, a newer one included, is refused with the name of its schema.
+- An unreadable report, one that names no agent and one whose scan did not look at everything leave the `skills` plane `not_read`, and the skills of an unfinished scan are never "all pinned".
+- A load is the whole word on the agents it names: it replaces their skills. Give all current reports in one directory or glob, one per agent and place, and remove the old ones. A second `--load skills:` in one run is refused.
+- The BOM lists each skill as a nested component of type `library` with its SHA-256 digest, and says `idryx:skills` = `read`, `incomplete` or `no_report` for every agent.
 
 **Agent-BOM** (`internal/bom`, `idryx bom`) - a defensive governance inventory
 of an operator's own AI agent identities: owner, runtime, attestation,
@@ -1045,7 +1066,7 @@ against, both because they would need to read a payload, see
 - [x] Phase 1 - baseline engine, Entra/CloudTrail connectors, Slack/SIEM delivery, web dashboard, Postgres graph
 - [x] Phase 2 - NHI (AWS/GCP/Azure), agents + delegation graph, shadow AI/MCP, least-privilege
 - [x] Phase 3 - remediation: right-sizing + rotation Terraform, PR enforcement (read-only)
-- [x] 27 deterministic detectors across ITDR, NHI, agents/AI, and least-privilege
+- [x] 29 deterministic detectors across ITDR, NHI, agents/AI, and least-privilege
 - [x] Agent-BOM (CycloneDX-shaped) via `idryx bom`, with its `bom_incomplete` companion detector
 - [x] Security self-review passed (see [`SECURITY.md`](SECURITY.md))
 - [x] eBPF network-behavior layer (descoped first version): Linux sensor on

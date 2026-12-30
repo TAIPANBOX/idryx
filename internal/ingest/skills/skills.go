@@ -1,0 +1,332 @@
+// Package skills reads the reports of `tokenfuse skill-scan`: which agent skills an
+// agent has, and what became of the pin of each. Everything idryx knows of the
+// format of a report is in this one file.
+//
+// idryx opens no skill folder and computes no digest (AGENTS.md invariant 30). What
+// a report says of a skill is taken as said, and a report that cannot be placed or
+// did not come to its end is counted, so that it never reads as "all pinned".
+package skills
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	agentpassport "github.com/TAIPANBOX/agent-stack-go/v2/passport"
+	"github.com/TAIPANBOX/idryx/internal/model"
+)
+
+// Source is the name of the source on the command line and in the graph.
+const Source = "skills"
+
+// Schema is the one format this build reads, docs/schemas/skill-scan-report.v1.json
+// of tokenfuse. Any other is refused by its name.
+const Schema = "tokenfuse.skill-scan/v1"
+
+// The bounds of one report. The longest name a file system gives a folder is 255
+// characters, and maxAgent is the bound of the producer.
+const (
+	maxBytes  = 32 << 20
+	maxSkills = 10000
+	maxID     = 1024
+	maxAgent  = 255
+)
+
+// The members of a report and of a skill in it. The schema closes both lists and
+// requires every member, so one that is missing or not known means that this is not
+// the format of Schema, whatever the report calls itself. A renamed member would
+// otherwise read as an empty one: no finding, nothing uncovered.
+var (
+	reportMembers = []string{"schema", "tool_version", "scanned_at", "agent_id", "fail_on",
+		"require_pinned", "skills", "not_searched", "complete", "exit_code"}
+	skillMembers = []string{"id", "path", "digest", "state", "changed_paths", "uncovered", "findings",
+		"acknowledged", "findings_omitted", "max_finding", "not_scanned", "declared_tools", "error", "complete"}
+)
+
+// document is what idryx reads of a report.
+type document struct {
+	ScannedAt   string            `json:"scanned_at"`
+	AgentID     *string           `json:"agent_id"`
+	Skills      []json.RawMessage `json:"skills"`
+	NotSearched []struct {
+		Reason string `json:"reason"`
+	} `json:"not_searched"`
+	Complete bool `json:"complete"`
+}
+
+// entry is what idryx reads of one skill.
+type entry struct {
+	ID           string            `json:"id"`
+	Digest       *string           `json:"digest"`
+	State        string            `json:"state"`
+	ChangedPaths []json.RawMessage `json:"changed_paths"`
+	Uncovered    []json.RawMessage `json:"uncovered"`
+	Findings     []struct {
+		Severity string `json:"severity"`
+	} `json:"findings"`
+	MaxFinding *string `json:"max_finding"`
+	Complete   bool    `json:"complete"`
+}
+
+// passedOver is the one reason of not_searched that leaves nothing open: a `.git`
+// on the way to the skills. Behind a link that was not followed there may be a skill.
+const passedOver = "git_directory"
+
+var states = map[string]model.SkillState{
+	"pinned": model.SkillPinned, "pinned_except": model.SkillPinnedExcept, "changed": model.SkillChanged,
+	"unpinned": model.SkillUnpinned, "removed": model.SkillRemoved, "duplicate": model.SkillDuplicate,
+	"not_comparable": model.SkillNotComparable, "unreadable": model.SkillUnreadable,
+}
+
+var severities = map[string]model.Severity{
+	"info": model.SeverityInfo, "low": model.SeverityLow, "medium": model.SeverityMedium,
+	"high": model.SeverityHigh, "critical": model.SeverityCritical,
+}
+
+var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// errNoAgent is a report that says nothing on whose the skills are.
+var errNoAgent = errors.New("it names no agent (agent_id), so its skills are attached to nobody: scan with --agent, or set AGENT_PASSPORT_ID")
+
+// Report says what one Load read.
+type Report struct {
+	Files int
+	// Refused were not read, NoAgent name no agent, and Incomplete are of a run that
+	// did not look at everything. The skills of an incomplete report are in the graph.
+	Refused, NoAgent, Incomplete int
+	// Notes is one line for each of those, with everything a report wrote escaped.
+	Notes []string
+}
+
+// Short is how many of the reports leave something open.
+func (r Report) Short() int { return r.Refused + r.NoAgent + r.Incomplete }
+
+// Load reads every report of a directory (its *.json), of a glob, or the one file
+// named. Several reports of one agent are one description of it. A report that
+// cannot be used is counted and never ends the load; at is the moment of the run,
+// which no report may be dated ahead of (model.MaxAhead).
+func Load(path string, at time.Time) ([]model.Identity, Report, error) {
+	files, err := matches(path)
+	if err != nil {
+		return nil, Report{}, err
+	}
+	rep := Report{Files: len(files)}
+	agents := map[string]*model.Identity{}
+	for _, file := range files {
+		data, err := read(file)
+		var id model.Identity
+		if err == nil {
+			id, err = Parse(data, at)
+		}
+		name := strconv.QuoteToASCII(filepath.Base(file))
+		switch {
+		case errors.Is(err, errNoAgent):
+			rep.NoAgent++
+			rep.Notes = append(rep.Notes, name+": "+err.Error())
+			continue
+		case err != nil:
+			rep.Refused++
+			rep.Notes = append(rep.Notes, name+": refused: "+err.Error())
+			continue
+		case !id.Skills[0].RunComplete:
+			rep.Incomplete++
+			rep.Notes = append(rep.Notes, name+": its scan did not look at everything: it answers for the skills it lists and for no others")
+		}
+		if have := agents[id.ID]; have != nil {
+			have.Skills = append(have.Skills, id.Skills...)
+		} else {
+			agents[id.ID] = &id
+		}
+	}
+	var out []model.Identity
+	for _, id := range slices.Sorted(maps.Keys(agents)) {
+		model.SortSkills(agents[id].Skills)
+		out = append(out, *agents[id])
+	}
+	return out, rep, nil
+}
+
+// matches are the files path names, in one order.
+func matches(path string) ([]string, error) {
+	if info, err := os.Stat(path); err == nil {
+		if !info.IsDir() {
+			return []string{path}, nil
+		}
+		entries, err := os.ReadDir(path)
+		var files []string
+		for _, e := range entries {
+			if strings.HasSuffix(e.Name(), ".json") {
+				files = append(files, filepath.Join(path, e.Name()))
+			}
+		}
+		if err == nil && len(files) == 0 {
+			err = fmt.Errorf("no *.json in %s", path)
+		}
+		return files, err
+	}
+	files, err := filepath.Glob(path)
+	if err == nil && len(files) == 0 {
+		err = fmt.Errorf("no file matches %s", path)
+	}
+	return files, err
+}
+
+// read opens nothing but a regular file, since a pipe would wait for a writer, and
+// reads no more than a report may hold.
+func read(file string) ([]byte, error) {
+	info, err := os.Stat(file)
+	switch {
+	case err != nil:
+		return nil, errors.New("it cannot be opened")
+	case !info.Mode().IsRegular():
+		return nil, errors.New("it is not a file")
+	}
+	f, err := os.Open(file) // #nosec G304 -- the operator names the reports
+	if err != nil {
+		return nil, errors.New("it cannot be opened")
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	switch {
+	case err != nil:
+		return nil, errors.New("it cannot be read")
+	case len(data) > maxBytes:
+		return nil, fmt.Errorf("it is over %d MiB", maxBytes>>20)
+	}
+	return data, nil
+}
+
+// Parse reads one report as the description of its agent. The error never holds
+// text of the report that is not quoted and cut.
+func Parse(data []byte, at time.Time) (model.Identity, error) {
+	none := model.Identity{}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(data, &all); err != nil {
+		return none, errors.New("it is not a JSON object")
+	}
+	// The format first: what a later one means by any other member is not known here.
+	var schema string
+	if err := json.Unmarshal(all["schema"], &schema); err != nil || schema != Schema {
+		return none, fmt.Errorf("its schema is %s, and this build reads %q only", shown(schema), Schema)
+	}
+	if err := closed(all, reportMembers); err != nil {
+		return none, err
+	}
+	var doc document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return none, errors.New("a member is not of the type the schema gives it")
+	}
+	if doc.AgentID == nil || *doc.AgentID == "" {
+		return none, errNoAgent
+	}
+	agent := *doc.AgentID
+	if len(agent) > maxAgent || agentpassport.ValidateAgentURI(agent) != nil {
+		return none, fmt.Errorf("agent_id %s is not an agent:// id", shown(agent))
+	}
+	scanned, err := time.Parse(time.RFC3339, doc.ScannedAt)
+	switch {
+	case err != nil:
+		return none, fmt.Errorf("scanned_at %s is not a time", shown(doc.ScannedAt))
+	case scanned.After(at.Add(model.MaxAhead)):
+		return none, fmt.Errorf("it is dated more than %v ahead of this clock", model.MaxAhead)
+	case len(doc.Skills) == 0:
+		return none, errors.New("it lists no skill, which no finished scan does")
+	case len(doc.Skills) > maxSkills:
+		return none, fmt.Errorf("it lists more than %d skills", maxSkills)
+	}
+	whole := doc.Complete
+	for _, n := range doc.NotSearched {
+		whole = whole && n.Reason == passedOver
+	}
+	id := model.Identity{ID: agent, Type: model.IdentityAgent, Source: Source}
+	for i, raw := range doc.Skills {
+		skill, err := parseSkill(raw)
+		if err != nil {
+			return none, fmt.Errorf("skill %d: %w", i+1, err)
+		}
+		skill.RunComplete = whole
+		// As Postgres keeps it, so that both stores hold one value.
+		skill.ScannedAt = scanned.UTC().Truncate(time.Microsecond)
+		id.Skills = append(id.Skills, skill)
+	}
+	model.SortSkills(id.Skills)
+	return id, nil
+}
+
+func parseSkill(raw json.RawMessage) (model.Skill, error) {
+	none := model.Skill{}
+	var all map[string]json.RawMessage
+	var e entry
+	if json.Unmarshal(raw, &all) != nil || all == nil {
+		return none, errors.New("it is not an object")
+	}
+	if err := closed(all, skillMembers); err != nil {
+		return none, err
+	}
+	if json.Unmarshal(raw, &e) != nil {
+		return none, errors.New("a member is not of the type the schema gives it")
+	}
+	// Postgres holds no NUL in a text, and neither does the name of a folder.
+	if e.ID == "" || len(e.ID) > maxID || strings.ContainsRune(e.ID, 0) {
+		return none, fmt.Errorf("its id %s is no name of a folder", shown(e.ID))
+	}
+	state, known := states[e.State]
+	if !known {
+		return none, fmt.Errorf("its state %s is not one of %s", shown(e.State), Schema)
+	}
+	s := model.Skill{ID: e.ID, State: state, Uncovered: len(e.Uncovered), Changed: len(e.ChangedPaths), Complete: e.Complete}
+	switch {
+	case e.Digest != nil && !digestForm.MatchString(*e.Digest):
+		return none, errors.New("its digest is not 64 hex digits")
+	case e.Digest != nil:
+		s.Digest = *e.Digest
+	case state == model.SkillPinned || state == model.SkillPinnedExcept || state == model.SkillChanged:
+		return none, fmt.Errorf("it is %s and has no digest", state)
+	}
+	// A report that contradicts itself is read by its worse half.
+	if state == model.SkillPinned && s.Uncovered > 0 {
+		s.State = model.SkillPinnedExcept
+	}
+	worst := make([]string, 0, len(e.Findings)+1)
+	if e.MaxFinding != nil {
+		worst = append(worst, *e.MaxFinding)
+	}
+	for _, f := range e.Findings {
+		worst = append(worst, f.Severity)
+	}
+	for _, name := range worst {
+		sev, known := severities[name]
+		if !known {
+			return none, fmt.Errorf("the severity %s is not one of %s", shown(name), Schema)
+		}
+		s.MaxFinding = max(s.MaxFinding, sev)
+	}
+	return s, nil
+}
+
+// closed refuses an object that has not exactly these members.
+func closed(have map[string]json.RawMessage, want []string) error {
+	for _, name := range want {
+		if _, ok := have[name]; !ok {
+			return fmt.Errorf("it has no %q, which %s requires", name, Schema)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(have)) {
+		if !slices.Contains(want, name) {
+			return fmt.Errorf("it has %s, which %s does not name", shown(name), Schema)
+		}
+	}
+	return nil
+}
+
+// shown is text of a report for a line a person reads.
+func shown(s string) string { return model.Quoted(s) }

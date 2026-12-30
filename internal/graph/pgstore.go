@@ -594,6 +594,23 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 				return fmt.Errorf("insert declared_models[%d] for %q: %w", i, id.ID, err)
 			}
 		}
+
+		// The skills scan reports named, by the rule of Store.AddLoad: what this
+		// load says of the agent is all there is, and a load of another source
+		// leaves them.
+		if len(id.Skills) > 0 {
+			if _, err := tx.ExecContext(ctx, "DELETE FROM agent_skills WHERE identity_id = $1", id.ID); err != nil {
+				return fmt.Errorf("clear agent_skills for %q: %w", id.ID, err)
+			}
+		}
+		for i, k := range id.Skills {
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO agent_skills (identity_id, position, skill_id, digest, state, max_finding, uncovered, changed, complete, run_complete, scanned_at)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+				id.ID, i, k.ID, k.Digest, string(k.State), int(k.MaxFinding), k.Uncovered, k.Changed, k.Complete, k.RunComplete, k.ScannedAt); err != nil {
+				return fmt.Errorf("insert agent_skills[%d] for %q: %w", i, id.ID, err)
+			}
+		}
 	}
 
 	return tx.Commit()
@@ -893,6 +910,29 @@ func snapshot(ctx context.Context, tx *sql.Tx) (*Store, error) {
 		}
 	}
 	if err := dmRows.Err(); err != nil {
+		return nil, err
+	}
+
+	// Retrieve the skills scan reports named, in the order they were stored, which is
+	// the one both stores keep them in.
+	skillRows, err := tx.QueryContext(ctx,
+		`SELECT identity_id, skill_id, digest, state, max_finding, uncovered, changed, complete, run_complete, scanned_at
+		 FROM agent_skills ORDER BY identity_id, position`)
+	if err != nil {
+		return nil, err
+	}
+	defer skillRows.Close()
+	for skillRows.Next() {
+		var identityID string
+		var k model.Skill
+		if err := skillRows.Scan(&identityID, &k.ID, &k.Digest, &k.State, &k.MaxFinding, &k.Uncovered, &k.Changed, &k.Complete, &k.RunComplete, &k.ScannedAt); err != nil {
+			return nil, err
+		}
+		k.ScannedAt = k.ScannedAt.UTC()
+		node := store.ensure(identityID)
+		node.Skills = append(node.Skills, k)
+	}
+	if err := skillRows.Err(); err != nil {
 		return nil, err
 	}
 

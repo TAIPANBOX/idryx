@@ -60,7 +60,19 @@ type AgentBOM struct {
 	// reachable through DelegationChain (graph.Reach.Grants): everything this
 	// agent can do, directly or via delegation.
 	BlastRadius []string
+
+	// Skills are the agent skills a scan report named, and SkillScan what those
+	// reports amount to: no list of skills stands without it.
+	Skills    []model.Skill
+	SkillScan string
 }
+
+// The values of AgentBOM.SkillScan.
+const (
+	SkillsNoReport   = "no_report"  // nobody said which skills it has
+	SkillsIncomplete = "incomplete" // a scan did not look at everything
+	SkillsRead       = "read"
+)
 
 // BOM is the full Agent-BOM for a graph: one AgentBOM per agent-type
 // identity, sorted by ID.
@@ -89,6 +101,25 @@ func Build(g graph.Reader) BOM {
 	return BOM{GeneratedAt: now(), Agents: agents}
 }
 
+// skillsOf are the skills the agent has, and what the reports that named them amount
+// to. One that is pinned and no longer there is no part of the agent.
+func skillsOf(id *model.Identity) ([]model.Skill, string) {
+	if len(id.Skills) == 0 {
+		return nil, SkillsNoReport
+	}
+	scan := SkillsRead
+	var there []model.Skill
+	for _, s := range id.Skills {
+		if !s.Complete || !s.RunComplete {
+			scan = SkillsIncomplete
+		}
+		if s.State != model.SkillRemoved {
+			there = append(there, s)
+		}
+	}
+	return there, scan
+}
+
 // buildAgent assembles one agent's BOM entry, reusing the graph package's
 // delegation-chain walker and blast-radius helpers, the same ones
 // excessive_agency and runaway_agent already use, rather than re-deriving
@@ -111,7 +142,10 @@ func buildAgent(delegations *graph.Delegations, id *model.Identity) AgentBOM {
 	}
 	sort.Strings(radius)
 
+	skills, scan := skillsOf(id)
 	return AgentBOM{
+		Skills:              skills,
+		SkillScan:           scan,
 		ID:                  id.ID,
 		Owner:               id.Owner,
 		Runtime:             id.Runtime,

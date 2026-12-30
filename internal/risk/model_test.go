@@ -23,7 +23,7 @@ func init() {
 		"behaviour": "runaway_agent data_exfiltration tainted_agent undeclared_llm unrouted_egress shadow_ai unmanaged_egress beaconing behavior_anomaly impossible_travel mfa_fatigue new_device shared_credential claimed_agent_drift",
 		"reach":     "excessive_agency over_privileged_nhi privilege_escalation least_privilege",
 		"binding":   "attestation_missing bom_incomplete claimed_agent_unknown claimed_agent_unattested orphaned_nhi stale_nhi",
-		"supply":    "mcp_drift shadow_mcp agent_shadow_tool",
+		"supply":    "mcp_drift shadow_mcp agent_shadow_tool skill_unpinned skill_drift",
 	} {
 		for _, n := range strings.Fields(names) {
 			refClass[n] = class
@@ -55,6 +55,7 @@ var refInventories = map[string][]string{
 	"registry":    {"agents", "passport"},
 	"permissions": {"agents", "aws_iam", "gcp_iam", "azure"},
 	"mcp":         {"mcp"},
+	"skills":      {"skills"},
 }
 
 var refEventSources = map[string][]string{
@@ -108,6 +109,13 @@ func refGap(in Input, id *model.Identity, plane string) bool {
 		return !described
 	case "mcp":
 		return false
+	case "skills": // whose every scan is of the last thirty days
+		for _, s := range id.Skills {
+			if s.ScannedAt.Before(in.At.Add(-30*24*hour)) || s.ScannedAt.After(in.At.Add(hour)) {
+				return true
+			}
+		}
+		return !described || len(id.Skills) == 0
 	}
 	return !slices.ContainsFunc(id.Events, func(e model.Event) bool {
 		if e.Time.Before(in.At.Add(-30*24*hour)) || e.Time.After(in.At.Add(hour)) {
@@ -138,7 +146,7 @@ func refLevel(in Input, id *model.Identity) (level string, atLeast bool, compoun
 	}
 
 	gap := false
-	for _, plane := range []string{"registry", "permissions", "spend_firewall", "egress", "mcp"} {
+	for _, plane := range []string{"registry", "permissions", "spend_firewall", "egress", "mcp", "skills"} {
 		gap = gap || !slices.Contains(in.DeclaredOut, Plane(plane)) && refGap(in, id, plane)
 	}
 
@@ -173,7 +181,7 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 		return chance(percent)
 	}
 
-	for _, plane := range []string{"registry", "permissions", "spend_firewall", "egress", "mcp"} {
+	for _, plane := range []string{"registry", "permissions", "spend_firewall", "egress", "mcp", "skills"} {
 		if chance(3) {
 			in.DeclaredOut = append(in.DeclaredOut, Plane(plane))
 		}
@@ -183,7 +191,7 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 		files   []string
 		percent int // of the draws that load it
 	}{
-		{"agents", []string{"a.json", "b.json"}, 90}, {"mcp", []string{"m.json", "n.json"}, 90},
+		{"agents", []string{"a.json", "b.json"}, 90}, {"mcp", []string{"m.json", "n.json"}, 90}, {"skills", []string{"s.json", "t.json"}, 90},
 		{"passport", []string{"p"}, 15}, {"aws_iam", []string{"i.json"}, 15}, {"gcp_iam", []string{"g.json"}, 10}, {"azure", []string{"z.json"}, 10},
 		{"tokenfuse", []string{"tokenfuse.ndjson", "tokenfuse-openai.ndjson"}, 90}, {"tokenfuse", []string{"tokenfuse-mcp.ndjson", "tokenfuse-cloud.ndjson"}, 25},
 		{"egress", []string{"host-1.json", "host-2.json"}, 90}, {"scopyx", []string{"scopyx.ndjson"}, 25},
@@ -220,6 +228,15 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 				in.Quiet = append(in.Quiet, file)
 			}
 			in.Loads = append(in.Loads, l)
+		}
+	}
+	for range 2 {
+		if !rarely(8) {
+			age := time.Duration(r.Intn(29*24)) * time.Hour
+			if rarely(10) {
+				age = []time.Duration{31 * 24 * time.Hour, -48 * time.Hour}[r.Intn(2)]
+			}
+			id.Skills = append(id.Skills, model.Skill{ID: "s", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: t0.Add(-age)})
 		}
 	}
 	event := func(source string, kind model.EventType) {

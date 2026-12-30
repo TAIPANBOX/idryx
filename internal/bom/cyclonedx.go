@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/url"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // cyclonedxDoc is the top-level CycloneDX-flavoured document a BOM renders
@@ -45,8 +49,14 @@ type cyclonedxComponent struct {
 	Type       string               `json:"type"`
 	BOMRef     string               `json:"bom-ref,omitempty"`
 	Name       string               `json:"name"`
+	Hashes     []cyclonedxHash      `json:"hashes,omitempty"`
 	Properties []cyclonedxProperty  `json:"properties,omitempty"`
 	Components []cyclonedxComponent `json:"components,omitempty"`
+}
+
+type cyclonedxHash struct {
+	Alg     string `json:"alg"`
+	Content string `json:"content"`
 }
 
 type cyclonedxProperty struct {
@@ -117,6 +127,7 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			{Name: "idryx:delegationOrderLost", Value: strings.Join(a.DelegationOrderLost, ",")},
 			{Name: "idryx:blastRadiusCount", Value: fmt.Sprintf("%d", len(a.BlastRadius))},
 			{Name: "idryx:blastRadius", Value: strings.Join(a.BlastRadius, ",")},
+			{Name: "idryx:skills", Value: valueOr(a.SkillScan, SkillsNoReport)},
 		},
 	}
 	for _, tool := range a.Tools {
@@ -130,7 +141,65 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 			},
 		})
 	}
+	comp.Components = append(comp.Components, skillComponents(a)...)
 	return comp
+}
+
+// skillComponents are the agent's skills: the id, the digest and what the scan said
+// of the pin. Nothing of what is in a skill is in the graph, so nothing is here.
+//
+// An id is a folder's name, written by somebody else. It is shown as it is where it
+// is plain ASCII and otherwise quoted with everything else escaped, since JSON
+// itself lets through characters a terminal obeys. In a bom-ref it is escaped as in
+// a URL, which leaves no "#" in it: "#2" is then the second skill of one name.
+func skillComponents(a AgentBOM) []cyclonedxComponent {
+	var out []cyclonedxComponent
+	seen := map[string]int{}
+	for _, s := range a.Skills {
+		name, ref := s.ID, a.ID+"#skill:"+url.PathEscape(s.ID)
+		if strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' }) {
+			name = strconv.QuoteToASCII(name)
+		}
+		if seen[s.ID]++; seen[s.ID] > 1 {
+			ref += fmt.Sprintf("#%d", seen[s.ID])
+		}
+		c := cyclonedxComponent{
+			Type:   "library",
+			BOMRef: ref,
+			Name:   name,
+			Properties: []cyclonedxProperty{
+				{Name: "idryx:kind", Value: "skill"},
+				{Name: "idryx:skill:state", Value: string(s.State)},
+				{Name: "idryx:skill:maxFinding", Value: s.MaxFinding.String()},
+				{Name: "idryx:skill:uncovered", Value: strconv.Itoa(s.Uncovered)},
+				{Name: "idryx:skill:complete", Value: boolString(s.Complete)},
+				{Name: "idryx:skill:scannedAt", Value: s.ScannedAt.UTC().Format(time.RFC3339)},
+			},
+		}
+		if s.Digest != "" {
+			c.Hashes = []cyclonedxHash{{Alg: "SHA-256", Content: s.Digest}}
+		}
+		out = append(out, c)
+	}
+	return out
+}
+
+// skillsCell is the skills of an agent in one cell of the table.
+func skillsCell(a AgentBOM) string {
+	if a.SkillScan == "" || a.SkillScan == SkillsNoReport {
+		return "-"
+	}
+	pinned := 0
+	for _, s := range a.Skills {
+		if s.State == model.SkillPinned && s.Complete {
+			pinned++
+		}
+	}
+	cell := fmt.Sprintf("%d/%d pinned", pinned, len(a.Skills))
+	if a.SkillScan == SkillsIncomplete {
+		cell += ", incomplete"
+	}
+	return cell
 }
 
 // toDependency expresses an agent's delegation parents (agent-passport SPEC
@@ -186,11 +255,11 @@ func Human(w io.Writer, b BOM) {
 		return
 	}
 	tw := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "AGENT\tOWNER\tRUNTIME\tATTESTATION\tPRIVILEGED\tTOOLS\tBLAST RADIUS")
+	fmt.Fprintln(tw, "AGENT\tOWNER\tRUNTIME\tATTESTATION\tPRIVILEGED\tTOOLS\tBLAST RADIUS\tSKILLS")
 	for _, a := range b.Agents {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%d\t%d\n",
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%t\t%d\t%d\t%s\n",
 			a.ID, valueOr(a.Owner, "-"), valueOr(a.Runtime, "-"), attestationOr(a.Attestation),
-			a.Privileged, len(a.Tools), len(a.BlastRadius))
+			a.Privileged, len(a.Tools), len(a.BlastRadius), skillsCell(a))
 	}
 	_ = tw.Flush()
 }

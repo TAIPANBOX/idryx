@@ -37,6 +37,14 @@ PAGE = "internal/server/dashboard.go"
 SERVE = "cmd/idryx/serverisk.go"
 OUT = "internal/events/risk.go"
 STREAM = "internal/ingest/stream/stream.go"
+SCAN = "internal/ingest/skills/skills.go"
+SKILLCLI = "cmd/idryx/skills.go"
+OPEN = "internal/detect/detectors/skill_unpinned.go"
+DRIFT = "internal/detect/detectors/skill_drift.go"
+BOM = "internal/bom/bom.go"
+DOC = "internal/bom/cyclonedx.go"
+GRAPH = "internal/graph/store.go"
+TEXT = "internal/model/skill.go"
 
 R = "./internal/risk"
 C = "./cmd/idryx"
@@ -46,6 +54,8 @@ T = "./internal/ingest/tokenfuse"
 G = "./internal/graph"
 W = "./internal/server"
 E = "./internal/events"
+K = "./internal/ingest/skills"
+B = "./internal/bom"
 MODEL = "TestTheLevelAgreesWithTheReferenceModel"
 SHORT = "TestAPlaneLessThanReadIsUnknownNeverBaseline"
 
@@ -58,6 +68,13 @@ AHEAD = "TestWindowedDetectorsDoNotCountARecordFromAhead"
 
 SAME = "TestTheRiskRouteGivesTheBytesOfTheCommand"
 AGES = "TestAGraphThatIsNotReadAgainStopsBeingEvidence"
+UNPIN = "TestAnAgentWithAnUnpinnedSkillGetsAFindingAndAPinnedOneDoesNot"
+CHANGED = "TestAChangedSkillOnAPrivilegedAgentIsCritical"
+NOSCAN = "TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline"
+BODY = "TestBOMCarriesTheSkillDigestAndNeverItsBody"
+NOTALL = "TestABOMWithNoWholeReportNeverReadsAsAllPinned"
+ONENAME = "TestANameOfASkillStaysOneNameInTheBOM"
+PGSKILLS = "TestPgSkillsAsInMemory"
 KEPT = "TestTheLevelsAreNotComputedForEveryRequest"
 MISSING = "TestTheDashboardNeverDrawsAMissingLevelAsBaseline"
 EVIL = "TestTheDashboardDrawsHostileStringsOfALevelAsText"
@@ -87,7 +104,7 @@ M = [
  ("R9", "a plane is read on the word of any one of its files", COVER,
   "case stale:\n\t\treturn Stale, why\n\tcase len(why) > 0:", "case stale && !carried:\n\t\treturn Stale, why\n\tcase len(why) > 0 && !carried:", R, SHORT),
  ("R10", "an inventory that lists others saw this agent", COVER,
-  "return e.described[p][id.ID]", "return len(e.described[p]) > 0", R, SHORT),
+  "return e.described[p][id.ID]\n", "return len(e.described[p]) > 0\n", R, SHORT),
  ("R11", "an agent no journal holds is seen", RULE,
   "case !read.observed(p.Plane, id) ||", "case false && !read.observed(p.Plane, id) ||", R, SHORT),
  ("R12", "an old event still shows the agent", COVER,
@@ -318,6 +335,67 @@ M = [
   'if env.Source == "idryx" && env.Type == "agent_risk" {', 'if env.Type == "agent_risk" {', T, "TestALevelIdryxWroteIsNoObservation"),
  ("B28", "the journal of levels is nobody's", STREAM,
   '	"idryx-risk":       {"idryx"},\n', "", "./internal/ingest/stream", "TestTheRiskJournalIsIdryxs"),
+ # The skills an agent has (invariant 30).
+ ("K1", "a report of a later format is read as this one", SCAN,
+  "err != nil || schema != Schema {", "err != nil {", K, "TestAReportThatCannotBeUsedIsRefusedAndSaysWhy"),
+ ("K2", "a member that is missing reads as an empty one", SCAN,
+  "if _, ok := have[name]; !ok {", "if _, ok := have[name]; !ok && false {", K, "TestAReportThatCannotBeUsedIsRefusedAndSaysWhy"),
+ ("K3", "a report that names no agent is not counted", SCAN,
+  "\t\t\trep.NoAgent++\n", "", C, "TestAReportNamingNoAgentIsCountedAndAttachedToNobody"),
+ ("K4", "a link that was not followed leaves nothing open", SCAN,
+  "whole = whole && n.Reason == passedOver", "_ = n", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K5", "a scan cut short counts as a whole one", SCAN,
+  "return r.Refused + r.NoAgent + r.Incomplete }", "return r.Refused + r.NoAgent }", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K6", "a pin with content outside it is a pin", SCAN,
+  "if state == model.SkillPinned && s.Uncovered > 0 {", "if false {", K, "TestAReportThatLeavesSomethingOpenIsNotAllPinned"),
+ ("K7", "text of a report reaches the terminal as it is", TEXT,
+  "\treturn strconv.QuoteToASCII(s)\n", "\treturn s\n", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K8", "every refused report has a line on the terminal", SKILLCLI,
+  "if i == skillNotes {", "if false {", C, "TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane"),
+ ("K9", "a second load takes the skills of the first away unsaid", SKILLCLI,
+  "if n > 1 {", "if false {", C, "TestTwoLoadsOfSkillsAreRefusedAndAGlobIsNot"),
+ ("K10", "a skill that was taken away stays", GRAPH,
+  "skills[in.ID] = append(skills[in.ID], in.Skills...)", "skills[in.ID] = append(append(skills[in.ID], s.ensure(in.ID).Skills...), in.Skills...)", G, "TestALoadOfSkillReportsIsTheWholeWordOnTheAgentsItNames"),
+ ("K11", "an unpinned skill is no finding", OPEN,
+  'return "not pinned"', 'return ""', D, UNPIN),
+ ("K12", "a state of a later release passes for pinned", OPEN,
+  'return "its state is not known"', 'return ""', D, UNPIN),
+ ("K13", "a pin answers for a finding of medium", OPEN,
+  "case s.MaxFinding >= model.SeverityMedium:", "case s.MaxFinding >= model.SeverityHigh:", D, UNPIN),
+ ("K14", "a skill not read whole is pinned", OPEN,
+  "case !s.Complete:", "case false:", D, UNPIN),
+ ("K15", "a pin in a scan cut short is a pin", OPEN,
+  "case !s.RunComplete:", "case false:", D, UNPIN),
+ ("K16", "a privileged agent is as any other", OPEN,
+  "if id.Privileged || id.HasAdmin() {", "if false {", D, CHANGED),
+ ("K17", "an admin grant is no privilege", OPEN,
+  "if id.Privileged || id.HasAdmin() {", "if id.Privileged {", D, CHANGED),
+ ("K18", "a high finding in a changed skill changes nothing", OPEN,
+  "if s.MaxFinding >= model.SeverityHigh {", "if false {", D, CHANGED),
+ ("K19", "an unpinned skill is drift", DRIFT,
+  "if s.State != model.SkillChanged {", "if s.State != model.SkillChanged && s.State != model.SkillUnpinned {", D, CHANGED),
+ ("K20", "the name of a skill is in a finding as it is", OPEN,
+  "model.Quoted(s.ID)", "s.ID", D, "TestTheNamesOfSkillsAreBoundedAndEscapedInAFinding"),
+ ("K21", "a skill past the names shown is not told from another", OPEN,
+  "members{more, all}", "more", D, "TestAnotherSkillIsAnotherFindingAndAnotherScanIsNot"),
+ ("K22", "no report of skills is no gap", COVER,
+  "Egress, MCP, Skills}", "Egress, MCP}", R, NOSCAN),
+ ("K23", "an agent no report names was seen", COVER,
+  "return e.described[p][id.ID] && len(id.Skills) > 0 &&", "return", R, NOSCAN),
+ ("K24", "a scan of last month is one of today", COVER,
+  "return old > SeenWithin || old < -model.MaxAhead", "return old < -model.MaxAhead", R, NOSCAN),
+ ("K25", "the BOM leaves the digest out", DOC,
+  'if s.Digest != "" {', 'if false {', B, BODY),
+ ("K26", "a skill that is gone is part of the agent", BOM,
+  "if s.State != model.SkillRemoved {", "if true {", B, BODY),
+ ("K27", "a BOM of a scan cut short reads as all pinned", BOM,
+  "if !s.Complete || !s.RunComplete {", "if !s.Complete {", B, NOTALL),
+ ("K28", "a BOM with no report on skills says nothing of it", DOC,
+  '\t\t\t{Name: "idryx:skills", Value: valueOr(a.SkillScan, SkillsNoReport)},\n', "", B, NOTALL),
+ ("K29", "the name of a skill is in the BOM as it is", DOC,
+  "name = strconv.QuoteToASCII(name)", "_ = strconv.QuoteToASCII", B, ONENAME),
+ ("K30", "two skills of one name have one bom-ref", DOC,
+  "if seen[s.ID]++; seen[s.ID] > 1 {", "if seen[s.ID]++; false {", B, ONENAME),
 ]
 
 LATEST = "TestRiskOverPostgresGoesByTheLatestLoadOfEachFile"
@@ -364,6 +442,14 @@ DB = [
   "`SELECT pg_advisory_unlock_all()`", "`SELECT 1`", G, TURNS),
  ("P18", "a file's own name gives a source in the database", CLI,
   "silent = []string{named}", "silent = []string{filepath.Base(f.File)[:len(filepath.Base(f.File))-len(\".ndjson\")]}", C, "TestABusFileNamedAsAnInventoryLeavesItsRecordAlone"),
+ ("K31", "Postgres keeps a skill that was taken away", STORE,
+  '"DELETE FROM agent_skills WHERE identity_id = $1"', '"DELETE FROM agent_skills WHERE identity_id = $1 AND FALSE"', G, PGSKILLS),
+ ("K32", "a load of another source clears the skills in Postgres", STORE,
+  "if len(id.Skills) > 0 {", "if true {", G, PGSKILLS),
+ ("K33", "Postgres gives a scan another moment", STORE,
+  "k.ScannedAt = k.ScannedAt.UTC()", "k.ScannedAt = k.ScannedAt.UTC().Truncate(time.Second)", G, PGSKILLS),
+ ("K34", "Postgres does not know that a scan was cut short", STORE,
+  "k.Complete, k.RunComplete, k.ScannedAt); err", "k.Complete, false, k.ScannedAt); err", G, PGSKILLS),
 ]
 
 args = sys.argv[1:]

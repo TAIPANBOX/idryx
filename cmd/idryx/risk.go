@@ -68,6 +68,14 @@ type coverage struct {
 	at time.Time
 }
 
+// now is the run's own moment, for a source whose records carry a date.
+func (c *coverage) now() time.Time {
+	if c == nil || c.at.IsZero() {
+		return time.Now()
+	}
+	return c.at
+}
+
 func (c *coverage) add(loads ...risk.Load) {
 	if c != nil {
 		c.loads = append(c.loads, loads...)
@@ -187,7 +195,7 @@ func writeRisk(w io.Writer, args []string, now func() time.Time) error {
 	var (
 		format     = fs.String("format", "human", "output format: human|json")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		ctPath     = fs.String("cloudtrail", "", "CloudTrail log to enrich aws_iam permission usage (with --source aws_iam or --load aws_iam:<path>; an error when the run reads neither)")
 		auditPath  = fs.String("gcp-audit", "", "Cloud Audit Log to enrich gcp_iam permission usage (with --source gcp_iam or --load gcp_iam:<path>; an error when the run reads neither)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")

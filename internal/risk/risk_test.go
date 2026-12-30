@@ -20,12 +20,13 @@ func seen(id string) (*model.Identity, []Load) {
 	i := &model.Identity{ID: id, Type: model.IdentityAgent, Source: "agents", Events: []model.Event{
 		{IdentityID: id, Time: t0.Add(-time.Hour), Type: model.EventTaintBlock, Source: "tokenfuse"},
 		{IdentityID: id, Time: t0.Add(-time.Hour), Type: model.EventEgress},
-	}}
+	}, Skills: []model.Skill{{ID: "deploy", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: t0.Add(-time.Hour)}}}
 	return i, []Load{
 		{Source: "agents", File: "agents.json", Records: 1, Identities: []string{id}},
 		{Source: "tokenfuse", File: "/data/tokenfuse.ndjson", Records: 1, Newest: t0.Add(-time.Hour)},
 		{Source: "egress", File: "/data/egress.json", Records: 1, Newest: t0.Add(-time.Hour)},
 		{Source: "mcp", File: "mcp.json", Records: 1, Identities: []string{"mcp:x@y"}},
+		{Source: "skills", File: "skills.json", Records: 1, Identities: []string{id}},
 	}
 }
 
@@ -72,7 +73,7 @@ func TestAnAgentNoPlaneObservedIsUnknownNeverBaseline(t *testing.T) {
 	if row.Level != Unknown {
 		t.Fatalf("level = %q, want unknown: nothing at all was read", row.Level)
 	}
-	want := []Plane{Registry, Permissions, SpendFirewall, Egress, MCP}
+	want := []Plane{Registry, Permissions, SpendFirewall, Egress, MCP, Skills}
 	if !slices.Equal(row.NotRead, want) {
 		t.Errorf("not_read = %v, want %v", row.NotRead, want)
 	}
@@ -217,7 +218,7 @@ func TestAJournalDeclaredQuietMayBeEmptyOrOld(t *testing.T) {
 		// Refused lines are no quiet, and a load of days ago says nothing.
 		for what, change := range map[string]func(*Load){"refused": func(l *Load) { l.Refused = 1 }, "stale": func(l *Load) { l.Age = 72 * time.Hour }} {
 			in.Loads = slices.Clone(loads)
-			change(&in.Loads[4])
+			change(&in.Loads[len(in.Loads)-1])
 			if row := Assess(in).Agents[0]; row.Level != Unknown {
 				t.Errorf("%s, %s: %s, want unknown", name, what, row.Level)
 			}
@@ -312,7 +313,7 @@ func TestAReasonEndsWhenItsWindowDoes(t *testing.T) {
 
 func TestAGapMakesAHigherLevelALowerBound(t *testing.T) {
 	i, loads := seen(who)
-	loads = loads[:3] // no mcp inventory
+	loads = slices.Delete(loads, 3, 4) // no mcp inventory
 	row := assess(t, []*model.Identity{i}, loads, alert("tainted_agent", model.SeverityHigh))
 	if row.Level != High || !row.AtLeast || !slices.Equal(row.NotRead, []Plane{MCP}) {
 		t.Errorf("row = %+v, want high, at least, mcp not read", row)
@@ -331,7 +332,7 @@ func TestAGapMakesAHigherLevelALowerBound(t *testing.T) {
 
 func TestADeclaredOutPlaneIsPrintedAndDoesNotMakeUnknown(t *testing.T) {
 	out, err := ParsePlanes("registry, permissions,spend_firewall")
-	if err != nil || !slices.Equal(out, []Plane{Egress, MCP}) {
+	if err != nil || !slices.Equal(out, []Plane{Egress, MCP, Skills}) {
 		t.Fatalf("ParsePlanes = %v, %v", out, err)
 	}
 	i, loads := seen(who)
@@ -469,7 +470,7 @@ func TestAFindingOfAGapIsNotObserved(t *testing.T) {
 	if row := Assess(in).Agents[0]; row.Level != Baseline {
 		t.Errorf("row = %+v, want baseline: the plane is declared out", row)
 	}
-	in.DeclaredOut, in.Loads = nil, append(slices.Clone(loads[:2]), loads[3])
+	in.DeclaredOut, in.Loads = nil, append(slices.Clone(loads[:2]), loads[3:]...)
 	if row := Assess(in).Agents[0]; !slices.Equal(row.NotRead, []Plane{Egress}) || len(row.NotObserved) != 0 {
 		t.Errorf("row = %+v, want egress not read, and said once", row)
 	}
@@ -559,10 +560,11 @@ func TestEveryPlaneNamesTheDetectorsThatCouldNotAnswer(t *testing.T) {
 		SpendFirewall: "data_exfiltration mcp_drift runaway_agent tainted_agent",
 		Egress:        "beaconing claimed_agent_drift claimed_agent_unattested claimed_agent_unknown shadow_ai undeclared_llm unmanaged_egress unrouted_egress",
 		MCP:           "agent_shadow_tool shadow_mcp",
+		Skills:        "skill_drift skill_unpinned",
 		SignIn:        "behavior_anomaly impossible_travel mfa_fatigue new_device shared_credential",
 	}
-	order := []Plane{Registry, Permissions, SpendFirewall, Egress, MCP, SignIn}
-	for _, out := range [][]Plane{nil, order[:5]} {
+	order := []Plane{Registry, Permissions, SpendFirewall, Egress, MCP, Skills, SignIn}
+	for _, out := range [][]Plane{nil, order[:6]} {
 		var got []Plane
 		var human bytes.Buffer
 		r := Assess(Input{At: t0, DeclaredOut: out})
@@ -641,12 +643,12 @@ func TestSignInIsReadOnItsOwnAndMovesNoLevel(t *testing.T) {
 	i, loads := seen(who)
 	loads = append(loads, journal("okta", "okta.json"))
 	r := Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0})
-	if p := r.Planes[5]; p.State != Read || len(p.Silent) != 0 || r.Agents[0].Level != Baseline {
+	if p := r.Planes[6]; p.State != Read || len(p.Silent) != 0 || r.Agents[0].Level != Baseline {
 		t.Errorf("sign_in = %+v, level %s; want read, and baseline", p, r.Agents[0].Level)
 	}
-	loads[4].Refused = 1
+	loads[5].Refused = 1
 	r = Assess(Input{Identities: []*model.Identity{i}, Loads: loads, At: t0})
-	if p := r.Planes[5]; p.State != NotWaited || !slices.Equal(p.Why, []string{"okta.json (okta) refused 1 record(s)"}) || r.Agents[0].Level != Baseline {
+	if p := r.Planes[6]; p.State != NotWaited || !slices.Equal(p.Why, []string{"okta.json (okta) refused 1 record(s)"}) || r.Agents[0].Level != Baseline {
 		t.Errorf("sign_in = %+v, level %s; want not waited for with its reason, and baseline", p, r.Agents[0].Level)
 	}
 }
@@ -700,6 +702,7 @@ evidence
     could not answer in full: unrouted_egress
   mcp             declared_out
     could not answer in full: agent_shadow_tool, shadow_mcp
+  skills          read
   sign_in         not_waited_for (no source of it was loaded)
     could not answer in full: behavior_anomaly, impossible_travel, mfa_fatigue, new_device, shared_credential
 
@@ -715,18 +718,61 @@ CRITICAL (at least)  "agent:bad\x1b[2J\nname"
 
 UNKNOWN  ""
   not read: registry, permissions
-  not observed: spend_firewall, egress
+  not observed: spend_firewall, egress, skills
   declared out: mcp
   context: blast radius 0, delegation depth 0, attestation none, privileged false
 
 UNKNOWN  "agent:sp  BASELINE  agent:x"
   claimed:shadow_ai        medium   behaviour until record
   not read: registry, permissions
-  not observed: spend_firewall, egress
+  not observed: spend_firewall, egress, skills
   declared out: mcp
   context: blast radius 0, delegation depth 0, attestation none, privileged false
 `
 	if b.String() != want {
 		t.Errorf("human output:\n%s\nwant:\n%s", b.String(), want)
+	}
+}
+
+// No report of the skills of an agent is no evidence on them, whatever else was
+// read, and so are a report that left something open and one a month old. An
+// operator who runs no scan names the other planes, as for any plane.
+func TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline(t *testing.T) {
+	five, err := ParsePlanes("registry,permissions,spend_firewall,egress,mcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name        string
+		change      func(*model.Identity, *Load) (loaded bool)
+		out         []Plane
+		level       Level
+		notRead     []Plane
+		notObserved []Plane
+	}{
+		{"read", func(*model.Identity, *Load) bool { return true }, nil, Baseline, []Plane{}, []Plane{}},
+		{"no report", func(i *model.Identity, _ *Load) bool { i.Skills = nil; return false }, nil, Unknown, []Plane{Skills}, []Plane{}},
+		{"no report, and the plane is declared out", func(i *model.Identity, _ *Load) bool { i.Skills = nil; return false }, five, Baseline, []Plane{}, []Plane{}},
+		{"a report of others", func(i *model.Identity, l *Load) bool {
+			i.Skills = nil
+			l.Identities = []string{"agent://acme.example/b"}
+			return true
+		}, nil, Unknown, []Plane{}, []Plane{Skills}},
+		{"skills of an earlier load, and the latest names others", func(_ *model.Identity, l *Load) bool { l.Identities = nil; return true }, nil, Unknown, []Plane{}, []Plane{Skills}},
+		{"one report left something open", func(_ *model.Identity, l *Load) bool { l.Refused = 1; return true }, nil, Unknown, []Plane{Skills}, []Plane{}},
+		{"a scan of last month", func(i *model.Identity, _ *Load) bool {
+			i.Skills = append(i.Skills, model.Skill{ID: "old", State: model.SkillPinned, ScannedAt: t0.Add(-SeenWithin - time.Hour)})
+			return true
+		}, nil, Unknown, []Plane{}, []Plane{Skills}},
+	} {
+		id, loads := seen(who)
+		last := len(loads) - 1
+		if !c.change(id, &loads[last]) {
+			loads = loads[:last]
+		}
+		row := Assess(Input{Identities: []*model.Identity{id}, Loads: loads, DeclaredOut: c.out, At: t0}).Agents[0]
+		if row.Level != c.level || !slices.Equal(row.NotRead, c.notRead) || !slices.Equal(row.NotObserved, c.notObserved) {
+			t.Errorf("%s: %s, not read %v, not observed %v; want %s, %v, %v", c.name, row.Level, row.NotRead, row.NotObserved, c.level, c.notRead, c.notObserved)
+		}
 	}
 }

@@ -81,10 +81,18 @@ func (s *Store) AddIdentity(in model.Identity) {
 // identities it names a chain for, which is how a chain is withdrawn. Of lists,
 // Chain counts here: the source names its chains in full, so an identity it
 // describes without one has none from it any more.
+//
+// The skills a load names for an agent take the place of all that were named for it
+// before: one source has a word on them, and a skill that was fixed or taken away
+// has to go. A load that names none leaves them.
 func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 	chains := map[string]*model.ChainSet{}
+	skills := map[string][]model.Skill{}
 	for _, in := range load {
 		s.merge(in)
+		if len(in.Skills) > 0 {
+			skills[in.ID] = append(skills[in.ID], in.Skills...)
+		}
 		if len(in.OnBehalfOf) == 0 {
 			continue
 		}
@@ -97,6 +105,10 @@ func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 		if id := s.ensure(in.ID); lists.Chain && chains[in.ID] == nil {
 			id.OnBehalfOf = slices.DeleteFunc(id.OnBehalfOf, func(c model.Chain) bool { return c.Source == in.Source && c.Stream == "" })
 		}
+	}
+	for of, all := range skills {
+		model.SortSkills(all)
+		s.ensure(of).Skills = all
 	}
 	for of, set := range chains {
 		id := s.ensure(of)

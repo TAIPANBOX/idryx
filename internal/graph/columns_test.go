@@ -218,6 +218,19 @@ var identityPersistence = map[string]persistence{
 	"Undeclared":     {Table: "identities", Column: "declared_source"},
 	"CalledAgentBy":  {Table: "called_agent_by", Column: "identity_id"},
 	"SaidBy":         {Table: "field_sources", Column: "source"},
+	"Skills":         {Table: "agent_skills", Column: "identity_id"},
+}
+
+var skillPersistence = map[string]persistence{
+	"ID":          {Table: "agent_skills", Column: "skill_id"},
+	"Digest":      {Table: "agent_skills", Column: "digest"},
+	"State":       {Table: "agent_skills", Column: "state"},
+	"MaxFinding":  {Table: "agent_skills", Column: "max_finding"},
+	"Uncovered":   {Table: "agent_skills", Column: "uncovered"},
+	"Changed":     {Table: "agent_skills", Column: "changed"},
+	"Complete":    {Table: "agent_skills", Column: "complete"},
+	"RunComplete": {Table: "agent_skills", Column: "run_complete"},
+	"ScannedAt":   {Table: "agent_skills", Column: "scanned_at"},
 }
 
 var permissionPersistence = map[string]persistence{
@@ -312,6 +325,7 @@ func TestModelFieldsAllHaveAPersistenceDecision(t *testing.T) {
 	check("model.Identity", reflect.TypeOf(model.Identity{}), identityPersistence)
 	check("model.Event", reflect.TypeOf(model.Event{}), eventPersistence)
 	check("model.Permission", reflect.TypeOf(model.Permission{}), permissionPersistence)
+	check("model.Skill", reflect.TypeOf(model.Skill{}), skillPersistence)
 	check("model.Word", reflect.TypeOf(model.Word{}), wordPersistence)
 	check("model.Chain", reflect.TypeOf(model.Chain{}), chainPersistence)
 	check("model.DeclaredModel", reflect.TypeOf(model.DeclaredModel{}), declaredModelPersistence)

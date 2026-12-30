@@ -164,6 +164,8 @@ func TestEveryDetectorAnswersTheSameOverPostgres(t *testing.T) {
 		{"agents", []string{"agents:../../testdata/agents.json"}, "excessive_agency"},
 		{"mcp", []string{"mcp:../../testdata/mcp.json"}, "shadow_mcp"},
 		{"demo agents and mcp", []string{"agents:../../testdata/demo_agents.json", "mcp:../../testdata/demo_mcp.json"}, "agent_shadow_tool"},
+		{"skills", []string{"skills:../../testdata/skills/report.v1.json"}, "skill_drift"},
+		{"agents and skills", []string{"agents:../../testdata/agents.json", "skills:../../testdata/skills/report*.json"}, "skill_unpinned"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dsn := emptyDSN(t)
@@ -818,7 +820,7 @@ func TestAWordOfAnEarlierReleaseIsReportedUntilItsFileSaysIt(t *testing.T) {
 	if _, err := db.Exec(`UPDATE identities SET type = 'agent', source = 'wardryx'`); err != nil { // as 1.4.3 writes it
 		t.Fatal(err)
 	}
-	const remove = "DELETE FROM called_agent_by WHERE stream = '' AND lower(source) NOT IN ('agents', 'aws_iam', 'azure', 'cloudtrail', 'egress', 'entra', 'gcp_iam', 'mcp', 'okta', 'passport');"
+	const remove = "DELETE FROM called_agent_by WHERE stream = '' AND lower(source) NOT IN ('agents', 'aws_iam', 'azure', 'cloudtrail', 'egress', 'entra', 'gcp_iam', 'mcp', 'okta', 'passport', 'skills');"
 	if out := load("aws_iam", "aws.json"); !strings.Contains(out, "1 identity(ies) were called an agent") || !strings.Contains(out, remove+"\n") {
 		t.Errorf("want the word counted, with %s: %s", remove, out)
 	}

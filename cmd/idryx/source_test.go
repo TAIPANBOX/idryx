@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
+	"github.com/TAIPANBOX/idryx/internal/ingest/skills"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -438,7 +439,7 @@ func TestEverySourceOfTheCommandLineIsOnTheBusOrOffIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dispatched := map[string]bool{passportSource: true}
+	dispatched := map[string]bool{passportSource: true, skills.Source: true} // each read before the two
 	perFunc := map[string]int{}
 	for _, d := range file.Decls {
 		f, ok := d.(*ast.FuncDecl)

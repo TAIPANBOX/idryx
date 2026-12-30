@@ -30,6 +30,7 @@ import (
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/ingest"
 	"github.com/TAIPANBOX/idryx/internal/ingest/passport"
+	"github.com/TAIPANBOX/idryx/internal/ingest/skills"
 	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
 	"github.com/TAIPANBOX/idryx/internal/model"
@@ -421,6 +422,9 @@ func buildGraphCovering(ctx context.Context, read *coverage, source, privileged,
 	// Multi-source: stitch every --load into one graph. Cross-layer detectors
 	// (e.g. agent_shadow_tool, which needs agents + mcp) only fire here.
 	if len(loads) > 0 {
+		if err := oneSkillsLoad(loads); err != nil {
+			return nil, err
+		}
 		for _, spec := range loads {
 			if err := populate(g, withUsagePaths(spec, ctPath, auditPath), read); err != nil {
 				return nil, err
@@ -529,6 +533,16 @@ func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 		}
 		read.add(busLoads(spec.Source, rep)...)
 		reportTokenFuse(spec.Source, spec.Path, rep)
+		return nil
+	}
+
+	if spec.Source == skills.Source {
+		ids, rep, err := loadSkills(spec.Path, read.now())
+		if err != nil {
+			return err
+		}
+		g.AddLoad(ids, graph.Lists{})
+		read.add(described(spec.Source, spec.Path, ids, rep.Short()))
 		return nil
 	}
 
@@ -785,6 +799,8 @@ func registeredDetectors() []detect.Detector {
 		detectors.NewUndeclaredLLM(),
 		detectors.NewUnroutedEgress(),
 		detectors.NewClaimedAgentUnattested(),
+		detectors.NewSkillUnpinned(),
+		detectors.NewSkillDrift(),
 	}
 }
 
@@ -815,7 +831,7 @@ func runDetect(args []string) error {
 	var (
 		format     = fs.String("format", "human", "output format: human|json")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		slackURL   = fs.String("slack", "", "Slack incoming-webhook URL to send alerts to")
 		webhookURL = fs.String("webhook", "", "generic JSON webhook URL to send alerts to (SIEM/SOAR)")
 		webhookHdr = headerList{}
@@ -1026,7 +1042,7 @@ func runBom(args []string) error {
 	var (
 		format     = fs.String("format", "json", "output format: json|human")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "agents", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "agents", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
 	)
 	var loads loadList
@@ -1085,7 +1101,7 @@ func runAIInventory(args []string) error {
 	var (
 		format     = fs.String("format", "human", "output format: human|json")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "agents", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "agents", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
 		codeScan   = fs.String("code-scan", "", "a qryx ai-inventory document (`qryx scan --format ai-inventory <path>`) to fill the CODE column; without it that column is not a measurement and the report says so")
 	)
@@ -1206,7 +1222,7 @@ func runServe(args []string) error {
 	var (
 		addr       = fs.String("addr", defaultServeAddr, "address to listen on")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
-		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		ctPath     = fs.String("cloudtrail", "", "CloudTrail log to enrich aws_iam permission usage (with --source aws_iam or --load aws_iam:<path>; an error when the run reads neither)")
 		auditPath  = fs.String("gcp-audit", "", "Cloud Audit Log to enrich gcp_iam permission usage (with --source gcp_iam or --load gcp_iam:<path>; an error when the run reads neither)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
@@ -1329,7 +1345,7 @@ func runLoad(args []string) error {
 	fs := flag.NewFlagSet("load", flag.ContinueOnError)
 	var (
 		db         = fs.String("db", "", "Postgres DSN (required)")
-		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|tokenfuse|wardryx|mockryx|verdryx|scopyx")
+		source     = fs.String("source", "okta", "source: okta|entra|cloudtrail|egress|aws_iam|gcp_iam|azure|agents|mcp|skills|tokenfuse|wardryx|mockryx|verdryx|scopyx")
 		privileged = fs.String("privileged", "", "comma-separated privileged identities (emails)")
 		passports  = fs.String("passports", "", "directory or glob of agent-passport JSON documents to enrich agent identities (owner/runtime/parent/attestation)")
 	)
@@ -1405,6 +1421,13 @@ func runLoad(args []string) error {
 			return fmt.Errorf("%s: %d file(s) not read to the end: what came before is in the database, and the load is not recorded", *source, n)
 		}
 		return nil
+	}
+
+	if *source == skills.Source {
+		if err := ingestSkillsPg(store, fs.Arg(0), privilegedSet(*privileged)); err != nil {
+			return err
+		}
+		return ingestPassportsPg(store, *passports)
 	}
 
 	data, err := os.ReadFile(fs.Arg(0))

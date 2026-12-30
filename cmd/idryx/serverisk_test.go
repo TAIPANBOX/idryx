@@ -96,15 +96,15 @@ func TestTheRiskRouteGivesTheBytesOfTheCommand(t *testing.T) {
 func TestServeRefusesAnUnknownPlaneAndWaitsForAQuietJournal(t *testing.T) {
 	e := writeEstate(t, nil)
 	for _, c := range []struct{ flag, value, want string }{
-		{"--planes", "registry,skills", `--planes: unknown plane "skills"`},
+		{"--planes", "registry,weather", `--planes: unknown plane "weather"`},
 		{"--quiet", " , ", `--quiet: " , " names no journal`},
 	} {
 		_, err := served(t, e.args(nil, c.flag, c.value), nil)
 		wantErrContains(t, err, c.want)
 	}
-	t.Setenv(riskPlanesEnv, "skills")
+	t.Setenv(riskPlanesEnv, "weather")
 	_, err := served(t, e.args(nil), nil)
-	wantErrContains(t, err, riskPlanesEnv+`: unknown plane "skills"`)
+	wantErrContains(t, err, riskPlanesEnv+`: unknown plane "weather"`)
 	t.Setenv(riskPlanesEnv, "")
 
 	level := ""

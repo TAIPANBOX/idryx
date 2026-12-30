@@ -221,7 +221,7 @@ func TestRiskDataCarriesNoSummaryAndNoPerson(t *testing.T) {
 		"source":"idryx","type":"agent_risk","severity":"critical","agent_id":"agent://acme.example/ops-helper","run_id":"idryx-1",
 		"data":{"schema":"idryx.risk/v1","level":"critical",
 		"reasons":["excessive_agency:high","tainted_agent:high","not_observed:registry","not_observed:permissions"],
-		"compound":["tainted_agent","excessive_agency"],"at_least":true,"not_read":["spend_firewall","egress"],
+		"compound":["tainted_agent","excessive_agency"],"at_least":true,"not_read":["spend_firewall","egress","skills"],
 		"declared_out":["mcp"],"refresh":false}}`), &want); err != nil {
 		t.Fatal(err)
 	}

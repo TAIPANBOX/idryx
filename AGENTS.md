@@ -18,7 +18,7 @@ go test ./...                     # all packages MUST be ok
 ./scripts/ebpf-optional.sh        # invariant 4, the eBPF layer is optional
 ./scripts/diagrams-match-detectors.sh  # invariant 8, the pictures count what exists
 ./scripts/detectors-complete.sh   # every detector registered, tested, with a class and a plane
-./scripts/risk-mutants.sh         # invariants 26 to 29, each rule of the level can still fail
+./scripts/risk-mutants.sh         # invariants 26 to 30, each rule of the level can still fail
 ./scripts/compat-surface.sh       # invariant 16, the promised surface is in the code
 ./scripts/features-are-bound.sh   # invariant 17, every scenario names a test that exists
 ./scripts/usage-gaps-complete.sh  # invariant 19, the usage report's names are one list
@@ -93,6 +93,7 @@ internal/ingest          source connectors -> []model.Event OR []model.Identity
 internal/ingest/tokenfuse  agent-event NDJSON connector, shared by every bus producer
                            (TokenFuse, Wardryx, Mockryx, Verdryx, scopyx)
 internal/ingest/passport   Agent Passport JSON ingestion
+internal/ingest/skills     the reports of `tokenfuse skill-scan`: the one file that knows their format
 internal/aiusage         the AI-inventory report: declared, seen and in code, per provider and per subject (a report, never a detector)
 internal/graph           Store (in-memory) + PgStore (Postgres); both satisfy graph.Reader
 internal/baseline        per-identity behavioral baseline (Build / NewProfile+Observe / Score)
@@ -1374,6 +1375,28 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    `TestServeWritesOnlyAgentRiskAndOnlyOnAChange`,
    `TestALevelIdryxWroteIsNoObservation`; gate: B1 to B28 of
    `scripts/risk-mutants.sh`)*
+
+30. **A skill is what a scan report says it is, and a report that leaves something
+   open never reads as "all pinned"** (@decided 2026-12-29). idryx opens no skill
+   folder and computes no digest: two programs that compute one digest are two
+   answers. Everything known of the report format is in `internal/ingest/skills`,
+   pinned to `tokenfuse.skill-scan/v1`; another schema is refused by name, and so is a
+   report with a member missing or unknown, since a renamed one would read as "no
+   finding". A report that names no agent is counted and attached to nobody. That, a
+   refused report and a scan that did not look at everything count as records refused,
+   so the plane `skills` is `not_read`. No report means the plane is not read and
+   nobody is `baseline`; an operator who runs no scan declares the plane out. A load
+   replaces the skills of the agents it names, in both stores, which is why a run takes
+   one `--load skills:`. A name in a report is somebody else's text: bounded and
+   escaped in every output. The BOM carries the digest and never the body, a path or
+   the text of a finding. *(test: `internal/ingest/skills/skills_test.go`,
+   `TestAnAgentWithAnUnpinnedSkillGetsAFindingAndAPinnedOneDoesNot`,
+   `TestAChangedSkillOnAPrivilegedAgentIsCritical`,
+   `TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline`,
+   `TestBOMCarriesTheSkillDigestAndNeverItsBody`, and with a database
+   `TestPgSkillsAsInMemory` and `TestPgADatabaseOf150TakesSkillsAndRunsOn150Again`;
+   gate: K1 to K34 of `scripts/risk-mutants.sh`; scenarios:
+   `features/the-skills-of-an-agent.feature`)*
 
 ## Standing rule
 
