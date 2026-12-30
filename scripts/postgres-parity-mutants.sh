@@ -653,7 +653,7 @@ M = [
  ("M223", "only the last thousand of a load are settled", PG,
   "len(locked) == attributeChunk {\n\t\t\tif err := settle(); err != nil {", "len(locked) == attributeChunk {\n\t\t\tlocked = locked[:0]\n\t\t\tif err := settle(); err != nil {", GRAPH, BIG),
  ("M224", "a row with no source left in it vouches for a claim", WORD,
-  "return i.Source != \"\" && !i.Undeclared ||", "return !i.Undeclared ||", CLI, "TestACleanUpDoesNotVouchForAClaim"),
+  "return i.Source != \"\" && !i.Undeclared && vouches(i.Source) ||", "return !i.Undeclared && vouches(i.Source) ||", CLI, "TestACleanUpDoesNotVouchForAClaim"),
  ("M225", "the events of a removed file vouch for it", WORD,
   "{ return e.Source == \"\" })", "{ return e.Source == e.Source })", CLI, "TestACleanUpDoesNotVouchForAClaim"),
  ("M226", "an agent only a log names is unknown", WORD,
