@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math/rand"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
+	"github.com/TAIPANBOX/idryx/internal/model"
 	"github.com/TAIPANBOX/idryx/internal/risk"
 )
 
@@ -456,6 +458,54 @@ func TestEveryRegisteredDetectorHasAClassAndAPlane(t *testing.T) {
 	for name := range risk.Detectors {
 		if !slices.Contains(running, name) {
 			t.Errorf("internal/risk/classes.go names %s, which no run has", name)
+		}
+	}
+}
+
+// The name of a file on the bus is anybody's to choose who can write there. It
+// gives no source the bus does not carry, so it cannot speak for an inventory.
+func TestAFileNameOnTheBusSpeaksForNoInventory(t *testing.T) {
+	for _, stem := range model.OffBusNames() {
+		for _, stem := range []string{stem, strings.ToUpper(stem)} {
+			file := "d/" + stem + ".ndjson"
+			got := busLoads("wardryx", tokenfuse.Report{Files: []tokenfuse.FileTally{{File: file, Lines: 1, Refused: 1}}, Incomplete: []string{file}})
+			if len(got) != 1 || got[0].Source != "wardryx" || got[0].Records != 0 || got[0].Refused == 0 {
+				t.Errorf("%s: %+v, want a refusal on the source the operator named", file, got)
+			}
+		}
+	}
+	// Whatever its source is called, a load of the bus is on record as a journal.
+	for _, c := range coverageOf(true, []risk.Load{{Source: "agents"}, {Source: "tokenfuse"}}) {
+		if !c.Journal {
+			t.Errorf("%s from the bus is on record as an inventory", c.Source)
+		}
+	}
+	for _, c := range coverageOf(false, []risk.Load{{Source: "agents"}}) {
+		if c.Journal {
+			t.Errorf("%s is on record as a journal", c.Source)
+		}
+	}
+}
+
+// What a file lost may be of any source it may carry, so none of them was whole.
+func TestAFileOfSeveralSourcesIsShortForAllOfThem(t *testing.T) {
+	mix := tokenfuse.FileTally{File: "d/mix.ndjson", Declared: true, Lines: 2, Sources: []string{"wardryx"}, May: []string{"tokenfuse", "wardryx"}}
+	of := func(refused int, cut ...string) map[string]int {
+		f := mix
+		f.Refused = refused
+		out := map[string]int{}
+		for _, l := range busLoads("wardryx", tokenfuse.Report{Files: []tokenfuse.FileTally{f}, Incomplete: cut}) {
+			out[l.Source] = l.Refused
+		}
+		return out
+	}
+	for name, c := range map[string]struct{ got, want map[string]int }{
+		"whole":         {of(0), map[string]int{"wardryx": 0}},
+		"a torn line":   {of(1), map[string]int{"wardryx": 1, "tokenfuse": 1}},
+		"cut at a line": {of(0, "d/mix.ndjson"), map[string]int{"wardryx": 1, "tokenfuse": 1}},
+	} {
+		if !maps.Equal(c.got, c.want) {
+			t.Errorf("%s: refused %v, want %v", name, c.got, c.want)
 		}
 	}
 }

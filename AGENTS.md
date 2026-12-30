@@ -1315,7 +1315,9 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    findings and no level is listed.
    *Over `--db`* (@decided 2026-12-30): `idryx load` marks its files as not read
    before the data and records them after it, one load of a source at a time;
-   the record and the graph are read in one transaction; the latest load of an
+   a file's name on the bus never gives a source its stream may not carry, and
+   a bus load never takes the inventory's rule of replacement; the record and
+   the graph are read in one transaction; the latest load of an
    inventory replaces its source's other files, and a journal replaces only a
    whole file of its own name. `internal/risk` reads the graph for who the
    agents are, what saw them and the context shown; it judges no fact a detector

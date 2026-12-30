@@ -128,6 +128,9 @@ type FileTally struct {
 	// stream.Policy.Producer), and Declared whether its stream is a known one.
 	Producer string
 	Declared bool
+	// May is every source a known stream may carry, sorted: what the file lost may
+	// be of any of them.
+	May []string
 	// Lines is how many non-blank lines were read, and Refused how many of them
 	// were not ingested: malformed, or claiming a source the file may not carry.
 	Lines, Refused int
@@ -648,7 +651,9 @@ func parse(data []byte, file string, pol *stream.Policy) ([]model.Identity, []mo
 	}
 	tally := FileTally{File: file, Lines: rep.Lines, Refused: rep.Malformed + rep.ForeignSource, Ahead: ahead, Newest: newest}
 	if pol != nil {
-		tally.Producer, tally.Declared = pol.Producer(stem)
+		if tally.Producer, tally.Declared = pol.Producer(stem); tally.Declared {
+			tally.May = pol.AllowedFor(stem)
+		}
 	}
 	for source := range rep.Sources {
 		tally.Sources = append(tally.Sources, source)

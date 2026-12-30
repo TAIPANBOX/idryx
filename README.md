@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-654-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-656-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -673,6 +673,8 @@ The network sensor names a process and not an agent (`claimed:`), so an estate w
 **Over `--db`**, `idryx load` records what each file gave and whom each inventory described. A file is known by its absolute path.
 
 - A load marks its file as not read before it writes anything and records what it gave after the data is in. So a load that ends half way leaves the plane `not_read` until the file is loaded again.
+- A load waits up to five minutes for another of the same source, then stops with an error and has written nothing.
+- A file on the bus is on record under a source its stream may carry, or the one you named with `--source`, never under a name taken from the file alone. A bus file called `agents.ndjson` touches no inventory.
 - The latest load of an inventory is that inventory: it replaces every other file of its source, so a dated export does not leave yesterday's to vouch for an agent it no longer lists. An estate with two AWS accounts gives one file for both.
 - A journal replaces a file of the same name in another directory if that one was read whole. A journal of another name is another stream and stays beside it.
 - A stream you stopped loading stays `stale` and keeps its plane from being read. So does a short one you replaced. `DELETE FROM coverage_loads WHERE file = '/var/log/idryx/tokenfuse-openai.ndjson';` takes it out.

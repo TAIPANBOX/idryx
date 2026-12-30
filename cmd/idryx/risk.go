@@ -5,7 +5,6 @@
 package main
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -17,7 +16,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/TAIPANBOX/idryx/internal/ingest/stream"
 	"github.com/TAIPANBOX/idryx/internal/ingest/tokenfuse"
 	"github.com/TAIPANBOX/idryx/internal/model"
 	"github.com/TAIPANBOX/idryx/internal/risk"
@@ -86,26 +84,37 @@ func journal(source, path string, events []model.Event, refused int, at time.Tim
 // lost records nobody can count, and counts as one refused. Where nothing says
 // whose file it was, the source the operator named stands for it. A producer whose
 // own file kept none of its lines gave no record of it, whoever else's it kept.
+//
+// The name of a file gives a source only where its stream is a known one. Any
+// writer on the bus can name a file as an inventory is named.
 func busLoads(named string, rep tokenfuse.Report) []risk.Load {
 	var out []risk.Load
-	producer := map[string]string{}
 	for _, f := range rep.Files {
-		producer[f.File] = f.Producer
 		name := fileKey(f.File)
 		refused := f.Refused + f.Ahead
+		short := refused
+		if slices.Contains(rep.Incomplete, f.File) {
+			short++
+		}
 		for _, source := range f.Sources {
-			out = append(out, risk.Load{Source: source, File: name, Records: f.Lines - refused, Refused: refused, Newest: f.Newest[source]})
+			out = append(out, risk.Load{Source: source, File: name, Records: f.Lines - refused, Refused: short, Newest: f.Newest[source]})
 		}
-		if silent := cmp.Or(f.Producer, named); !slices.Contains(f.Sources, silent) && (f.Producer != "" || len(f.Sources) == 0) {
-			out = append(out, risk.Load{Source: silent, File: name, Refused: refused})
+		var silent []string
+		if short > 0 {
+			silent = slices.Clone(f.May)
 		}
-	}
-	for _, file := range rep.Incomplete {
-		source := producer[file]
-		if source == "" {
-			source = stream.Stem(file)
+		if f.Producer != "" {
+			silent = append(silent, f.Producer)
 		}
-		out = append(out, risk.Load{Source: source, File: fileKey(file), Refused: 1})
+		if len(f.Sources)+len(silent) == 0 {
+			silent = []string{named}
+		}
+		slices.Sort(silent)
+		for _, source := range slices.Compact(silent) {
+			if !slices.Contains(f.Sources, source) {
+				out = append(out, risk.Load{Source: source, File: name, Refused: short})
+			}
+		}
 	}
 	if len(out) == 0 {
 		out = []risk.Load{{Source: named, File: named}}

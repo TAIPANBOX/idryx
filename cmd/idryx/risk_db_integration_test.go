@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/TAIPANBOX/idryx/internal/model"
 )
 
 // loadRiskEstate loads the files of an estate, one source at a time.
@@ -220,6 +222,36 @@ func TestALoadThatEndsHalfWayVouchesForNothing(t *testing.T) {
 				t.Errorf("%s loaded again: %q, want calm baseline", c.source, got)
 			}
 		}
+	}
+}
+
+// A writer on the bus picks the names of its files. One called as an inventory is
+// takes nothing from that inventory's record, wherever it lies and however short.
+func TestABusFileNamedAsAnInventoryLeavesItsRecordAlone(t *testing.T) {
+	dsn := emptyDSN(t)
+	e := writeEstate(t, nil)
+	loadRiskEstate(t, dsn, e)
+	dir := t.TempDir()
+	line := string(mustRead(t, e.bus))
+	for _, name := range append(model.OffBusNames(), "tokenfuse") {
+		// One good line, and one no reader gets to the end of.
+		if err := os.WriteFile(filepath.Join(dir, name+".ndjson"), []byte(line+strings.Repeat("x", 5<<20)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = run([]string{"load", "--db", dsn, "--source", "wardryx", filepath.Join(dir, name+".ndjson")})
+	}
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	var strange, whole int
+	if err := db.QueryRow(`SELECT count(*) FILTER (WHERE file LIKE $1 || '%' AND source NOT IN ('tokenfuse', 'wardryx')),
+		count(*) FILTER (WHERE file NOT LIKE $1 || '%' AND records > 0 AND refused = 0) FROM coverage_loads`, dir).Scan(&strange, &whole); err != nil {
+		t.Fatal(err)
+	}
+	if strange != 0 || whole != 6 {
+		t.Errorf("%d rows of the bus files stand under an inventory, and %d of the estate's 6 files are on record whole", strange, whole)
 	}
 }
 

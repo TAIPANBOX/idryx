@@ -1338,7 +1338,7 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		covered, err := beginCoverage(store, busLoads(*source, rep)...)
+		covered, err := beginCoverage(store, true, busLoads(*source, rep)...)
 		if err != nil {
 			return err
 		}
@@ -1390,7 +1390,7 @@ func runLoad(args []string) error {
 				ids[i].Privileged = true
 			}
 		}
-		covered, err := beginCoverage(store, described(*source, fs.Arg(0), ids, rep.Malformed))
+		covered, err := beginCoverage(store, false, described(*source, fs.Arg(0), ids, rep.Malformed))
 		if err != nil {
 			return err
 		}
@@ -1417,7 +1417,7 @@ func runLoad(args []string) error {
 		return fmt.Errorf("parse %s log: %w", *source, err)
 	}
 
-	covered, err := beginCoverage(store, journal(*source, fs.Arg(0), events, rep.Malformed, time.Now()))
+	covered, err := beginCoverage(store, true, journal(*source, fs.Arg(0), events, rep.Malformed, time.Now()))
 	if err != nil {
 		return err
 	}
@@ -1546,15 +1546,24 @@ func recordFileLoad(store *graph.PgStore, source string, read int, rep ingest.Re
 // read until it is finished: a load that ends in between leaves no old word
 // standing for a graph it has changed. A file that gave nothing is recorded too,
 // which is what keeps its plane from passing for read.
-func beginCoverage(store *graph.PgStore, loads ...risk.Load) (*graph.CoverageWrite, error) {
+//
+// journal says which way the files came: as logs of events, the bus among them, or
+// as an inventory, whose latest load replaces its source's other files. It is the
+// loader that knows, never the name of a source, which on the bus is written by
+// whoever writes the file.
+func beginCoverage(store *graph.PgStore, journal bool, loads ...risk.Load) (*graph.CoverageWrite, error) {
+	return store.BeginCoverage(context.Background(), coverageOf(journal, loads))
+}
+
+func coverageOf(journal bool, loads []risk.Load) []graph.CoverageLoad {
 	recorded := make([]graph.CoverageLoad, len(loads))
 	for i, l := range loads {
 		recorded[i] = graph.CoverageLoad{
-			Source: l.Source, File: l.File, Journal: risk.Journal(l.Source),
+			Source: l.Source, File: l.File, Journal: journal,
 			Records: l.Records, Refused: l.Refused, Newest: l.Newest, Identities: l.Identities,
 		}
 	}
-	return store.BeginCoverage(context.Background(), recorded)
+	return recorded
 }
 
 // ingestPassportsPg loads every Agent Passport document under dirOrGlob and
@@ -1568,7 +1577,7 @@ func ingestPassportsPg(store *graph.PgStore, dirOrGlob string) error {
 	if err != nil {
 		return fmt.Errorf("load passports: %w", err)
 	}
-	covered, err := beginCoverage(store, described(passportSource, dirOrGlob, ids, rep.Malformed))
+	covered, err := beginCoverage(store, false, described(passportSource, dirOrGlob, ids, rep.Malformed))
 	if err != nil {
 		return err
 	}

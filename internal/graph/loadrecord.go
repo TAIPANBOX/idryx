@@ -38,14 +38,18 @@ type CoverageWrite struct {
 // is a hash of its name.
 const coverageLock int32 = 0x69647278 // "idrx"
 
+// coverageWait is how long a load waits for another of the same source.
+var coverageWait = 5 * time.Minute
+
 // BeginCoverage marks the files of a load as having given no record, before its
 // data is written, and Finish puts what they gave in place once that data is
 // committed. A load that ends in between leaves the mark, so nothing said before it
 // vouches for a graph it may have changed.
 //
 // Loads of one source follow each other: the write holds a lock on its sources
-// until Close, so what two loads of a file leave in the graph and what they leave
-// here are in one order. The lock is the session's and goes with it.
+// until Finish or Close, so what two loads of a file leave in the graph and what they leave
+// here are in one order. The lock is the session's and goes with it. A load that
+// waits longer than coverageWait gives up before it has written anything.
 func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*CoverageWrite, error) {
 	// One order for every instance, so two cannot deadlock.
 	loads = slices.SortedFunc(slices.Values(loads), func(a, b CoverageLoad) int {
@@ -56,6 +60,8 @@ func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*Cov
 		return nil, err
 	}
 	w := &CoverageWrite{conn: conn, loads: loads}
+	wait, cancel := context.WithTimeout(ctx, coverageWait)
+	defer cancel()
 	for i, l := range loads {
 		if l.Source == "" {
 			w.Close()
@@ -64,8 +70,11 @@ func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*Cov
 		if i > 0 && loads[i-1].Source == l.Source {
 			continue
 		}
-		if _, err := conn.ExecContext(ctx, `SELECT pg_advisory_lock($1::int, hashtext($2))`, coverageLock, l.Source); err != nil {
+		if _, err := conn.ExecContext(wait, `SELECT pg_advisory_lock($1::int, hashtext($2))`, coverageLock, l.Source); err != nil {
 			w.Close()
+			if wait.Err() != nil && ctx.Err() == nil {
+				return nil, fmt.Errorf("another load of %q is still open after %v: nothing was written, load this again once it is over", l.Source, coverageWait)
+			}
 			return nil, fmt.Errorf("wait for another load of %q: %w", l.Source, err)
 		}
 	}
@@ -80,7 +89,8 @@ func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*Cov
 	return w, nil
 }
 
-// Finish records what the files gave. Call it after their data is committed.
+// Finish records what the files gave, and lets the next load of the same sources
+// in, which may be this process's own. Call it after the data is committed.
 //
 // It also takes out the rows this load replaces. The latest load of an inventory
 // is the inventory, so every other file of its source goes: a dated export under a
@@ -89,7 +99,10 @@ func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*Cov
 // stream; and only one that was whole, since what a short one lost is still not in
 // the graph.
 func (w *CoverageWrite) Finish(ctx context.Context) error {
-	return w.put(ctx, w.loads, func(tx *sql.Tx) error {
+	if w.conn == nil {
+		return errors.New("record coverage: the load is closed")
+	}
+	err := w.put(ctx, w.loads, func(tx *sql.Tx) error {
 		files := map[string][]string{}
 		for _, l := range w.loads {
 			files[l.Source] = append(files[l.Source], l.File)
@@ -106,16 +119,24 @@ func (w *CoverageWrite) Finish(ctx context.Context) error {
 		}
 		return nil
 	})
+	if err == nil {
+		w.Close()
+	}
+	return err
 }
 
 // Close lets the next load of the same sources in. A write that was not finished
-// stays a file that gave no record.
+// stays a file that gave no record. After Finish, or a second time, it does nothing.
 func (w *CoverageWrite) Close() {
+	if w.conn == nil {
+		return
+	}
 	if _, err := w.conn.ExecContext(context.Background(), `SELECT pg_advisory_unlock_all()`); err != nil {
 		// A session that may still hold the lock does not go back to the pool.
 		_ = w.conn.Raw(func(any) error { return driver.ErrBadConn })
 	}
 	_ = w.conn.Close()
+	w.conn = nil
 }
 
 // put writes the rows of loads in one transaction, and runs then in it.

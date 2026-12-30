@@ -106,6 +106,12 @@ Feature: every agent has one risk level, and it says what it stands on
     Then that agent is not observed, though the graph still holds what was said of it
   # @test:TestRiskOverPostgresGoesByTheLatestLoadOfEachFile
 
+  Scenario: a bus file named as an inventory takes nothing from it
+    Given an estate on record in Postgres and a file on the bus called agents.ndjson that is cut short
+    When it is loaded
+    Then every inventory of the estate is still on record as it was
+  # @test:TestABusFileNamedAsAnInventoryLeavesItsRecordAlone
+
   Scenario: a load that ends half way vouches for nothing
     Given an estate loaded into Postgres and a second load that stops before its end
     When idryx risk runs with --db
