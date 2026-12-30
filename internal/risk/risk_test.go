@@ -759,9 +759,11 @@ func TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline(t *testin
 			return true
 		}, nil, Unknown, []Plane{}, []Plane{Skills}},
 		{"skills of an earlier load, and the latest names others", func(_ *model.Identity, l *Load) bool { l.Identities = nil; return true }, nil, Unknown, []Plane{}, []Plane{Skills}},
-		{"one report left something open", func(_ *model.Identity, l *Load) bool { l.Refused = 1; return true }, nil, Unknown, []Plane{Skills}, []Plane{}},
+		{"a scan that did not look at everything", func(i *model.Identity, _ *Load) bool { i.Skills[0].RunComplete = false; return true }, nil, Unknown, []Plane{}, []Plane{Skills}},
+		{"a skill not read whole", func(i *model.Identity, _ *Load) bool { i.Skills[0].Complete = false; return true }, nil, Unknown, []Plane{}, []Plane{Skills}},
+		{"one report was refused", func(_ *model.Identity, l *Load) bool { l.Refused = 1; return true }, nil, Unknown, []Plane{Skills}, []Plane{}},
 		{"a scan of last month", func(i *model.Identity, _ *Load) bool {
-			i.Skills = append(i.Skills, model.Skill{ID: "old", State: model.SkillPinned, ScannedAt: t0.Add(-SeenWithin - time.Hour)})
+			i.Skills = append(i.Skills, model.Skill{ID: "old", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: t0.Add(-SeenWithin - time.Hour)})
 			return true
 		}, nil, Unknown, []Plane{}, []Plane{Skills}},
 	} {

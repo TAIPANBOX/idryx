@@ -84,7 +84,8 @@ func (s *Store) AddIdentity(in model.Identity) {
 //
 // The skills a load names for an agent take the place of all that were named for it
 // before: one source has a word on them, and a skill that was fixed or taken away
-// has to go. A load that names none leaves them.
+// has to go. A load that names none leaves them, and so does one whose latest scan of
+// the agent is older than the one held: an old clean report takes no finding away.
 func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 	chains := map[string]*model.ChainSet{}
 	skills := map[string][]model.Skill{}
@@ -107,13 +108,19 @@ func (s *Store) AddLoad(load []model.Identity, lists Lists) {
 		}
 	}
 	for of, all := range skills {
-		model.SortSkills(all)
-		s.ensure(of).Skills = all
+		if id := s.ensure(of); !olderScan(all, id.Skills) {
+			id.Skills = model.SortSkills(all)
+		}
 	}
 	for of, set := range chains {
 		id := s.ensure(of)
 		id.OnBehalfOf = model.Replace(id.OnBehalfOf, set.Sorted())
 	}
+}
+
+// olderScan reports whether the skills a load names are of an older scan than those held.
+func olderScan(load, held []model.Skill) bool {
+	return model.NewestScan(load).Before(model.NewestScan(held))
 }
 
 func (s *Store) merge(in model.Identity) {

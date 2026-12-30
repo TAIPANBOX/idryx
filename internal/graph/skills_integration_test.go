@@ -86,3 +86,18 @@ func TestPgADatabaseOf150TakesSkillsAndRunsOn150Again(t *testing.T) {
 		t.Errorf("after 1.5.0 ran: %+v, want %+v", got, before)
 	}
 }
+
+// A row written past the reader does not reach the BOM as a digest.
+func TestPgAgentSkillsTakesNoRowTheReaderWouldNotWrite(t *testing.T) {
+	dsn := emptySchema(t)
+	ingestSkills(t, openStore(t, dsn), skillLoads[0].load)
+	db := openRaw(t, dsn)
+	for _, set := range []string{"digest = 'x'", "digest = repeat('A', 64)", "max_finding = 6", "uncovered = -1", "changed = -1"} {
+		if _, err := db.Exec("UPDATE agent_skills SET " + set); err == nil {
+			t.Errorf("%s was taken", set)
+		}
+	}
+	if _, err := db.Exec("UPDATE agent_skills SET digest = repeat('a', 64), max_finding = 5"); err != nil {
+		t.Errorf("a good row was refused: %v", err)
+	}
+}

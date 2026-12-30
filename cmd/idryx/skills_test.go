@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -60,7 +61,6 @@ func TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane(t *testing.T) {
 	for _, c := range []struct{ name, report, says string }{
 		{"a newer schema", strings.Replace(whole, "skill-scan/v1", "skill-scan/v2\\u001b[2J", 1), "tokenfuse.skill-scan/v2"},
 		{"not a report", `{}`, "1 refused"},
-		{"a scan cut short", strings.Replace(strings.Replace(whole, `"not_searched":[]`, `"not_searched":[{"path":"a","reason":"link"}]`, 1), `],"complete":true`, `],"complete":false`, 1), "1 of a scan that did not look at everything"},
 	} {
 		var l risk.Load
 		said := captureStderr(t, func() { _, l = skillsLoad(t, skillFiles(t, c.report)) })
@@ -74,6 +74,55 @@ func TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane(t *testing.T) {
 	}
 	if said := captureStderr(t, func() { skillsLoad(t, skillFiles(t, many...)) }); strings.Count(said, "\n") > skillNotes+2 || !strings.Contains(said, "and 50 more") {
 		t.Errorf("sixty refused reports fill the terminal: %s", said)
+	}
+}
+
+// cut is a report whose scan did not look behind a link.
+func cut(report string) string {
+	return strings.Replace(report, `"not_searched":[]`, `"not_searched":[{"path":"a","reason":"link"}]`, 1)
+}
+
+// Whose the skills of an unfinished scan are is known, so it leaves that agent open and
+// no other.
+func TestAnUnfinishedScanLeavesItsOwnAgentOpenAndNoOther(t *testing.T) {
+	e := writeEstate(t, nil)
+	calm := filepath.Join(e.skills, "calm.json")
+	full := levels(t, riskOut(t, e.args(nil, "--format", "json")))
+	whole, err := os.ReadFile(calm)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(calm, []byte(cut(string(whole))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	said := captureStderr(t, func() { got = levels(t, riskOut(t, e.args(nil, "--format", "json"))) })
+	if !strings.HasPrefix(got[0], "calm elevated") || !strings.Contains(got[0], "not_observed:skills") || !slices.Equal(got[1:], full[1:]) {
+		t.Errorf("levels:\n%s\nwith whole scans:\n%s", strings.Join(got, "\n"), strings.Join(full, "\n"))
+	}
+	if !strings.Contains(said, "1 of a scan that did not look at everything") {
+		t.Errorf("stderr does not count it: %s", said)
+	}
+}
+
+func TestAFolderWithNoReportLeavesThePlaneNotReadAndTheRunGoesOn(t *testing.T) {
+	var l risk.Load
+	said := captureStderr(t, func() { _, l = skillsLoad(t, t.TempDir()) })
+	if l.Records != 0 || l.Refused != 0 || !strings.Contains(said, "no report") {
+		t.Errorf("load %+v, stderr %q; want an empty load that is said", l, said)
+	}
+}
+
+// The help of --planes names every plane a level waits for, and what to give where
+// nobody scans skills.
+func TestTheHelpOfPlanesNamesEveryOne(t *testing.T) {
+	fs := flag.NewFlagSet("risk", flag.ContinueOnError)
+	riskFlags(fs)
+	usage := fs.Lookup("planes").Usage
+	for _, want := range []string{"registry,permissions,spend_firewall,egress,mcp,skills, or all", "--planes registry,permissions,spend_firewall,egress,mcp\n"} {
+		if !strings.Contains(usage+"\n", want) {
+			t.Errorf("the help does not say %q: %s", want, usage)
+		}
 	}
 }
 

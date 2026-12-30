@@ -2,6 +2,7 @@ package model
 
 import (
 	"cmp"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,8 +43,60 @@ type Skill struct {
 	ScannedAt             time.Time
 }
 
-// SortSkills puts skills in one order, whatever they were read in.
-func SortSkills(skills []Skill) {
+// Open says what leaves a skill open, or nothing where a pin answers for all
+// of it. A state this build does not know is open.
+func (s Skill) Open() string {
+	switch s.State {
+	case SkillChanged:
+		return ""
+	case SkillPinned, SkillRemoved:
+		switch {
+		case s.MaxFinding >= SeverityMedium:
+			return fmt.Sprintf("a %s finding no pin answers for", s.MaxFinding)
+		case !s.Complete:
+			return "not read whole"
+		case !s.RunComplete:
+			return "its scan did not look at everything"
+		}
+		return ""
+	case SkillUnpinned:
+		return "not pinned"
+	case SkillPinnedExcept:
+		return "pinned, and it reaches content no digest holds"
+	case SkillDuplicate:
+		return "two folders have the name"
+	case SkillUnreadable:
+		return "it could not be read"
+	case SkillNotComparable:
+		return "the lock is of another version"
+	}
+	return "its state is not known"
+}
+
+// SeenWithin is how recent the word on an agent has to be for the agent to be seen.
+const SeenWithin = 30 * 24 * time.Hour
+
+// Current reports whether the scan is recent enough to speak of today: not older than
+// SeenWithin, and not dated further ahead than MaxAhead.
+func (s Skill) Current(at time.Time) bool {
+	old := at.Sub(s.ScannedAt)
+	return old <= SeenWithin && old >= -MaxAhead
+}
+
+// NewestScan is the time of the latest scan among skills.
+func NewestScan(skills []Skill) time.Time {
+	var newest time.Time
+	for _, s := range skills {
+		if s.ScannedAt.After(newest) {
+			newest = s.ScannedAt
+		}
+	}
+	return newest
+}
+
+// SortSkills puts skills in one order, whatever they were read in, and drops what is
+// there twice: one report read twice is one report.
+func SortSkills(skills []Skill) []Skill {
 	flag := func(b bool) int {
 		if b {
 			return 1
@@ -55,6 +108,7 @@ func SortSkills(skills []Skill) {
 			cmp.Compare(a.Digest, b.Digest), cmp.Compare(a.MaxFinding, b.MaxFinding), cmp.Compare(a.Uncovered, b.Uncovered),
 			cmp.Compare(a.Changed, b.Changed), flag(a.Complete)-flag(b.Complete), flag(a.RunComplete)-flag(b.RunComplete))
 	})
+	return slices.Compact(skills)
 }
 
 // maxQuoted bounds how much of a name somebody else wrote is repeated.

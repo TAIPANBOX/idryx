@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-716-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-724-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -651,13 +651,13 @@ A finding about a `claimed:` subject never raises the level of the agent it name
 | `spend_firewall` | the `tokenfuse` journals, one of a gateway among them | an event of TokenFuse names it, not older than 30 days |
 | `egress` | `egress` (also what `ebpf-capture` writes), with the `scopyx` journal beside it | a flow of its own, not older than 30 days |
 | `mcp` | `mcp` | the plane has no word on single agents |
-| `skills` | `skills` | a report of the latest load names it, and no scan of it there is older than 30 days |
+| `skills` | `skills` | a report of the latest load names it, and every scan of it there looked at everything and is not older than 30 days |
 
 `sign_in` (`okta`, `entra`, `cloudtrail`) is printed as a seventh row with its own state, `not_waited_for` when none was loaded, and no level waits for it. An agent the sensor never saw while its egress was recorded (`unrouted_egress` at info) counts as not observed in `egress`.
 
 **When a plane is read.** A source of it was loaded, and every FILE that was loaded for it
 
-- gave at least one record and refused none (for `skills` a report that names no agent, or whose scan did not look at everything, counts as refused; records dated more than an hour ahead of this clock count as refused, and no detector with a window counts them);
+- gave at least one record and refused none (for `skills` a report that names no agent, or is older than the one held for its agent, counts as refused; records dated more than an hour ahead of this clock count as refused, and no detector with a window counts them);
 - was loaded in the last 48 hours, which is about `--db`: in files mode a file is as fresh as the run;
 - for a journal, holds a record from the last 48 hours. The output prints how old the newest one is.
 
@@ -669,7 +669,8 @@ Anything else makes the plane `not_read` or `stale`, with the file named. Where 
 
 **Planes you do not run.** `--planes registry,permissions,spend_firewall` (or `IDRYX_RISK_PLANES`; `all` for the six) names the planes that count. The others are `declared_out`: they make no agent unknown, and every output lists them with the detectors that could not answer.
 A plane that is read and has nothing to say is not told from one that broke, so an estate with no MCP server declares `mcp` out: its valid and empty inventory is `not_read`.
-An estate that does not scan its agents' skills declares `skills` out with `--planes registry,permissions,spend_firewall,egress,mcp`, and every level is the one those five give.
+`skills` is required like the other five. **If you do not scan your agents' skills, no agent is `baseline` until you say so**: run `idryx risk --planes registry,permissions,spend_firewall,egress,mcp ...` (the same for `serve`, or `IDRYX_RISK_PLANES=registry,permissions,spend_firewall,egress,mcp`), and every level is the one those five give.
+While `skills` counts, an agent no report names is `unknown`, one that has no skills included.
 The network sensor names a process and not an agent (`claimed:`), so an estate whose only flows are the sensor's declares `egress` out, or loads a flow log that carries agent ids.
 
 **What an inventory has to carry.** An AWS export with no `Policies` section gives the names of the managed policies and not their actions, and it is read as a whole one: export with `get-account-authorization-details`. An inventory record with no id, or with a policy that does not decode, is refused and counted, and stderr says how many.
@@ -896,9 +897,12 @@ idryx load --db "$DSN" --source skills './reports/*.json'
 
 - idryx opens no skill folder and computes no digest. It takes what a report says, and keeps the skill's id, digest, state, worst finding, counts of changed and uncovered paths, and the time of the scan. No text of a skill, no path and no text of a finding enters the graph.
 - A report that names no agent is counted on stderr and attached to nobody. A report in another format, a newer one included, is refused with the name of its schema.
-- An unreadable report, one that names no agent and one whose scan did not look at everything leave the `skills` plane `not_read`, and the skills of an unfinished scan are never "all pinned".
-- A load is the whole word on the agents it names: it replaces their skills. Give all current reports in one directory or glob, one per agent and place, and remove the old ones. A second `--load skills:` in one run is refused.
-- The BOM lists each skill as a nested component of type `library` with its SHA-256 digest, and says `idryx:skills` = `read`, `incomplete` or `no_report` for every agent.
+- An unreadable report and one that names no agent leave the `skills` plane `not_read`. A scan that did not look at everything leaves its own agent not observed, and its skills are never "all pinned".
+- A report says whose the skills are. It does not make its agent a known one: `claimed_agent_unknown` still fires for an agent nothing else names.
+- A member of a report this build does not know is refused with its name: update idryx.
+- A load is the whole word on the agents it names: it replaces their skills. Give all current reports in one directory or glob, one per agent and place. Over `--db` a report older than the one held is refused and the newer word stays. An old report beside a new one in the same folder leaves the agent not observed once it is 30 days old. A second `--load skills:` in one run is refused.
+- An agent the latest load no longer names keeps its skills in the database. For one that is gone: `DELETE FROM agent_skills WHERE identity_id = 'agent://...';`
+- The BOM lists each skill as a nested component of type `library` with its SHA-256 digest, and says `idryx:skills` = `read`, `stale` (a scan older than 30 days), `incomplete` or `no_report` for every agent.
 
 **Agent-BOM** (`internal/bom`, `idryx bom`) - a defensive governance inventory
 of an operator's own AI agent identities: owner, runtime, attestation,

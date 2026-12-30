@@ -32,6 +32,12 @@ func rendered(t *testing.T, ids ...model.Identity) (cyclonedxDoc, string, string
 	return doc, out.String(), human.String()
 }
 
+func pinNow(t *testing.T) {
+	old := now
+	now = fixedNow
+	t.Cleanup(func() { now = old })
+}
+
 func property(c cyclonedxComponent, name string) string {
 	for _, p := range c.Properties {
 		if p.Name == name {
@@ -42,6 +48,9 @@ func property(c cyclonedxComponent, name string) string {
 }
 
 func TestBOMCarriesTheSkillDigestAndNeverItsBody(t *testing.T) {
+	old := now
+	now = func() time.Time { return time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC) }
+	t.Cleanup(func() { now = old })
 	data, err := os.ReadFile("../../testdata/skills/report.v1.json")
 	if err != nil {
 		t.Fatal(err)
@@ -63,7 +72,7 @@ func TestBOMCarriesTheSkillDigestAndNeverItsBody(t *testing.T) {
 	for _, s := range ids[0].Skills {
 		digests[s.ID] = s.Digest
 	}
-	want := map[string][]string{"changed": {"changed", "medium", "0"}, "new": {"unpinned", "critical", "1"}, "pinned": {"pinned", "none", "0"}}
+	want := map[string][]string{"changed": {"changed", "medium", "0", "1"}, "new": {"unpinned", "critical", "1", "0"}, "pinned": {"pinned", "none", "0", "0"}}
 	if len(agent.Components) != len(want) {
 		t.Fatalf("%d components, want the %d skills that are there", len(agent.Components), len(want))
 	}
@@ -74,7 +83,7 @@ func TestBOMCarriesTheSkillDigestAndNeverItsBody(t *testing.T) {
 			continue
 		}
 		for name, value := range map[string]string{"idryx:kind": "skill", "idryx:skill:state": w[0], "idryx:skill:maxFinding": w[1], "idryx:skill:uncovered": w[2],
-			"idryx:skill:complete": "true", "idryx:skill:scannedAt": "2026-12-30T00:00:00Z"} {
+			"idryx:skill:changed": w[3], "idryx:skill:complete": "true", "idryx:skill:runComplete": "true", "idryx:skill:scannedAt": "2026-12-30T00:00:00Z"} {
 			if got := property(c, name); got != value {
 				t.Errorf("%s: %s = %q, want %q", c.Name, name, got, value)
 			}
@@ -113,8 +122,10 @@ func TestABOMWithNoWholeReportNeverReadsAsAllPinned(t *testing.T) {
 func TestANameOfASkillStaysOneNameInTheBOM(t *testing.T) {
 	evil := "a\x1b[2J\u009b\u202e\n#tool:x"
 	twice := model.Skill{ID: "dup", State: model.SkillDuplicate}
+	again := twice
+	again.Uncovered = 1
 	doc, text, human := rendered(t, model.Identity{ID: "agent://a.example/a", Type: model.IdentityAgent, Source: "skills",
-		Permissions: []model.Permission{{Name: "x"}}, Skills: []model.Skill{{ID: evil, State: model.SkillUnpinned}, twice, twice, {ID: "dup#2", State: model.SkillPinned}}})
+		Permissions: []model.Permission{{Name: "x"}}, Skills: []model.Skill{{ID: evil, State: model.SkillUnpinned}, twice, again, {ID: "dup#2", State: model.SkillPinned}, {ID: `"x"`, State: model.SkillPinned}, {ID: "x", State: model.SkillPinned}}})
 	for _, out := range []string{text, human} {
 		if strings.ContainsFunc(out, func(r rune) bool { return r != '\n' && (r < ' ' || r > '~') }) {
 			t.Errorf("not all printable: %q", out)
@@ -127,7 +138,47 @@ func TestANameOfASkillStaysOneNameInTheBOM(t *testing.T) {
 		}
 		refs[c.BOMRef] = true
 	}
-	if len(refs) != 5 {
-		t.Errorf("%d components, want 5: %v", len(refs), refs)
+	names := map[string]int{}
+	for _, c := range doc.Components[0].Components {
+		names[c.Name]++
+	}
+	if names[`"x"`] != 0 || names["x"] != 2 { // the tool and the skill
+		t.Errorf("a name with quotes in it reads as one put in quotes: %v", names)
+	}
+	if len(refs) != 7 {
+		t.Errorf("%d components, want 7: %v", len(refs), refs)
+	}
+}
+
+// A scan of last year does not speak of today, and the level of the agent does not
+// take it either (internal/risk).
+func TestABOMOfAnOldScanSaysThatItIsStale(t *testing.T) {
+	pinNow(t)
+	for _, c := range []struct {
+		age         time.Duration
+		runComplete bool
+		want, cell  string
+	}{
+		{model.SeenWithin, true, "read", "1/1 pinned"},
+		{model.SeenWithin + time.Second, true, "stale", "1/1 pinned, stale"},
+		{model.SeenWithin + time.Second, false, "incomplete", "0/1 pinned, incomplete"},
+	} {
+		doc, _, human := rendered(t, model.Identity{ID: "agent://a.example/a", Type: model.IdentityAgent, Source: "skills",
+			Skills: []model.Skill{{ID: "s", State: model.SkillPinned, Complete: true, RunComplete: c.runComplete, ScannedAt: now().Add(-c.age)}}})
+		if got := property(doc.Components[0], "idryx:skills"); got != c.want || !strings.Contains(human, c.cell+"\n") {
+			t.Errorf("%v: idryx:skills = %q, want %q and %q in the table:\n%s", c.age, got, c.want, c.cell, human)
+		}
+	}
+}
+
+// The table and skill_unpinned count one thing.
+func TestTheTableCountsAsPinnedWhatNoFindingIsAbout(t *testing.T) {
+	pinNow(t)
+	_, _, human := rendered(t, model.Identity{ID: "agent://a.example/a", Type: model.IdentityAgent, Source: "skills", Skills: []model.Skill{
+		{ID: "a", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: now()},
+		{ID: "b", State: model.SkillPinned, MaxFinding: model.SeverityMedium, Complete: true, RunComplete: true, ScannedAt: now()},
+	}})
+	if !strings.Contains(human, "1/2 pinned") {
+		t.Errorf("a pin with a medium finding counts as pinned:\n%s", human)
 	}
 }

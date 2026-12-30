@@ -1382,20 +1382,24 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    answers. Everything known of the report format is in `internal/ingest/skills`,
    pinned to `tokenfuse.skill-scan/v1`; another schema is refused by name, and so is a
    report with a member missing or unknown, since a renamed one would read as "no
-   finding". A report that names no agent is counted and attached to nobody. That, a
-   refused report and a scan that did not look at everything count as records refused,
-   so the plane `skills` is `not_read`. No report means the plane is not read and
-   nobody is `baseline`; an operator who runs no scan declares the plane out. A load
-   replaces the skills of the agents it names, in both stores, which is why a run takes
-   one `--load skills:`. A name in a report is somebody else's text: bounded and
-   escaped in every output. The BOM carries the digest and never the body, a path or
+   finding". A report says whose the skills are; it does not make its agent a known
+   one, since the name in it is the process's own word. A report that names no agent is
+   counted and attached to nobody. That and a refused report count as records refused,
+   so the plane `skills` is `not_read` for all; a scan that did not look at everything
+   names its agent, and leaves that one not observed. No
+   report means the plane is not read and nobody is `baseline`; an operator who runs no scan declares the plane out. A load
+   replaces the skills of the agents it names, in both stores, unless its scan is the
+   older one, which over a database is counted as refused. That is why a run takes
+   one `--load skills:`. A name in a report is
+   somebody else's text: bounded and escaped in every output. The BOM carries the digest and never the body, a path or
    the text of a finding. *(test: `internal/ingest/skills/skills_test.go`,
    `TestAnAgentWithAnUnpinnedSkillGetsAFindingAndAPinnedOneDoesNot`,
    `TestAChangedSkillOnAPrivilegedAgentIsCritical`,
    `TestWithoutASkillsReportThePlaneIsNotReadAndTheAgentIsNotBaseline`,
-   `TestBOMCarriesTheSkillDigestAndNeverItsBody`, and with a database
-   `TestPgSkillsAsInMemory` and `TestPgADatabaseOf150TakesSkillsAndRunsOn150Again`;
-   gate: K1 to K34 of `scripts/risk-mutants.sh`; scenarios:
+   `TestBOMCarriesTheSkillDigestAndNeverItsBody`, `TestASkillsReportDoesNotVouchForTheAgentItNames`,
+   `TestAnUnfinishedScanLeavesItsOwnAgentOpenAndNoOther`, and with a database
+   `TestAnOlderSkillsReportIsRefusedAndTheFindingStays`, `TestPgSkillsAsInMemory` and `TestPgADatabaseOf150TakesSkillsAndRunsOn150Again`;
+   gate: K1 to K46 of `scripts/risk-mutants.sh`; scenarios:
    `features/the-skills-of-an-agent.feature`)*
 
 ## Standing rule

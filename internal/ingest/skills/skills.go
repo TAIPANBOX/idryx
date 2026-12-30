@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	agentpassport "github.com/TAIPANBOX/agent-stack-go/v2/passport"
@@ -32,8 +33,8 @@ const Source = "skills"
 // of tokenfuse. Any other is refused by its name.
 const Schema = "tokenfuse.skill-scan/v1"
 
-// The bounds of one report. The longest name a file system gives a folder is 255
-// characters, and maxAgent is the bound of the producer.
+// The bounds of one report. A file system gives a folder a name of at most 255
+// characters, which is up to four bytes each. maxAgent is the bound of the producer.
 const (
 	maxBytes  = 32 << 20
 	maxSkills = 10000
@@ -52,15 +53,24 @@ var (
 		"acknowledged", "findings_omitted", "max_finding", "not_scanned", "declared_tools", "error", "complete"}
 )
 
+// members is an object whose list nobody closes here. encoding/json gives a field any
+// member whose name folds to its own, so text is asked for by the exact one.
+type members map[string]json.RawMessage
+
+func (m members) text(name string) (s string) {
+	if json.Unmarshal(m[name], &s) != nil {
+		return ""
+	}
+	return s
+}
+
 // document is what idryx reads of a report.
 type document struct {
 	ScannedAt   string            `json:"scanned_at"`
 	AgentID     *string           `json:"agent_id"`
 	Skills      []json.RawMessage `json:"skills"`
-	NotSearched []struct {
-		Reason string `json:"reason"`
-	} `json:"not_searched"`
-	Complete bool `json:"complete"`
+	NotSearched []members         `json:"not_searched"`
+	Complete    bool              `json:"complete"`
 }
 
 // entry is what idryx reads of one skill.
@@ -70,11 +80,9 @@ type entry struct {
 	State        string            `json:"state"`
 	ChangedPaths []json.RawMessage `json:"changed_paths"`
 	Uncovered    []json.RawMessage `json:"uncovered"`
-	Findings     []struct {
-		Severity string `json:"severity"`
-	} `json:"findings"`
-	MaxFinding *string `json:"max_finding"`
-	Complete   bool    `json:"complete"`
+	Findings     []members         `json:"findings"`
+	MaxFinding   *string           `json:"max_finding"`
+	Complete     bool              `json:"complete"`
 }
 
 // passedOver is the one reason of not_searched that leaves nothing open: a `.git`
@@ -107,8 +115,9 @@ type Report struct {
 	Notes []string
 }
 
-// Short is how many of the reports leave something open.
-func (r Report) Short() int { return r.Refused + r.NoAgent + r.Incomplete }
+// Unplaced is how many of the reports speak of nobody known. Any agent may be the one
+// meant, so they leave the source open for all. An incomplete one names its agent.
+func (r Report) Unplaced() int { return r.Refused + r.NoAgent }
 
 // Load reads every report of a directory (its *.json), of a glob, or the one file
 // named. Several reports of one agent are one description of it. A report that
@@ -149,13 +158,14 @@ func Load(path string, at time.Time) ([]model.Identity, Report, error) {
 	}
 	var out []model.Identity
 	for _, id := range slices.Sorted(maps.Keys(agents)) {
-		model.SortSkills(agents[id].Skills)
+		agents[id].Skills = model.SortSkills(agents[id].Skills)
 		out = append(out, *agents[id])
 	}
 	return out, rep, nil
 }
 
-// matches are the files path names, in one order.
+// matches are the files path names, in one order. A directory or a glob may have none,
+// as between an old report taken away and a new one written.
 func matches(path string) ([]string, error) {
 	if info, err := os.Stat(path); err == nil {
 		if !info.IsDir() {
@@ -168,33 +178,26 @@ func matches(path string) ([]string, error) {
 				files = append(files, filepath.Join(path, e.Name()))
 			}
 		}
-		if err == nil && len(files) == 0 {
-			err = fmt.Errorf("no *.json in %s", path)
-		}
 		return files, err
 	}
 	files, err := filepath.Glob(path)
-	if err == nil && len(files) == 0 {
+	if err == nil && len(files) == 0 && !strings.ContainsAny(path, "*?[") {
 		err = fmt.Errorf("no file matches %s", path)
 	}
 	return files, err
 }
 
-// read opens nothing but a regular file, since a pipe would wait for a writer, and
-// reads no more than a report may hold.
+// read takes nothing but a regular file, asked of the one that is open, and no more than
+// a report may hold. O_NONBLOCK is there because a pipe would wait for a writer.
 func read(file string) ([]byte, error) {
-	info, err := os.Stat(file)
-	switch {
-	case err != nil:
-		return nil, errors.New("it cannot be opened")
-	case !info.Mode().IsRegular():
-		return nil, errors.New("it is not a file")
-	}
-	f, err := os.Open(file) // #nosec G304 -- the operator names the reports
+	f, err := os.OpenFile(file, os.O_RDONLY|syscall.O_NONBLOCK, 0) // #nosec G304 -- the operator names the reports
 	if err != nil {
 		return nil, errors.New("it cannot be opened")
 	}
 	defer f.Close()
+	if info, err := f.Stat(); err != nil || !info.Mode().IsRegular() {
+		return nil, errors.New("it is not a file")
+	}
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	switch {
 	case err != nil:
@@ -245,7 +248,7 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 	}
 	whole := doc.Complete
 	for _, n := range doc.NotSearched {
-		whole = whole && n.Reason == passedOver
+		whole = whole && n.text("reason") == passedOver
 	}
 	id := model.Identity{ID: agent, Type: model.IdentityAgent, Source: Source}
 	for i, raw := range doc.Skills {
@@ -253,12 +256,15 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 		if err != nil {
 			return none, fmt.Errorf("skill %d: %w", i+1, err)
 		}
-		skill.RunComplete = whole
+		whole = whole && skill.Complete
 		// As Postgres keeps it, so that both stores hold one value.
 		skill.ScannedAt = scanned.UTC().Truncate(time.Microsecond)
 		id.Skills = append(id.Skills, skill)
 	}
-	model.SortSkills(id.Skills)
+	for i := range id.Skills {
+		id.Skills[i].RunComplete = whole
+	}
+	id.Skills = model.SortSkills(id.Skills)
 	return id, nil
 }
 
@@ -296,12 +302,15 @@ func parseSkill(raw json.RawMessage) (model.Skill, error) {
 	if state == model.SkillPinned && s.Uncovered > 0 {
 		s.State = model.SkillPinnedExcept
 	}
+	if state == model.SkillPinned && s.Changed > 0 {
+		s.State = model.SkillChanged
+	}
 	worst := make([]string, 0, len(e.Findings)+1)
 	if e.MaxFinding != nil {
 		worst = append(worst, *e.MaxFinding)
 	}
 	for _, f := range e.Findings {
-		worst = append(worst, f.Severity)
+		worst = append(worst, f.text("severity"))
 	}
 	for _, name := range worst {
 		sev, known := severities[name]
@@ -322,7 +331,7 @@ func closed(have map[string]json.RawMessage, want []string) error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(have)) {
 		if !slices.Contains(want, name) {
-			return fmt.Errorf("it has %s, which %s does not name", shown(name), Schema)
+			return fmt.Errorf("it has %s, a member this build does not know: update idryx, or scan with the tokenfuse this idryx is for", shown(name))
 		}
 	}
 	return nil

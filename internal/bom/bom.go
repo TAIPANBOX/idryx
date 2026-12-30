@@ -71,6 +71,7 @@ type AgentBOM struct {
 const (
 	SkillsNoReport   = "no_report"  // nobody said which skills it has
 	SkillsIncomplete = "incomplete" // a scan did not look at everything
+	SkillsStale      = "stale"      // a scan is older than model.SeenWithin
 	SkillsRead       = "read"
 )
 
@@ -110,8 +111,11 @@ func skillsOf(id *model.Identity) ([]model.Skill, string) {
 	scan := SkillsRead
 	var there []model.Skill
 	for _, s := range id.Skills {
-		if !s.Complete || !s.RunComplete {
+		switch {
+		case !s.Complete || !s.RunComplete:
 			scan = SkillsIncomplete
+		case scan == SkillsRead && !s.Current(now()):
+			scan = SkillsStale
 		}
 		if s.State != model.SkillRemoved {
 			there = append(there, s)

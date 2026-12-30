@@ -22,8 +22,8 @@ Feature: the graph knows which skills an agent has and whether anybody reviewed 
     Then it is counted on stderr and its skills are attached to nobody
   # @test:TestAReportNamingNoAgentIsCountedAndAttachedToNobody
 
-  Scenario: a report that cannot be used, or whose scan was cut short
-    Given a report in a newer format, one that is no report, or one of an unfinished scan
+  Scenario: a report that cannot be used
+    Given a report in a newer format, or one that is no report
     When it is loaded
     Then stderr says so, with the text of the report escaped, and the plane is not read
   # @test:TestAReportThatLeavesSomethingOpenIsSaidAndIsNotAReadPlane
@@ -45,3 +45,21 @@ Feature: the graph knows which skills an agent has and whether anybody reviewed 
     When its BOM is written
     Then each skill is a component with its SHA-256 digest, and nothing in the skill is there
   # @test:TestBOMCarriesTheSkillDigestAndNeverItsBody
+
+  Scenario: a report does not vouch for the agent it names
+    Given a process that claims to be an agent nothing declares, and a skills report with that name
+    When detection runs
+    Then the claim is still a finding, and it is none once an inventory names the agent
+  # @test:TestASkillsReportDoesNotVouchForTheAgentItNames
+
+  Scenario: a scan that did not look at everything
+    Given one agent whose scan was cut short and others with whole ones
+    When the levels are computed
+    Then that agent is not observed and the levels of the others stay
+  # @test:TestAnUnfinishedScanLeavesItsOwnAgentOpenAndNoOther
+
+  Scenario: an older report after a newer one
+    Given a database that holds a changed skill, and an older report that says it was pinned
+    When the older report is loaded
+    Then it is refused and counted, and the finding stays
+  # @test:TestAnOlderSkillsReportIsRefusedAndTheFindingStays

@@ -34,9 +34,12 @@ type riskSettings struct {
 	planes, quiet *string
 }
 
+// noSkillPlanes is what an operator who scans no skills gives.
+const noSkillPlanes = "--planes registry,permissions,spend_firewall,egress,mcp"
+
 func riskFlags(fs *flag.FlagSet) riskSettings {
 	return riskSettings{
-		planes: fs.String("planes", "", "comma-separated planes that count for the risk level: registry,permissions,spend_firewall,egress,mcp, or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all)"),
+		planes: fs.String("planes", "", "comma-separated planes that count for the risk level: "+risk.PlaneNames()+", or all; the others are declared out and printed (env "+riskPlanesEnv+"; unset: all). Where no skills are scanned: "+noSkillPlanes),
 		quiet:  fs.String("quiet", "", "comma-separated file names of journals known to be quiet: such a journal may be empty or hold nothing new, beside another of its source (e.g. tokenfuse-mcp.ndjson; env "+riskQuietEnv+")"),
 	}
 }

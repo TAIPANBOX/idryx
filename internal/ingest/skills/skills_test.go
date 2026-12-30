@@ -91,7 +91,14 @@ func TestAReportThatLeavesSomethingOpenIsNotAllPinned(t *testing.T) {
 		"a run that did not end":            {func(r, _ map[string]any) { r["complete"] = false }, func(s model.Skill) bool { return !s.RunComplete && s.Complete }},
 		"a link nobody looked behind":       {func(r, _ map[string]any) { r["not_searched"] = []any{map[string]any{"path": "a", "reason": "link"}} }, func(s model.Skill) bool { return !s.RunComplete }},
 		"a reason this build does not know": {func(r, _ map[string]any) { r["not_searched"] = []any{map[string]any{"path": "a", "reason": "x"}} }, func(s model.Skill) bool { return !s.RunComplete }},
-		"a skill that was not read whole":   {func(_, s map[string]any) { s["complete"] = false }, func(s model.Skill) bool { return !s.Complete && s.RunComplete }},
+		"a skill that was not read whole":   {func(_, s map[string]any) { s["complete"] = false }, func(s model.Skill) bool { return !s.Complete && !s.RunComplete }},
+		"pinned with a changed path":        {func(_, s map[string]any) { s["changed_paths"] = []any{map[string]any{"path": "a", "change": "added"}} }, func(s model.Skill) bool { return s.State == model.SkillChanged && s.Changed == 1 }},
+		"a reason said twice, once in a letter Go folds": {func(r, _ map[string]any) {
+			r["not_searched"] = []any{map[string]any{"path": "a", "reason": "dangling_link", "rea\u017fon": "git_directory"}}
+		}, func(s model.Skill) bool { return !s.RunComplete }},
+		"a severity said twice, once in a letter Go folds": {func(_, s map[string]any) {
+			s["findings"] = []any{map[string]any{"severity": "critical", "\u017feverity": "low"}}
+		}, func(s model.Skill) bool { return s.MaxFinding == model.SeverityCritical }},
 		"pinned with something uncovered": {func(_, s map[string]any) {
 			s["uncovered"] = []any{map[string]any{"path": ".git", "reason": "left_out"}}
 		}, func(s model.Skill) bool { return s.State == model.SkillPinnedExcept && s.Uncovered == 1 }},
@@ -126,7 +133,8 @@ func TestAReportThatCannotBeUsedIsRefusedAndSaysWhy(t *testing.T) {
 		"a hostile schema":      {func(r, _ map[string]any) { r["schema"] = evil }, `its schema is "x\x1b[2J\u202e\ny`},
 		"a member renamed":      {func(_, s map[string]any) { delete(s, "max_finding") }, `it has no "max_finding"`},
 		"a member of a report":  {func(r, _ map[string]any) { delete(r, "complete") }, `it has no "complete"`},
-		"a member not known":    {func(_, s map[string]any) { s["Complete"] = true }, `it has "Complete", which`},
+		"a member not known":    {func(_, s map[string]any) { s["Complete"] = true }, `it has "Complete", a member this build does not know: update idryx`},
+		"a new one of a report": {func(r, _ map[string]any) { r["signature"] = "x" }, `it has "signature", a member this build does not know: update idryx`},
 		"a state not known":     {func(_, s map[string]any) { s["state"] = "fine" }, `its state "fine"`},
 		"a severity not known":  {func(_, s map[string]any) { s["max_finding"] = "none" }, `the severity "none"`},
 		"pinned with no digest": {func(_, s map[string]any) { s["digest"] = nil }, "it is pinned and has no digest"},
@@ -181,7 +189,7 @@ func TestEveryReportOfALoadIsPlacedOrCounted(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if rep.Files != 5 || rep.Refused != 1 || rep.NoAgent != 1 || rep.Incomplete != 1 || rep.Short() != 3 || len(rep.Notes) != 3 {
+		if rep.Files != 5 || rep.Refused != 1 || rep.NoAgent != 1 || rep.Incomplete != 1 || rep.Unplaced() != 2 || len(rep.Notes) != 3 {
 			t.Errorf("%s: %+v", path, rep)
 		}
 		for _, note := range rep.Notes {
@@ -194,7 +202,7 @@ func TestEveryReportOfALoadIsPlacedOrCounted(t *testing.T) {
 			t.Errorf("the skills are in no order: %+v", ids[0].Skills)
 		}
 	}
-	for _, path := range []string{filepath.Join(dir, "none*.json"), filepath.Join(dir, "none.json"), t.TempDir()} {
+	for _, path := range []string{filepath.Join(dir, "none.json")} {
 		if _, _, err := Load(path, at); err == nil {
 			t.Errorf("%s: nothing was there to read, and nothing says so", path)
 		}
@@ -236,6 +244,29 @@ func TestTheDigestsOfThePublishedVectorsAreCarriedUnchanged(t *testing.T) {
 	for _, v := range doc.Vectors {
 		if got := parsed(t, edited(t, func(_, s map[string]any) { s["digest"] = v.Digest }))["pinned"].Digest; got != v.Digest || got == "" {
 			t.Errorf("%s: %q became %q", v.Name, v.Digest, got)
+		}
+	}
+}
+
+// A copy of a report beside it is the same word, and not more skills.
+func TestOneReportReadTwiceIsOneReport(t *testing.T) {
+	dir := t.TempDir()
+	report := edited(t, func(_, _ map[string]any) {})
+	write(t, dir, "a.json", report)
+	write(t, dir, "a (1).json", report)
+	ids, _, err := Load(dir, at)
+	if err != nil || len(ids) != 1 || len(ids[0].Skills) != 4 {
+		t.Errorf("%+v %v, want one agent with its four skills", ids, err)
+	}
+}
+
+// Between an old report taken away and a new one written there is none, which leaves
+// the plane not read and does not end the run.
+func TestAFolderWithNoReportGivesNoneAndIsNoError(t *testing.T) {
+	dir := t.TempDir()
+	for _, path := range []string{dir, filepath.Join(dir, "*.json")} {
+		if ids, rep, err := Load(path, at); err != nil || len(ids) != 0 || rep.Files != 0 {
+			t.Errorf("%s: %+v %+v %v", path, ids, rep, err)
 		}
 	}
 }

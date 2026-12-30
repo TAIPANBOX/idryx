@@ -89,6 +89,10 @@ func (s *PgStore) BeginCoverage(ctx context.Context, loads []CoverageLoad) (*Cov
 	return w, nil
 }
 
+// Refuse counts n more records of the first file as refused, for what is only found out
+// against the database.
+func (w *CoverageWrite) Refuse(n int) { w.loads[0].Refused += n }
+
 // Finish records what the files gave, and lets the next load of the same sources
 // in, which may be this process's own. Call it after the data is committed.
 //

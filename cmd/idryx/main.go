@@ -542,7 +542,7 @@ func populate(g *graph.Store, spec loadSpec, read *coverage) error {
 			return err
 		}
 		g.AddLoad(ids, graph.Lists{})
-		read.add(described(spec.Source, spec.Path, ids, rep.Short()))
+		read.add(described(spec.Source, spec.Path, ids, rep.Unplaced()))
 		return nil
 	}
 

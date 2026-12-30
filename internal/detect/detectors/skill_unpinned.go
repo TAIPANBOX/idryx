@@ -1,8 +1,6 @@
 package detectors
 
 import (
-	"fmt"
-
 	"github.com/TAIPANBOX/idryx/internal/graph"
 	"github.com/TAIPANBOX/idryx/internal/model"
 )
@@ -23,38 +21,8 @@ func NewSkillUnpinned() *SkillUnpinned { return &SkillUnpinned{} }
 func (d *SkillUnpinned) Name() string { return "skill_unpinned" }
 
 func (d *SkillUnpinned) Detect(g graph.Reader) []model.Alert {
-	return skillFindings(g, d.Name(), "%d skill(s) no review stands behind: ", openBecause,
+	return skillFindings(g, d.Name(), "%d skill(s) no review stands behind: ", model.Skill.Open,
 		model.SeverityMedium, model.SeverityHigh)
-}
-
-// openBecause says what leaves a skill open, or nothing where a pin answers for all
-// of it. A state this build does not know is open.
-func openBecause(s model.Skill) string {
-	switch s.State {
-	case model.SkillChanged:
-		return ""
-	case model.SkillPinned, model.SkillRemoved:
-		switch {
-		case s.MaxFinding >= model.SeverityMedium:
-			return fmt.Sprintf("a %s finding no pin answers for", s.MaxFinding)
-		case !s.Complete:
-			return "not read whole"
-		case !s.RunComplete:
-			return "its scan did not look at everything"
-		}
-		return ""
-	case model.SkillUnpinned:
-		return "not pinned"
-	case model.SkillPinnedExcept:
-		return "pinned, and it reaches content no digest holds"
-	case model.SkillDuplicate:
-		return "two folders have the name"
-	case model.SkillUnreadable:
-		return "it could not be read"
-	case model.SkillNotComparable:
-		return "the lock is of another version"
-	}
-	return "its state is not known"
 }
 
 // skillsNamed is how many skills a finding names. It counts the others.

@@ -2,6 +2,7 @@ package graph
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,6 +18,15 @@ func skillReport(agent string, skills ...model.Skill) model.Identity {
 	return model.Identity{ID: agent, Type: model.IdentityAgent, Source: "skills", Skills: skills}
 }
 
+// agedReport is a report of the agent scanned that much later than the others.
+func agedReport(by time.Duration, skills ...model.Skill) model.Identity {
+	id := skillReport(skilled, skills...)
+	for i := range id.Skills {
+		id.Skills[i].ScannedAt = id.Skills[i].ScannedAt.Add(by)
+	}
+	return id
+}
+
 // skillLoads are loads in turn, and the skills of the agent after each: what both
 // stores have to answer. See TestPgSkillsAsInMemory.
 var skillLoads = []struct {
@@ -28,9 +38,14 @@ var skillLoads = []struct {
 	{"an inventory, which has no word on skills", []model.Identity{{ID: skilled, Type: model.IdentityAgent, Source: "agents", Owner: "team"}}, []string{"a pinned", "b changed"}},
 	{"a report of another agent", []model.Identity{skillReport("agent://acme.example/b", model.Skill{ID: "z", State: "changed"})}, []string{"a pinned", "b changed"}},
 	{"two reports of one load, with one name in both", []model.Identity{
-		skillReport(skilled, model.Skill{ID: "b", State: "unpinned"}), skillReport(skilled, model.Skill{ID: "b", State: "duplicate"}, model.Skill{ID: "b", State: "duplicate"}),
+		skillReport(skilled, model.Skill{ID: "b", State: "unpinned"}), skillReport(skilled, model.Skill{ID: "b", State: "duplicate"}, model.Skill{ID: "b", State: "duplicate"}, model.Skill{ID: "b", State: "duplicate", Uncovered: 1}),
 	}, []string{"b duplicate", "b duplicate", "b unpinned"}},
-	{"the next report, with what is there now", []model.Identity{skillReport(skilled, model.Skill{ID: "a", State: "pinned", MaxFinding: model.SeverityHigh, Uncovered: 2, Changed: 3, Complete: true, RunComplete: true, Digest: "d"})}, []string{"a pinned"}},
+	{"the next report, with what is there now", []model.Identity{skillReport(skilled, model.Skill{ID: "a", State: "pinned", MaxFinding: model.SeverityHigh, Uncovered: 2, Changed: 3, Complete: true, RunComplete: true, Digest: strings.Repeat("d", 64)})}, []string{"a pinned"}},
+	{"an older report, which takes nothing back", []model.Identity{agedReport(-time.Hour, model.Skill{ID: "a", State: "unpinned"})}, []string{"a pinned"}},
+	{"an older report beside one as new as the last", []model.Identity{
+		agedReport(-time.Hour, model.Skill{ID: "a", State: "unpinned"}), agedReport(0, model.Skill{ID: "c", State: "pinned"}),
+	}, []string{"a unpinned", "c pinned"}},
+	{"a newer report", []model.Identity{agedReport(time.Hour, model.Skill{ID: "e", State: "changed"})}, []string{"e changed"}},
 }
 
 func skillsOf(g Reader) (out []string) {

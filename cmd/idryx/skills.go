@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/TAIPANBOX/idryx/internal/graph"
@@ -16,14 +17,17 @@ import (
 const skillNotes = 10
 
 // loadSkills reads the skill-scan reports of a file, a directory or a glob, and says
-// on stderr what became of every one that is not whole. Such a report counts as a
-// record refused, so the plane it is of does not pass for read.
+// on stderr what became of every one that is not whole. One that speaks of nobody known
+// counts as a record refused, so the plane does not pass for read.
 func loadSkills(path string, at time.Time) ([]model.Identity, skills.Report, error) {
 	ids, rep, err := skills.Load(path, at)
 	if err != nil {
 		return nil, rep, fmt.Errorf("load skills: %w", err)
 	}
-	if rep.Short() > 0 {
+	if rep.Files == 0 {
+		fmt.Fprintf(os.Stderr, "idryx: skills %s: no report is there\n", path)
+	}
+	if len(rep.Notes) > 0 {
 		fmt.Fprintf(os.Stderr, "idryx: skills %s: %d report(s) read: %d refused, %d naming no agent and attached to nobody, %d of a scan that did not look at everything\n",
 			path, rep.Files, rep.Refused, rep.NoAgent, rep.Incomplete)
 	}
@@ -62,16 +66,28 @@ func ingestSkillsPg(store *graph.PgStore, path string, privileged map[string]boo
 	for i := range ids {
 		ids[i].Privileged = privileged[ids[i].ID]
 	}
-	covered, err := beginCoverage(store, false, described(skills.Source, path, ids, rep.Short()))
+	covered, err := beginCoverage(store, false, described(skills.Source, path, ids, rep.Unplaced()))
 	if err != nil {
 		return err
 	}
 	defer covered.Close()
+	older, err := store.OlderSkills(context.Background(), ids)
+	if err != nil {
+		return err
+	}
+	covered.Refuse(len(older))
+	for i, id := range older {
+		if i == skillNotes {
+			fmt.Fprintf(os.Stderr, "idryx: skills: and %d more\n", len(older)-i)
+			break
+		}
+		fmt.Fprintf(os.Stderr, "idryx: skills: %s: its reports are older than the ones loaded before, which stay\n", strconv.QuoteToASCII(id))
+	}
 	if err := store.IngestIdentities(context.Background(), ids, graph.Lists{}); err != nil {
 		return err
 	}
 	if len(ids) > 0 {
-		if err := store.RecordLoad(context.Background(), map[string]int{skills.Source: rep.Short()}); err != nil {
+		if err := store.RecordLoad(context.Background(), map[string]int{skills.Source: rep.Unplaced() + len(older)}); err != nil {
 			return err
 		}
 	} else {
@@ -80,6 +96,6 @@ func ingestSkillsPg(store *graph.PgStore, path string, privileged map[string]boo
 	if err := covered.Finish(context.Background()); err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "idryx: ingested the skills of %d agent(s) into postgres\n", len(ids))
+	fmt.Fprintf(os.Stderr, "idryx: ingested the skills of %d agent(s) into postgres\n", len(ids)-len(older))
 	return nil
 }

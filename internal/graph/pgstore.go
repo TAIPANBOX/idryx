@@ -595,25 +595,63 @@ func (s *PgStore) IngestIdentities(ctx context.Context, reported []model.Identit
 			}
 		}
 
-		// The skills scan reports named, by the rule of Store.AddLoad: what this
-		// load says of the agent is all there is, and a load of another source
-		// leaves them.
-		if len(id.Skills) > 0 {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM agent_skills WHERE identity_id = $1", id.ID); err != nil {
-				return fmt.Errorf("clear agent_skills for %q: %w", id.ID, err)
-			}
-		}
-		for i, k := range id.Skills {
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO agent_skills (identity_id, position, skill_id, digest, state, max_finding, uncovered, changed, complete, run_complete, scanned_at)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-				id.ID, i, k.ID, k.Digest, string(k.State), int(k.MaxFinding), k.Uncovered, k.Changed, k.Complete, k.RunComplete, k.ScannedAt); err != nil {
-				return fmt.Errorf("insert agent_skills[%d] for %q: %w", i, id.ID, err)
-			}
+		if err := replaceSkills(ctx, tx, id); err != nil {
+			return err
 		}
 	}
 
 	return tx.Commit()
+}
+
+// replaceSkills writes the skills scan reports named, by the rule of Store.AddLoad: what
+// this load says of the agent is all there is, unless its scan is an older one. A load of
+// another source leaves them. The caller holds the row of the identity.
+func replaceSkills(ctx context.Context, tx *sql.Tx, id *model.Identity) error {
+	if len(id.Skills) == 0 {
+		return nil
+	}
+	var held sql.NullTime
+	if err := tx.QueryRowContext(ctx, `SELECT max(scanned_at) FROM agent_skills WHERE identity_id = $1`, id.ID).Scan(&held); err != nil {
+		return fmt.Errorf("read agent_skills of %q: %w", id.ID, err)
+	}
+	if model.NewestScan(id.Skills).Before(held.Time) {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM agent_skills WHERE identity_id = $1", id.ID); err != nil {
+		return fmt.Errorf("clear agent_skills for %q: %w", id.ID, err)
+	}
+	n := len(id.Skills)
+	names, digests, states := make([]string, n), make([]string, n), make([]string, n)
+	worst, uncovered, changed := make([]int, n), make([]int, n), make([]int, n)
+	complete, run, scanned := make([]bool, n), make([]bool, n), make([]time.Time, n)
+	for i, k := range id.Skills {
+		names[i], digests[i], states[i] = k.ID, k.Digest, string(k.State)
+		worst[i], uncovered[i], changed[i] = int(k.MaxFinding), k.Uncovered, k.Changed
+		complete[i], run[i], scanned[i] = k.Complete, k.RunComplete, k.ScannedAt
+	}
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO agent_skills (identity_id, skill_id, digest, state, max_finding, uncovered, changed, complete, run_complete, scanned_at, position)
+		 SELECT $1, * FROM unnest($2::text[], $3::text[], $4::text[], $5::int[], $6::int[], $7::int[], $8::bool[], $9::bool[], $10::timestamptz[]) WITH ORDINALITY`,
+		id.ID, names, digests, states, worst, uncovered, changed, complete, run, scanned); err != nil {
+		return fmt.Errorf("insert agent_skills for %q: %w", id.ID, err)
+	}
+	return nil
+}
+
+// OlderSkills are those of ids whose latest scan is older than the one the graph holds,
+// which IngestIdentities leaves out. Ask before the load, with its coverage begun.
+func (s *PgStore) OlderSkills(ctx context.Context, ids []model.Identity) ([]string, error) {
+	var older []string
+	for _, id := range ids {
+		var held sql.NullTime
+		if err := s.db.QueryRowContext(ctx, `SELECT max(scanned_at) FROM agent_skills WHERE identity_id = $1`, id.ID).Scan(&held); err != nil {
+			return nil, fmt.Errorf("read agent_skills of %q: %w", id.ID, err)
+		}
+		if len(id.Skills) > 0 && model.NewestScan(id.Skills).Before(held.Time) {
+			older = append(older, id.ID)
+		}
+	}
+	return older, nil
 }
 
 // UnownedChains counts the identities with a delegation chain whose file is not

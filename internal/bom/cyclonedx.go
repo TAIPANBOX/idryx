@@ -149,7 +149,7 @@ func toComponent(a AgentBOM) cyclonedxComponent {
 // of the pin. Nothing of what is in a skill is in the graph, so nothing is here.
 //
 // An id is a folder's name, written by somebody else. It is shown as it is where it
-// is plain ASCII and otherwise quoted with everything else escaped, since JSON
+// is plain ASCII with no quote or backslash in it, and otherwise quoted with everything else escaped, since JSON
 // itself lets through characters a terminal obeys. In a bom-ref it is escaped as in
 // a URL, which leaves no "#" in it: "#2" is then the second skill of one name.
 func skillComponents(a AgentBOM) []cyclonedxComponent {
@@ -157,7 +157,7 @@ func skillComponents(a AgentBOM) []cyclonedxComponent {
 	seen := map[string]int{}
 	for _, s := range a.Skills {
 		name, ref := s.ID, a.ID+"#skill:"+url.PathEscape(s.ID)
-		if strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' }) {
+		if strings.ContainsFunc(name, func(r rune) bool { return r < ' ' || r > '~' || r == '"' || r == '\\' }) {
 			name = strconv.QuoteToASCII(name)
 		}
 		if seen[s.ID]++; seen[s.ID] > 1 {
@@ -172,7 +172,9 @@ func skillComponents(a AgentBOM) []cyclonedxComponent {
 				{Name: "idryx:skill:state", Value: string(s.State)},
 				{Name: "idryx:skill:maxFinding", Value: s.MaxFinding.String()},
 				{Name: "idryx:skill:uncovered", Value: strconv.Itoa(s.Uncovered)},
+				{Name: "idryx:skill:changed", Value: strconv.Itoa(s.Changed)},
 				{Name: "idryx:skill:complete", Value: boolString(s.Complete)},
+				{Name: "idryx:skill:runComplete", Value: boolString(s.RunComplete)},
 				{Name: "idryx:skill:scannedAt", Value: s.ScannedAt.UTC().Format(time.RFC3339)},
 			},
 		}
@@ -191,13 +193,13 @@ func skillsCell(a AgentBOM) string {
 	}
 	pinned := 0
 	for _, s := range a.Skills {
-		if s.State == model.SkillPinned && s.Complete {
+		if s.State == model.SkillPinned && s.Open() == "" {
 			pinned++
 		}
 	}
 	cell := fmt.Sprintf("%d/%d pinned", pinned, len(a.Skills))
-	if a.SkillScan == SkillsIncomplete {
-		cell += ", incomplete"
+	if a.SkillScan != SkillsRead {
+		cell += ", " + a.SkillScan
 	}
 	return cell
 }

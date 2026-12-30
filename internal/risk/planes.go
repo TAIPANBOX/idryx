@@ -46,7 +46,7 @@ const (
 // journal vouches for a plane, and SeenWithin how recent an event has to be for its agent to be seen.
 const (
 	StaleAfter = 48 * time.Hour
-	SeenWithin = 30 * 24 * time.Hour
+	SeenWithin = model.SeenWithin
 )
 
 // Load is what one file of one source gave.
@@ -209,6 +209,11 @@ func NotAmong(names []string, loads []Load) []string {
 	})
 }
 
+// PlaneNames are the planes a level waits for, as --planes takes them.
+func PlaneNames() string {
+	return strings.ReplaceAll(planeList(required), " ", "")
+}
+
 func planeList(ps []Plane) string {
 	names := make([]string, len(ps))
 	for i, p := range ps {
@@ -364,9 +369,9 @@ func (e evidence) planes(out []Plane) []PlaneReport {
 // planes see an agent their inventory describes; the two event planes one with an
 // event of theirs inside SeenWithin, and not dated further ahead than
 // model.MaxAhead. The mcp plane lists servers and has no word on any agent. The
-// skills plane sees one whose reports are in the latest load, if none of its scans is
-// older than SeenWithin: a report has a date, and loading an old one again does not
-// make it new.
+// skills plane sees one whose reports are in the latest load, if each of them
+// looked at everything and none is older than SeenWithin: a report has a date, and
+// loading an old one again does not make it new.
 func (e evidence) observed(p Plane, id *model.Identity) bool {
 	switch p {
 	case Registry, Permissions:
@@ -375,8 +380,7 @@ func (e evidence) observed(p Plane, id *model.Identity) bool {
 		return true
 	case Skills:
 		return e.described[p][id.ID] && len(id.Skills) > 0 && !slices.ContainsFunc(id.Skills, func(s model.Skill) bool {
-			old := e.at.Sub(s.ScannedAt)
-			return old > SeenWithin || old < -model.MaxAhead
+			return !s.RunComplete || !s.Complete || !s.Current(e.at)
 		})
 	}
 	return slices.ContainsFunc(id.Events, func(ev model.Event) bool {

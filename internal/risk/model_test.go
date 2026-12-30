@@ -111,7 +111,7 @@ func refGap(in Input, id *model.Identity, plane string) bool {
 		return false
 	case "skills": // whose every scan is of the last thirty days
 		for _, s := range id.Skills {
-			if s.ScannedAt.Before(in.At.Add(-30*24*hour)) || s.ScannedAt.After(in.At.Add(hour)) {
+			if s.ScannedAt.Before(in.At.Add(-30*24*hour)) || s.ScannedAt.After(in.At.Add(hour)) || !s.Complete || !s.RunComplete {
 				return true
 			}
 		}
@@ -236,7 +236,7 @@ func scenario(r *rand.Rand) (Input, *model.Identity) {
 			if rarely(10) {
 				age = []time.Duration{31 * 24 * time.Hour, -48 * time.Hour}[r.Intn(2)]
 			}
-			id.Skills = append(id.Skills, model.Skill{ID: "s", State: model.SkillPinned, Complete: true, RunComplete: true, ScannedAt: t0.Add(-age)})
+			id.Skills = append(id.Skills, model.Skill{ID: "s", State: model.SkillPinned, Complete: !rarely(12), RunComplete: !rarely(12), ScannedAt: t0.Add(-age)})
 		}
 	}
 	event := func(source string, kind model.EventType) {

@@ -121,6 +121,15 @@ func fill(t *testing.T, v reflect.Value, path string, seed int) {
 		v.Set(reflect.ValueOf(time.Date(2026, 5, 30, 9, 0, seed, 123456000, time.UTC)))
 		return
 	}
+	// What a CHECK of agent_skills lets in.
+	if strings.HasSuffix(path, ".Digest") {
+		v.SetString(fmt.Sprintf("%064x", seed))
+		return
+	}
+	if v.Type() == reflect.TypeOf(model.SeverityNone) {
+		v.SetInt(int64(seed%5) + 1)
+		return
+	}
 	switch v.Kind() {
 	case reflect.Struct:
 		for i := 0; i < v.NumField(); i++ {
