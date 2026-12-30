@@ -23,6 +23,7 @@ const (
 	SkillDuplicate     SkillState = "duplicate"
 	SkillNotComparable SkillState = "not_comparable" // the lock is of another version
 	SkillUnreadable    SkillState = "unreadable"
+	SkillUnknown       SkillState = "unknown" // a word of a later report, whatever it was
 )
 
 // Skill is one agent skill as a scan report named it. idryx reads no skill and

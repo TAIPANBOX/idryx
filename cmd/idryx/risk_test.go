@@ -103,7 +103,7 @@ func writeEstate(t *testing.T, shuffle *rand.Rand) estate {
 func skillsReport(agent, state, more string) string {
 	return fmt.Sprintf(`{"schema":"tokenfuse.skill-scan/v1","tool_version":"1","scanned_at":%q,"agent_id":%q,"fail_on":"high","require_pinned":true,"skills":[
 		{"id":"deploy","path":"skills/deploy","digest":%q,"state":%q,"changed_paths":[],"uncovered":[],"findings":[],"acknowledged":[],"findings_omitted":0,
-		 "max_finding":null,"not_scanned":[],"declared_tools":[],"error":null,"complete":true}],"not_searched":[],"complete":true%s,"exit_code":0}`,
+		 "max_finding":null,"not_scanned":[],"declared_tools":[],"error":null,"complete":true}],"not_searched":[],"complete":true%s,"exit_code":0,"error":null}`,
 		riskNow.Add(-time.Hour).Format(time.RFC3339), agent, strings.Repeat("ab", 32), state, more)
 }
 

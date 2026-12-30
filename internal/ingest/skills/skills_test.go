@@ -129,14 +129,19 @@ func TestAReportThatCannotBeUsedIsRefusedAndSaysWhy(t *testing.T) {
 		change func(report, pinned map[string]any)
 		want   string
 	}{
-		"a later schema":        {func(r, _ map[string]any) { r["schema"] = "tokenfuse.skill-scan/v2"; delete(r, "complete") }, `its schema is "tokenfuse.skill-scan/v2", and this build reads "tokenfuse.skill-scan/v1" only`},
-		"a hostile schema":      {func(r, _ map[string]any) { r["schema"] = evil }, `its schema is "x\x1b[2J\u202e\ny`},
-		"a member renamed":      {func(_, s map[string]any) { delete(s, "max_finding") }, `it has no "max_finding"`},
+		"a later schema":   {func(r, _ map[string]any) { r["schema"] = "tokenfuse.skill-scan/v2"; delete(r, "complete") }, `its schema is "tokenfuse.skill-scan/v2", and this build reads "tokenfuse.skill-scan/v1" only`},
+		"a hostile schema": {func(r, _ map[string]any) { r["schema"] = evil }, `its schema is "x\x1b[2J\u202e\ny`},
+		"a member renamed": {func(_, s map[string]any) { delete(s, "max_finding") }, `it has no "max_finding"`},
+		"a run with no answer": {func(r, _ map[string]any) {
+			r["skills"], r["complete"], r["error"] = []any{}, false, map[string]any{"code": "no_answer", "message": evil}
+		}, "its run has no answer"},
+		"no word on an error":   {func(r, _ map[string]any) { delete(r, "error") }, `it has no "error"`},
 		"a member of a report":  {func(r, _ map[string]any) { delete(r, "complete") }, `it has no "complete"`},
-		"a member not known":    {func(_, s map[string]any) { s["Complete"] = true }, `it has "Complete", a member this build does not know: update idryx`},
-		"a new one of a report": {func(r, _ map[string]any) { r["signature"] = "x" }, `it has "signature", a member this build does not know: update idryx`},
-		"a state not known":     {func(_, s map[string]any) { s["state"] = "fine" }, `its state "fine"`},
-		"a severity not known":  {func(_, s map[string]any) { s["max_finding"] = "none" }, `the severity "none"`},
+		"a state of no text":    {func(_, s map[string]any) { s["state"] = 1 }, "not of the type"},
+		"a severity of no text": {func(_, s map[string]any) { s["findings"] = []any{map[string]any{"severity": 3}} }, `a finding has no "severity" that is a text`},
+		"no severity":           {func(_, s map[string]any) { s["findings"] = []any{map[string]any{"kind": "x"}} }, `a finding has no "severity" that is a text`},
+		"no reason":             {func(r, _ map[string]any) { r["not_searched"] = []any{map[string]any{"path": "a"}} }, `not_searched has no "reason" that is a text`},
+		"complete is no truth":  {func(_, s map[string]any) { s["complete"] = "yes" }, "not of the type"},
 		"pinned with no digest": {func(_, s map[string]any) { s["digest"] = nil }, "it is pinned and has no digest"},
 		"a digest of no form":   {func(_, s map[string]any) { s["digest"] = strings.Repeat("A", 64) }, "not 64 hex digits"},
 		"no skill":              {func(r, _ map[string]any) { r["skills"] = []any{} }, "it lists no skill"},
@@ -267,6 +272,66 @@ func TestAFolderWithNoReportGivesNoneAndIsNoError(t *testing.T) {
 	for _, path := range []string{dir, filepath.Join(dir, "*.json")} {
 		if ids, rep, err := Load(path, at); err != nil || len(ids) != 0 || rep.Files != 0 {
 			t.Errorf("%s: %+v %+v %v", path, ids, rep, err)
+		}
+	}
+}
+
+// Within v1 a report may grow. What this build does not know of it never makes an agent
+// look better than it is.
+func TestALaterReportOfV1IsReadAndNothingUnknownInItReadsAsClean(t *testing.T) {
+	open := func(s model.Skill) bool { return s.Open() != "" }
+	for _, c := range []struct {
+		name   string
+		change func(report, pinned map[string]any)
+		ok     func(model.Skill) bool
+	}{
+		{"members not known are passed over", func(r, s map[string]any) {
+			r["signature"], s["origin"] = "x", map[string]any{"a": 1}
+			r["not_searched"] = []any{map[string]any{"path": ".git", "reason": "git_directory", "size": 4}}
+		}, func(s model.Skill) bool {
+			return !open(s) && s.State == model.SkillPinned && s.Complete && s.RunComplete
+		}},
+		{"and do not stand for a known one", func(_, s map[string]any) {
+			s["complete"], s["Complete"] = false, true
+			s["state"], s["\u017ftate"] = "duplicate", "pinned"
+			s["max_finding"] = "high"
+		}, func(s model.Skill) bool {
+			return !s.Complete && s.State == model.SkillDuplicate && s.MaxFinding == model.SeverityHigh
+		}},
+		{"a kind not known counts by its severity", func(_, s map[string]any) {
+			s["findings"] = []any{map[string]any{"kind": "telepathy", "severity": "critical"}}
+		}, func(s model.Skill) bool { return open(s) && s.MaxFinding == model.SeverityCritical }},
+		{"a state not known is not pinned", func(_, s map[string]any) { s["state"], s["digest"] = "blessed\x1b[2J", nil }, func(s model.Skill) bool {
+			return open(s) && s.State == model.SkillUnknown
+		}},
+		{"a reason not known is a place not searched", func(r, _ map[string]any) {
+			r["not_searched"] = []any{map[string]any{"path": "a", "reason": "tired"}}
+		}, func(s model.Skill) bool { return open(s) && !s.RunComplete }},
+		{"an error of the run beside its skills", func(r, _ map[string]any) { r["error"] = map[string]any{"code": "new", "message": "m"} }, func(s model.Skill) bool {
+			return open(s) && !s.RunComplete
+		}},
+		{"a reason not known is a file not read", func(_, s map[string]any) {
+			s["not_scanned"] = []any{map[string]any{"path": "a", "reason": "tired"}}
+		}, func(s model.Skill) bool { return open(s) && !s.Complete && !s.RunComplete }},
+		{"a severity not known is no small one", func(_, s map[string]any) {
+			s["findings"] = []any{map[string]any{"severity": "apocalyptic"}}
+		}, func(s model.Skill) bool { return open(s) && s.MaxFinding == model.SeverityHigh }},
+		{"nor is one of max_finding", func(_, s map[string]any) { s["max_finding"] = "none" }, func(s model.Skill) bool {
+			return open(s) && s.MaxFinding == model.SeverityHigh
+		}},
+		{"an unreadable skill is never whole", func(_, s map[string]any) { s["state"], s["complete"] = "unreadable", true }, func(s model.Skill) bool {
+			return open(s) && !s.Complete && s.RunComplete
+		}},
+	} {
+		id, err := Parse(edited(t, c.change), at)
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		for _, s := range id.Skills {
+			if s.ID == "pinned" && !c.ok(s) {
+				t.Errorf("%s: %+v, open %q", c.name, s, s.Open())
+			}
 		}
 	}
 }

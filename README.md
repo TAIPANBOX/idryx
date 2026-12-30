@@ -6,7 +6,7 @@
 
 [![CI](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml/badge.svg)](https://github.com/TAIPANBOX/idryx/actions/workflows/ci.yml)
 ![Go](https://img.shields.io/badge/go-1.27-00ADD8.svg)
-![tests](https://img.shields.io/badge/tests-724-brightgreen.svg)
+![tests](https://img.shields.io/badge/tests-725-brightgreen.svg)
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)
 ![Status](https://img.shields.io/badge/phase-3%20%2B%20eBPF%20sensor-success.svg)
 
@@ -899,7 +899,7 @@ idryx load --db "$DSN" --source skills './reports/*.json'
 - A report that names no agent is counted on stderr and attached to nobody. A report in another format, a newer one included, is refused with the name of its schema.
 - An unreadable report and one that names no agent leave the `skills` plane `not_read`. A scan that did not look at everything leaves its own agent not observed, and its skills are never "all pinned".
 - A report says whose the skills are. It does not make its agent a known one: `claimed_agent_unknown` still fires for an agent nothing else names.
-- A member of a report this build does not know is refused with its name: update idryx.
+- A later report of `v1` is read. A member idryx does not know is passed over; an unknown state is not a pin, an unknown reason is something not read, an unknown severity counts as high. A report with a required member missing or of another type is refused.
 - A load is the whole word on the agents it names: it replaces their skills. Give all current reports in one directory or glob, one per agent and place. Over `--db` a report older than the one held is refused and the newer word stays. An old report beside a new one in the same folder leaves the agent not observed once it is 30 days old. A second `--load skills:` in one run is refused.
 - An agent the latest load no longer names keeps its skills in the database. For one that is gone: `DELETE FROM agent_skills WHERE identity_id = 'agent://...';`
 - The BOM lists each skill as a nested component of type `library` with its SHA-256 digest, and says `idryx:skills` = `read`, `stale` (a scan older than 30 days), `incomplete` or `no_report` for every agent.

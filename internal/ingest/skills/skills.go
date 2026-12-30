@@ -42,26 +42,30 @@ const (
 	maxAgent  = 255
 )
 
-// The members of a report and of a skill in it. The schema closes both lists and
-// requires every member, so one that is missing or not known means that this is not
-// the format of Schema, whatever the report calls itself. A renamed member would
-// otherwise read as an empty one: no finding, nothing uncovered.
+// The members every report of Schema has, and every skill in it. One that is missing
+// means that this is not that format, whatever the report calls itself: it would
+// otherwise read as an empty one, no finding and nothing uncovered.
+//
+// A later report of v1 may say more, and is read. A member not known is passed over, and
+// so is the kind of a finding, which counts by its severity. A word not known where one
+// is read is taken for the worse: a state is SkillUnknown and no pin, a reason is
+// something not read, a severity is high.
 var (
 	reportMembers = []string{"schema", "tool_version", "scanned_at", "agent_id", "fail_on",
-		"require_pinned", "skills", "not_searched", "complete", "exit_code"}
+		"require_pinned", "skills", "not_searched", "complete", "exit_code", "error"}
 	skillMembers = []string{"id", "path", "digest", "state", "changed_paths", "uncovered", "findings",
 		"acknowledged", "findings_omitted", "max_finding", "not_scanned", "declared_tools", "error", "complete"}
 )
 
-// members is an object whose list nobody closes here. encoding/json gives a field any
-// member whose name folds to its own, so text is asked for by the exact one.
+// members is an object as it was written. Text is asked for by the exact name: see exact.
 type members map[string]json.RawMessage
 
-func (m members) text(name string) (s string) {
-	if json.Unmarshal(m[name], &s) != nil {
-		return ""
+func (m members) text(of, name string) (string, error) {
+	var s *string
+	if json.Unmarshal(m[name], &s) != nil || s == nil {
+		return "", fmt.Errorf("%s has no %q that is a text", of, name)
 	}
-	return s
+	return *s, nil
 }
 
 // document is what idryx reads of a report.
@@ -71,6 +75,7 @@ type document struct {
 	Skills      []json.RawMessage `json:"skills"`
 	NotSearched []members         `json:"not_searched"`
 	Complete    bool              `json:"complete"`
+	Error       *members          `json:"error"` // the run gave no answer
 }
 
 // entry is what idryx reads of one skill.
@@ -81,6 +86,7 @@ type entry struct {
 	ChangedPaths []json.RawMessage `json:"changed_paths"`
 	Uncovered    []json.RawMessage `json:"uncovered"`
 	Findings     []members         `json:"findings"`
+	NotScanned   []members         `json:"not_scanned"`
 	MaxFinding   *string           `json:"max_finding"`
 	Complete     bool              `json:"complete"`
 }
@@ -88,6 +94,10 @@ type entry struct {
 // passedOver is the one reason of not_searched that leaves nothing open: a `.git`
 // on the way to the skills. Behind a link that was not followed there may be a skill.
 const passedOver = "git_directory"
+
+// unscanned are the reasons of not_scanned a skill can have and still be whole, which is
+// for its own complete to say.
+var unscanned = []string{"not_text", "too_large", "over_total", "out_of_time", "left_out", "no_digest"}
 
 var states = map[string]model.SkillState{
 	"pinned": model.SkillPinned, "pinned_except": model.SkillPinnedExcept, "changed": model.SkillChanged,
@@ -212,7 +222,7 @@ func read(file string) ([]byte, error) {
 // text of the report that is not quoted and cut.
 func Parse(data []byte, at time.Time) (model.Identity, error) {
 	none := model.Identity{}
-	var all map[string]json.RawMessage
+	var all members
 	if err := json.Unmarshal(data, &all); err != nil {
 		return none, errors.New("it is not a JSON object")
 	}
@@ -221,12 +231,9 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 	if err := json.Unmarshal(all["schema"], &schema); err != nil || schema != Schema {
 		return none, fmt.Errorf("its schema is %s, and this build reads %q only", shown(schema), Schema)
 	}
-	if err := closed(all, reportMembers); err != nil {
-		return none, err
-	}
 	var doc document
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return none, errors.New("a member is not of the type the schema gives it")
+	if err := exact(all, reportMembers, &doc); err != nil {
+		return none, err
 	}
 	if doc.AgentID == nil || *doc.AgentID == "" {
 		return none, errNoAgent
@@ -241,14 +248,20 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 		return none, fmt.Errorf("scanned_at %s is not a time", shown(doc.ScannedAt))
 	case scanned.After(at.Add(model.MaxAhead)):
 		return none, fmt.Errorf("it is dated more than %v ahead of this clock", model.MaxAhead)
+	case len(doc.Skills) == 0 && doc.Error != nil:
+		return none, errors.New("its run has no answer, and says why in its error")
 	case len(doc.Skills) == 0:
 		return none, errors.New("it lists no skill, which no finished scan does")
 	case len(doc.Skills) > maxSkills:
 		return none, fmt.Errorf("it lists more than %d skills", maxSkills)
 	}
-	whole := doc.Complete
+	whole := doc.Complete && doc.Error == nil
 	for _, n := range doc.NotSearched {
-		whole = whole && n.text("reason") == passedOver
+		reason, err := n.text("not_searched", "reason")
+		if err != nil {
+			return none, err
+		}
+		whole = whole && reason == passedOver
 	}
 	id := model.Identity{ID: agent, Type: model.IdentityAgent, Source: Source}
 	for i, raw := range doc.Skills {
@@ -263,6 +276,9 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 	}
 	for i := range id.Skills {
 		id.Skills[i].RunComplete = whole
+		if id.Skills[i].State == model.SkillUnreadable {
+			id.Skills[i].Complete = false
+		}
 	}
 	id.Skills = model.SortSkills(id.Skills)
 	return id, nil
@@ -270,16 +286,13 @@ func Parse(data []byte, at time.Time) (model.Identity, error) {
 
 func parseSkill(raw json.RawMessage) (model.Skill, error) {
 	none := model.Skill{}
-	var all map[string]json.RawMessage
+	var all members
 	var e entry
 	if json.Unmarshal(raw, &all) != nil || all == nil {
 		return none, errors.New("it is not an object")
 	}
-	if err := closed(all, skillMembers); err != nil {
+	if err := exact(all, skillMembers, &e); err != nil {
 		return none, err
-	}
-	if json.Unmarshal(raw, &e) != nil {
-		return none, errors.New("a member is not of the type the schema gives it")
 	}
 	// Postgres holds no NUL in a text, and neither does the name of a folder.
 	if e.ID == "" || len(e.ID) > maxID || strings.ContainsRune(e.ID, 0) {
@@ -287,7 +300,7 @@ func parseSkill(raw json.RawMessage) (model.Skill, error) {
 	}
 	state, known := states[e.State]
 	if !known {
-		return none, fmt.Errorf("its state %s is not one of %s", shown(e.State), Schema)
+		state = model.SkillUnknown
 	}
 	s := model.Skill{ID: e.ID, State: state, Uncovered: len(e.Uncovered), Changed: len(e.ChangedPaths), Complete: e.Complete}
 	switch {
@@ -297,6 +310,13 @@ func parseSkill(raw json.RawMessage) (model.Skill, error) {
 		s.Digest = *e.Digest
 	case state == model.SkillPinned || state == model.SkillPinnedExcept || state == model.SkillChanged:
 		return none, fmt.Errorf("it is %s and has no digest", state)
+	}
+	for _, n := range e.NotScanned {
+		reason, err := n.text("not_scanned", "reason")
+		if err != nil {
+			return none, err
+		}
+		s.Complete = s.Complete && slices.Contains(unscanned, reason)
 	}
 	// A report that contradicts itself is read by its worse half.
 	if state == model.SkillPinned && s.Uncovered > 0 {
@@ -310,29 +330,40 @@ func parseSkill(raw json.RawMessage) (model.Skill, error) {
 		worst = append(worst, *e.MaxFinding)
 	}
 	for _, f := range e.Findings {
-		worst = append(worst, f.text("severity"))
+		severity, err := f.text("a finding", "severity")
+		if err != nil {
+			return none, err
+		}
+		worst = append(worst, severity)
 	}
 	for _, name := range worst {
 		sev, known := severities[name]
 		if !known {
-			return none, fmt.Errorf("the severity %s is not one of %s", shown(name), Schema)
+			sev = model.SeverityHigh
 		}
 		s.MaxFinding = max(s.MaxFinding, sev)
 	}
 	return s, nil
 }
 
-// closed refuses an object that has not exactly these members.
-func closed(have map[string]json.RawMessage, want []string) error {
+// exact reads into v the members of have that want names, each of which has to be there.
+// Any other is left out before Go sees it, since encoding/json gives a field any member
+// whose name folds to its own: a "Complete" would overwrite "complete".
+func exact(have members, want []string, v any) error {
+	known := members{}
 	for _, name := range want {
-		if _, ok := have[name]; !ok {
+		value, ok := have[name]
+		if !ok {
 			return fmt.Errorf("it has no %q, which %s requires", name, Schema)
 		}
+		known[name] = value
 	}
-	for _, name := range slices.Sorted(maps.Keys(have)) {
-		if !slices.Contains(want, name) {
-			return fmt.Errorf("it has %s, a member this build does not know: update idryx, or scan with the tokenfuse this idryx is for", shown(name))
-		}
+	data, err := json.Marshal(known)
+	if err == nil {
+		err = json.Unmarshal(data, v)
+	}
+	if err != nil {
+		return errors.New("a member is not of the type the schema gives it")
 	}
 	return nil
 }

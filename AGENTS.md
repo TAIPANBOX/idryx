@@ -1381,8 +1381,9 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    folder and computes no digest: two programs that compute one digest are two
    answers. Everything known of the report format is in `internal/ingest/skills`,
    pinned to `tokenfuse.skill-scan/v1`; another schema is refused by name, and so is a
-   report with a member missing or unknown, since a renamed one would read as "no
-   finding". A report says whose the skills are; it does not make its agent a known
+   report with a member missing or of another type, since that would read as "no
+   finding". A later report of v1 is read: a member not known is passed over, and a
+   state, a reason or a severity not known is never the better word. A report says whose the skills are; it does not make its agent a known
    one, since the name in it is the process's own word. A report that names no agent is
    counted and attached to nobody. That and a refused report count as records refused,
    so the plane `skills` is `not_read` for all; a scan that did not look at everything
@@ -1399,7 +1400,7 @@ closed as TAIPANBOX/idryx#74, with the review's findings in its closing comment.
    `TestBOMCarriesTheSkillDigestAndNeverItsBody`, `TestASkillsReportDoesNotVouchForTheAgentItNames`,
    `TestAnUnfinishedScanLeavesItsOwnAgentOpenAndNoOther`, and with a database
    `TestAnOlderSkillsReportIsRefusedAndTheFindingStays`, `TestPgSkillsAsInMemory` and `TestPgADatabaseOf150TakesSkillsAndRunsOn150Again`;
-   gate: K1 to K46 of `scripts/risk-mutants.sh`; scenarios:
+   gate: K1 to K50 of `scripts/risk-mutants.sh`; scenarios:
    `features/the-skills-of-an-agent.feature`)*
 
 ## Standing rule
